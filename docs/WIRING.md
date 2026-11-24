@@ -131,12 +131,17 @@ The resistance check below decides which wiring applies.
    `cc2538-bsl` speaks), taking the image from an OTA download.
 5. Pulse GPIO4 again to boot the new image.
 
+## Measured on the board (2026-11-24)
+
+- The USB-serial chip is a **WCH CH340C** (SOIC-16; pin 2 TXD, pin 3 RXD).
+- CH340C TXD → upper header pin 3 (DIO2): **1 kΩ**, steady. CH340C RXD →
+  upper header pin 4 (DIO3): **1 kΩ**. So the ESP shares DIO2 as described
+  above, no board change, and remote reflash stays possible.
+- Header pins 3 and 4 are not connected to each other.
+
 ## Still to find out on the board
 
 - Which DIO BTN1 uses (continuity check), and that it has a pull-up.
-- The resistance between the USB-serial chip's TX pin and DIO2 (≥ about 1 kΩ:
-  share DIO2; less: reflash by hand).
-- That the D0–D15 header numbering above matches (continuity check).
 
 No schematic or product page for "CC1310 DK V1.3" turned up online, so the
 board facts above come from its silkscreen.
