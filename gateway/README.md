@@ -114,7 +114,12 @@ As in the tado app, a device is paired first and then put in a room:
 2. The device joins and is listed under **No room**. It asks for its config
    about once a minute and is marked "waiting for a room" until it has one.
 3. Add a room, and pick it in the device's room list. The gateway answers the
-   device's next config request with that room's zone. A valve also gets its
+   device's next config request with that room's zone. A room takes up to
+   four devices: the one that measures it best owns it (wall thermostat, then
+   sensor, then valve; the tile says "measures"), the others follow it, and the
+   gateway forwards the zone traffic between them. A device that was in the
+   room already learns of a new member at its next config check (hourly, or
+   at once after a restart). A valve also gets its
    configuration written at once (`PUT d/config`), as the bridge does: it homes
    its motor and calibrates on it (its Calibration in Home Assistant goes to
    `done`). Without that write a valve keeps its wrench lit.

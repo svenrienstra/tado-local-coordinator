@@ -508,6 +508,21 @@ the ESP's flash, heap and CPU headroom. Then all rooms, hot water,
 persistence across power loss (3.2), frame-counter floor across reboots (3.5),
 airtime budget under realistic load (3.6).
 
+**Rooms with several devices (2026-12-01), on hardware:** up to four devices
+per room; the best measuring one owns it (wall thermostat, sensor, valve) with
+role `0x0d`, the others follow with `0x05`; the zone document lists them all.
+The gateway forwards the zone plane between them as the bridge does: a
+datagram a device addresses to a peer (`aaaa::<peer>`, context-based IPHC) goes
+to that peer unchanged on its sample (freedo's 64 relayed hops of
+`frames_69ec` rebuilt byte for byte). Devices also send the copy meant for
+the cloud to the bridge they knew (`f9e3…`, kept across a factory reset):
+that stays the coordinator's. With the sensor as owner and the valve as member
+of one room: the valve read the sensor's state and measure through the
+gateway, took the setpoint from the sensor's relayed echo (once the sensor had
+read the new zone document: hourly, or at a restart) and, at 19 C, showed the
+sensor's 20.25 C as the room's and 0 % demand while its own reading was
+18.15 C.
+
 **The wall thermostat's interface module id** (tag `015d`), from freedo issue
 #37 and freedo `PROTOCOL.md` ("interface module"). The id selects the boiler
 interface the thermostat runs; a full factory reset writes it to 0, and the
