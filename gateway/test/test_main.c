@@ -577,6 +577,37 @@ static void test_tado_reports(void)
     CHECK(tado_report_decode(b, n, &r));
     CHECK(r.overlay_setpoint == 2000 && r.overlay == TADO_OVERLAY_MANUAL && r.overlay_on && r.setpoint == 1800);
 
+    /* The wall thermostat's boiler reports, from freedo's frames_69ec. hvac/mon:
+     * flow 57.40 C and 27 % modulation; then 46 % with the burner on. */
+    n = unhex("044c02166c045202001b", b, sizeof b);
+    CHECK(tado_report_decode(b, n, &r) && r.fields == (TADO_FLOW | TADO_MODULATION));
+    CHECK(r.flow == 5740 && r.modulation == 27);
+    n = unhex("045202002e04570101", b, sizeof b);
+    CHECK(tado_report_decode(b, n, &r) && r.modulation == 46 && r.flame && (r.fields & TADO_FLAME));
+    n = unhex("04580202fb", b, sizeof b); /* flame current 76.3 uA */
+    CHECK(tado_report_decode(b, n, &r) && r.fields == TADO_FLAME_CURRENT && r.flame_current == 763);
+    n = unhex("045a0210b8", b, sizeof b); /* hvac/mon/dhw: hot water 42.80 C */
+    CHECK(tado_report_decode(b, n, &r) && r.fields == TADO_DHW_TEMPERATURE && r.dhw_temperature == 4280);
+    /* c/1/act: 4040 and 4000 unknown, demand 0 %, the circuit not heating. */
+    n = unhex("4040020a5340000207d04080010020900100", b, sizeof b);
+    CHECK(tado_report_decode(b, n, &r) && r.fields == (TADO_CIRCUIT_DEMAND | TADO_HEAT_ACTIVE));
+    CHECK(r.circuit_demand == 0 && !r.heat_active);
+
+    /* hvac/codes: its module (015d) and the boiler's codes (0460, freedo
+     * PROTOCOL.md "Boiler link tags"): a diagnostic in the low half under
+     * ffff, a fault in the high half, ff00 a fault with no code; a fault wins
+     * over a diagnostic. */
+    n = unhex("015d020050", b, sizeof b);
+    CHECK(tado_report_decode(b, n, &r) && r.fields == TADO_MODULE && r.module == 80);
+    n = unhex("046004ffff0073", b, sizeof b);
+    CHECK(tado_report_decode(b, n, &r) && !r.boiler_fault && r.boiler_code == 115);
+    n = unhex("046004ffff0073046004001cffff", b, sizeof b);
+    CHECK(tado_report_decode(b, n, &r) && r.boiler_fault && r.boiler_code == 28);
+    n = unhex("046004ff00ffff", b, sizeof b);
+    CHECK(tado_report_decode(b, n, &r) && r.boiler_fault && r.boiler_code == 0);
+    n = unhex("046003ffff73", b, sizeof b); /* leading zero dropped: 00ffff73, a fault coded 255 */
+    CHECK(tado_report_decode(b, n, &r) && r.boiler_fault && r.boiler_code == 0xff);
+
     /* Below zero, an unknown tag skipped, a malformed body refused. */
     n = unhex("012d02ff38beef03010203", b, sizeof b);
     CHECK(tado_report_decode(b, n, &r) && r.temperature == -200 && r.fields == TADO_TEMPERATURE);

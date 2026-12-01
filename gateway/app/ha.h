@@ -36,12 +36,27 @@ enum ha_entity {
     HA_STATUS,      /* its fault word, named: "ok", "notMounted", "lowVoltage", ... */
     HA_CALIBRATION, /* "idle", "started", "done", "failed (<why>)" */
     HA_PROBLEM,     /* a binary sensor: a fault or a device warning in the fault word */
+    /* The boiler, as the wall thermostat reports it (hvac/..., c/<n>/act). */
+    HA_BURNER,          /* binary: the flame is on */
+    HA_HEATING,         /* binary: the circuit heats */
+    HA_MODULATION,
+    HA_FLOW,
+    HA_RETURN,
+    HA_OUTSIDE,
+    HA_FLOW_SETPOINT,
+    HA_DHW_TEMPERATURE,
+    HA_DHW_SETPOINT,
+    HA_FLAME_CURRENT,
+    HA_BOILER_DEMAND,
+    HA_BOILER_CODE,     /* "ok", "diagnostic <n>", "fault <n>" or "fault" */
+    HA_BOILER_PROBLEM,  /* binary: the boiler reports a fault */
+    HA_MODULE,          /* its boiler interface module id and family, "80 (ebus_a)" */
     HA_ZONE_TEMPERATURE,
     HA_ZONE_SETPOINT,
     HA_ZONE_DEMAND,
     HA_ZONE_CLIMATE, /* the room's thermostat: set its setpoint from Home Assistant */
 };
-#define HA_DEVICE_LAST HA_PROBLEM
+#define HA_DEVICE_LAST HA_MODULE
 #define HA_ZONE_FIRST HA_ZONE_TEMPERATURE
 #define HA_ZONE_LAST  HA_ZONE_CLIMATE
 

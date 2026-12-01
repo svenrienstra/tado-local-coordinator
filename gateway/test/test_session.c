@@ -627,6 +627,245 @@ static struct coap_msg get(uint16_t mid, const char *path)
     return m;
 }
 
+/* --- the wall thermostat ---------------------------------------------------- */
+
+static size_t peer_datagram(uint8_t *out, const uint8_t to[8], const struct coap_msg *m);
+
+/* A whole document as a device reads it, block by block (64-byte blocks).
+ * False when an answer is not a 2.05. */
+static bool read_document(struct session *s, const uint8_t dev[8], const char *path, uint8_t *out, size_t cap,
+                          size_t *len)
+{
+    static uint16_t mid = 0x5000;
+    *len = 0;
+    for (uint8_t block = 0; block < 16; block++) {
+        struct coap_msg m = msg(COAP_CON, COAP_GET, ++mid, path);
+        uint8_t b2 = (uint8_t)(block << 4 | 2);
+        coap_add_option(&m, COAP_OPT_BLOCK2, &b2, 1);
+        size_t before = n_sent;
+        from_device(s, dev, false, &m);
+        if (n_sent != before + 1)
+            return false;
+        struct coap_msg c = coap_of(n_sent - 1);
+        if (c.code != COAP_CODE(2, 5) || *len + c.payload_len > cap)
+            return false;
+        memcpy(out + *len, c.payload, c.payload_len);
+        *len += c.payload_len;
+        const struct coap_option *o = coap_find(&c, COAP_OPT_BLOCK2);
+        if (!o || !o->len || !(o->value[o->len - 1] & 0x08))
+            return true;
+    }
+    return false;
+}
+
+/* A document without the TLVs whose value is the installation's choice: 02b2
+ * (the UTC offset, which ours leave out) and 02b3 (the offline schedule:
+ * freedo's installation enables it, ours carry the bridge's 0). */
+static size_t without_choices(const uint8_t *doc, size_t len, uint8_t *out)
+{
+    size_t n = 0;
+    for (size_t i = 0; i + 3 <= len;) {
+        size_t tl = 3 + doc[i + 2];
+        unsigned tag = (unsigned)(doc[i] << 8 | doc[i + 1]);
+        if (tag != 0x02b2 && tag != 0x02b3) {
+            memcpy(out + n, &doc[i], tl);
+            n += tl;
+        }
+        i += tl;
+    }
+    return n;
+}
+
+static uint16_t module_reported;
+
+static uint16_t stub_module(void *ctx, const uint8_t device[8])
+{
+    (void)ctx, (void)device;
+    return module_reported;
+}
+
+/* freedo's installation of golden thermostatMemberInstall: the thermostat
+ * owns zone 4 with a valve following it, zone 5 has a valve of its own, and
+ * the thermostat is the heat source of circuit 1. */
+static void serving_a_thermostat(struct session *s, uint16_t module)
+{
+    fresh(s, false);
+    struct session_ops ops = OPS;
+    ops.ctx = s;
+    ops.module = stub_module;
+    module_reported = module;
+    session_init(s, coordinator(), V("in.network_key")->data, &ops, now);
+    const uint8_t *h = V("in.thermostat_home_id")->data;
+    session_set_home(s, (uint32_t)h[0] << 24 | h[1] << 16 | h[2] << 8 | h[3], SESSION_DEFAULT_OVERLAY_MS);
+    struct tado_zone_member four[2] = {{.valve = false}, {.valve = true}}, five = {.valve = true};
+    memcpy(four[0].eui, V("in.member_thermostat_eui")->data, 8);
+    memcpy(four[1].eui, V("in.member_valve_eui")->data, 8);
+    memcpy(five.eui, V("in.member_other_valve_eui")->data, 8);
+    CHECK(session_set_zone_members(s, 4, four, 2) && session_set_zone_members(s, 5, &five, 1));
+    session_set_heat_source(s, V("in.member_thermostat_eui")->data);
+}
+
+/* Every document of that installation as freedo serves it: the thermostat's
+ * roles (0x0b in the zone it owns, 0x02 in the other), its module, the
+ * valves', and both zone documents with the heat source and circuit 1. */
+static void serves_a_thermostat_installation_as_freedo_does(void)
+{
+    static struct session s;
+    serving_a_thermostat(&s, 80);
+    const uint8_t *ru = V("in.member_thermostat_eui")->data, *va = V("in.member_valve_eui")->data,
+                  *vb = V("in.member_other_valve_eui")->data;
+    uint8_t doc[SESSION_MAX_DOCUMENT], want[SESSION_MAX_DOCUMENT];
+    size_t n, wn;
+    const uint8_t *devs[3] = {ru, va, vb};
+    const char *paths[3] = {"d/RU0000000001/config", "d/VA0000000001/config", "d/VA0000000002/config"};
+    const char *vecs[3] = {"member.thermostat_config", "member.valve_config", "member.other_valve_config"};
+    for (size_t i = 0; i < 3; i++) {
+        uint8_t ours[SESSION_MAX_DOCUMENT];
+        CHECK(read_document(&s, devs[i], paths[i], doc, sizeof doc, &n));
+        size_t on = without_choices(doc, n, ours);
+        const struct vec *v = V(vecs[i]);
+        wn = without_choices(v->data, v->len, want);
+        CHECK_BYTES(ours, on, want, wn);
+    }
+
+    char path[48];
+    const uint8_t *h = V("in.thermostat_home_id")->data;
+    uint32_t home = (uint32_t)h[0] << 24 | h[1] << 16 | h[2] << 8 | h[3];
+    snprintf(path, sizeof path, "h/%u/z/4/config", home);
+    CHECK(read_document(&s, va, path, doc, sizeof doc, &n));
+    CHECK_VEC(doc, n, "member.zone_owned");
+    snprintf(path, sizeof path, "h/%u/z/5/config", home);
+    CHECK(read_document(&s, ru, path, doc, sizeof doc, &n)); /* the heat source reads every zone */
+    CHECK_VEC(doc, n, "member.zone_other");
+}
+
+/* Its module is served only when it may drive a boiler: 0 (factory reset),
+ * 112 (the valve's) and 7fff never; without one the thermostat keeps its own.
+ * It gets a document even in no zone and with none: it holds back every
+ * report, hvac/codes with its module included, until d/config is answered. */
+static void a_thermostat_gets_a_document_with_a_valid_module_only(void)
+{
+    static struct session s;
+    const uint8_t *ru = V("in.member_thermostat_eui")->data;
+    uint8_t doc[SESSION_MAX_DOCUMENT];
+    size_t n;
+    static const uint16_t refused[] = {0, TADO_VALVE_MODULE, 0x7fff};
+    for (size_t i = 0; i < 3; i++) {
+        serving_a_thermostat(&s, refused[i]);
+        CHECK(read_document(&s, ru, "d/RU0000000001/config", doc, sizeof doc, &n));
+        struct tado_report r;
+        CHECK(tado_report_decode(doc, n, &r) && !(r.fields & TADO_MODULE));
+    }
+
+    fresh(&s, false);
+    session_set_home(&s, 4242, SESSION_DEFAULT_OVERLAY_MS);
+    session_set_heat_source(&s, ru);
+    CHECK(read_document(&s, ru, "d/RU0000000001/config", doc, sizeof doc, &n));
+    uint8_t want[64];
+    struct tado_device_doc none = {.shape = TADO_DOC_THERMOSTAT, .home_id = 4242};
+    size_t wn = tado_device_document(want, sizeof want, &none);
+    CHECK_BYTES(doc, n, want, wn);
+    /* A sensor or valve in no zone still waits for one. */
+    size_t before = n_sent;
+    struct coap_msg m = get(0x0601, "d/VA0000000001/config");
+    from_device(&s, V("in.member_valve_eui")->data, false, &m);
+    CHECK(n_sent == before);
+}
+
+/* With no thermostat the zone documents stay as they were: no circuit, no
+ * heat source (the documents that ran on the bench). */
+static void without_a_thermostat_a_zone_has_no_circuit(void)
+{
+    static struct session s;
+    serving_zone11(&s, SESSION_DEFAULT_OVERLAY_MS);
+    uint8_t doc[SESSION_MAX_DOCUMENT], want[SESSION_MAX_DOCUMENT];
+    size_t n;
+    CHECK(read_document(&s, joiner(), "h/4242/z/11/config", doc, sizeof doc, &n));
+    struct tado_zone_member owner = {.valve = false};
+    memcpy(owner.eui, joiner(), 8);
+    size_t wn = tado_zone_document(want, sizeof want, &(struct tado_zone_doc){.members = &owner, .n_members = 1});
+    CHECK_BYTES(doc, n, want, wn);
+    CHECK(wn == tado_zone_with_owner(want, sizeof want, joiner()));
+}
+
+/* What the thermostat reads besides: its circuit's config gets a bare 2.05
+ * (no flow limit served) and a schedule 2.03 (none held), as freedo answers
+ * them; its config write is the re-read trigger, freedo's empty PUT. */
+static void a_thermostat_gets_its_circuit_schedule_and_reread(void)
+{
+    static struct session s;
+    serving_a_thermostat(&s, 80);
+    const uint8_t *ru = V("in.member_thermostat_eui")->data;
+    const uint8_t *h = V("in.thermostat_home_id")->data;
+    uint32_t home = (uint32_t)h[0] << 24 | h[1] << 16 | h[2] << 8 | h[3];
+    char path[48];
+    snprintf(path, sizeof path, "h/%u/c/1/config", home);
+    struct coap_msg m = msg(COAP_CON, COAP_GET, 0x0701, path);
+    from_device(&s, ru, false, &m);
+    struct coap_msg c = coap_of(n_sent - 1);
+    const struct vec *want = V("member.circuit_config_answer"); /* "2.05", no body */
+    CHECK(c.type == COAP_ACK && c.mid == 0x0701 && c.code == COAP_CODE(2, 5) && c.payload_len == 0 &&
+          want->len == 4 && memcmp(want->data, "2.05", 4) == 0);
+
+    snprintf(path, sizeof path, "h/%u/z/4/sched", home);
+    m = msg(COAP_CON, COAP_GET, 0x0702, path);
+    static const uint8_t etag[] = {1, 2, 3, 4};
+    coap_add_option(&m, COAP_OPT_ETAG, etag, sizeof etag);
+    from_device(&s, ru, false, &m);
+    c = coap_of(n_sent - 1);
+    want = V("member.sched_answer");
+    CHECK(c.code == COAP_CODE(2, 3) && c.payload_len == 0 && want->len == 4 && memcmp(want->data, "2.03", 4) == 0);
+    const struct coap_option *o = coap_find(&c, COAP_OPT_ETAG);
+    CHECK(o && o->len == 4 && memcmp(o->value, etag, 4) == 0);
+
+    /* The re-read trigger, against freedo's: path, options, no payload. */
+    size_t before = n_sent;
+    CHECK(session_write_config(&s, ru, TADO_DOC_THERMOSTAT, now));
+    CHECK(n_sent == before + 1 && memcmp(sent[before].tx.dst, ru, 8) == 0);
+    struct lowpan_datagram fd, od;
+    struct coap_msg f, o2;
+    const struct vec *vec = V("config.reread");
+    CHECK(lowpan_parse(vec->data, vec->len, V("in.coord_eui")->data, V("in.joiner_eui")->data, &fd) &&
+          coap_decode(fd.payload, fd.payload_len, &f));
+    CHECK(lowpan_parse(sent[before].packet, sent[before].tx.len, coordinator(), ru, &od) &&
+          coap_decode(od.payload, od.payload_len, &o2));
+    CHECK(o2.type == f.type && o2.code == f.code && o2.n_options == f.n_options && o2.payload_len == 0 &&
+          f.payload_len == 0 && od.src_port == fd.src_port && od.dst_port == fd.dst_port);
+    for (size_t i = 0; i < o2.n_options && i < f.n_options; i++)
+        CHECK(o2.options[i].number == f.options[i].number && o2.options[i].len == f.options[i].len &&
+              memcmp(o2.options[i].value, f.options[i].value, o2.options[i].len) == 0);
+}
+
+/* Zone-plane traffic to the heat source is forwarded, though it is no member
+ * of the sender's zone: a valve's z/s to it, and its z/cpe back (freedo's
+ * frames_69ec: the thermostat is where every zone's z/s goes). */
+static void forwards_a_zones_traffic_to_and_from_the_heat_source(void)
+{
+    static struct session s;
+    serving_a_thermostat(&s, 80);
+    const uint8_t *ru = V("in.member_thermostat_eui")->data, *vb = V("in.member_other_valve_eui")->data;
+    static const uint8_t body[] = {0x61, 0x60, 0x01, 0x01};
+    const uint8_t *ends[2][2] = {{vb, ru}, {ru, vb}};
+    const char *paths[2] = {"z/s", "z/cpe"};
+    for (size_t k = 0; k < 2; k++) {
+        const uint8_t *from = ends[k][0], *to = ends[k][1];
+        struct coap_msg m = msg(k ? COAP_NON : COAP_CON, COAP_PUT, (uint16_t)(0x0801 + k), paths[k]);
+        m.payload = body, m.payload_len = sizeof body;
+        uint8_t packet[256];
+        size_t pn = peer_datagram(packet, to, &m);
+        struct link_event ev = rx_event(false, false, from, packet, pn);
+        size_t before = n_sent;
+        session_on_event(&s, &ev, now);
+        CHECK(n_sent == before + 1 && sent[before].tx.unicast && memcmp(sent[before].tx.dst, to, 8) == 0);
+        uint8_t coap[64], iid[16], want[128];
+        size_t cn = coap_encode(&m, coap, sizeof coap);
+        lowpan_link_local(from, iid);
+        size_t wn = lowpan_zone_relay(want, sizeof want, &iid[8], to, 5683, 5683, coap, cn);
+        CHECK_BYTES(sent[before].packet, sent[before].tx.len, want, wn); /* unchanged */
+        tx_done(&s, (int)n_sent, LINK_ACKED);
+    }
+}
+
 static void serves_the_installations_devices_their_config_and_zone_document(void)
 {
     static struct session s;
@@ -1611,6 +1850,11 @@ void run_session_tests(void)
     answers_a_repeated_request_once_while_its_answer_is_on_its_way();
     serves_the_installations_devices_their_config_and_zone_document();
     serves_a_valve_its_child_lock();
+    serves_a_thermostat_installation_as_freedo_does();
+    a_thermostat_gets_a_document_with_a_valid_module_only();
+    without_a_thermostat_a_zone_has_no_circuit();
+    a_thermostat_gets_its_circuit_schedule_and_reread();
+    forwards_a_zones_traffic_to_and_from_the_heat_source();
     writes_a_valves_child_lock();
     a_lock_write_without_an_ack_gives_up();
     forwards_a_zone_datagram_to_its_peer();

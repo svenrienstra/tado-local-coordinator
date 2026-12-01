@@ -14,12 +14,13 @@
  * value (little-endian), ending with an empty end record:
  *   settings: flags (bit 0 away), next_zone, stale_minutes u16
  *   room:     zone, setpoint u16, away_setpoint u16, name_len, name[, flags]
- *   device:   eui[8], zone, serial_len, serial[, flags]
+ *   device:   eui[8], zone, serial_len, serial[, flags[, module u16]]
  * A later version may append fields to a record or add records: a decoder
  * skips what it does not know, so rooms and devices survive an update.
  * A room's zone is 1-255, a device's 0 when it is in no room. A room's flags
  * (bit 0: off) came after its name later; a room without them is on. So did a
- * device's (bit 0: child lock on), after its serial. */
+ * device's (bit 0: child lock on), after its serial, and after them a wall
+ * thermostat's interface module id (0: not known). */
 
 #define INSTALL_MAX_ROOMS   SESSION_MAX_ZONES
 #define INSTALL_MAX_DEVICES 16
@@ -37,7 +38,7 @@
 #define INSTALL_STALE_MINUTES_DEFAULT 30
 #define INSTALL_STALE_MINUTES_MAX     1440
 #define INSTALL_MAX_BLOB \
-    (1 + 6 + INSTALL_MAX_ROOMS * (9 + INSTALL_NAME_MAX) + INSTALL_MAX_DEVICES * (13 + INSTALL_SERIAL_MAX) + 2)
+    (1 + 6 + INSTALL_MAX_ROOMS * (9 + INSTALL_NAME_MAX) + INSTALL_MAX_DEVICES * (15 + INSTALL_SERIAL_MAX) + 2)
 
 struct install_room {
     uint8_t zone;
@@ -52,6 +53,7 @@ struct install_device {
     uint8_t zone;
     char serial[INSTALL_SERIAL_MAX + 1];
     bool locked;            /* a valve's child lock */
+    uint16_t module;        /* a wall thermostat's interface module id (015d), as it reported it; 0: none */
 };
 
 struct install {

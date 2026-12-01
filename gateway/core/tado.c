@@ -235,6 +235,23 @@ bool tado_report_decode(const uint8_t *body, size_t len, struct tado_report *r)
             r->fields |= TADO_FAULT;
             continue;
         }
+        if (tag == 0x0460) {
+            /* 1 to 4 bytes: the writer drops leading zeros; 0 or more is a fault, code unknown. */
+            bool fault = true;
+            uint16_t code = 0;
+            if (n >= 1 && n <= 4 && u != 0) {
+                if (u >> 16 == 0xffff)
+                    fault = false, code = (uint16_t)u;
+                else if (u >> 16 != 0xff00)
+                    code = (uint16_t)(u >> 16);
+            }
+            if (!(r->fields & TADO_BOILER_CODE) || (fault && !r->boiler_fault)) {
+                r->boiler_fault = fault;
+                r->boiler_code = code;
+            }
+            r->fields |= TADO_BOILER_CODE;
+            continue;
+        }
         if (n == 0 || n > 2)
             continue; /* every other known tag is 1 or 2 bytes */
         switch (tag) {
@@ -252,6 +269,18 @@ bool tado_report_decode(const uint8_t *body, size_t len, struct tado_report *r)
         case 0x61e0: r->on = u != 0; r->fields |= TADO_ON; break;
         case 0x01fa: r->calibration = (uint8_t)u; r->fields |= TADO_CALIBRATION; break;
         case 0x01fb: r->calibration_error = (uint8_t)u; break; /* comes with 01fa */
+        case 0x015d: r->module = (uint16_t)u; r->fields |= TADO_MODULE; break;
+        case 0x0457: r->flame = u != 0; r->fields |= TADO_FLAME; break;
+        case 0x0452: r->modulation = (uint8_t)(u > 100 ? 100 : u); r->fields |= TADO_MODULATION; break;
+        case 0x0458: r->flame_current = (uint16_t)u; r->fields |= TADO_FLAME_CURRENT; break;
+        case 0x044c: r->flow = (int16_t)u; r->fields |= TADO_FLOW; break;
+        case 0x044d: r->return_water = (int16_t)u; r->fields |= TADO_RETURN; break;
+        case 0x044f: r->outside = (int16_t)u; r->fields |= TADO_OUTSIDE; break;
+        case 0x0450: r->control_setpoint = (int16_t)u; r->fields |= TADO_CONTROL_SETPOINT; break;
+        case 0x045a: r->dhw_temperature = (int16_t)u; r->fields |= TADO_DHW_TEMPERATURE; break;
+        case 0x045b: r->dhw_setpoint = (int16_t)u; r->fields |= TADO_DHW_SETPOINT; break;
+        case 0x2090: r->heat_active = u != 0; r->fields |= TADO_HEAT_ACTIVE; break;
+        case 0x4080: r->circuit_demand = (uint8_t)(u > 100 ? 100 : u); r->fields |= TADO_CIRCUIT_DEMAND; break;
         default: break;
         }
     }
@@ -431,6 +460,28 @@ size_t tado_changed_answer(uint8_t *out, size_t cap, const struct coap_msg *requ
                            const struct lowpan_datagram *from, const uint8_t coordinator[8], const uint8_t device[8])
 {
     return answer(out, cap, request, COAP_CODE(2, 4), NULL, 0, from, coordinator, device);
+}
+
+size_t tado_valid_answer(uint8_t *out, size_t cap, const struct coap_msg *request,
+                         const struct lowpan_datagram *from, const uint8_t coordinator[8], const uint8_t device[8])
+{
+    struct coap_msg m = {.type = COAP_ACK, .code = COAP_CODE(2, 3), .mid = request->mid, .tkl = request->tkl};
+    memcpy(m.token, request->token, request->tkl);
+    const struct coap_option *etag = coap_find(request, COAP_OPT_ETAG);
+    if (etag)
+        coap_add_option(&m, COAP_OPT_ETAG, etag->value, etag->len);
+    return datagram(out, cap, &m, from->dst_port, from->src_port, coordinator, device);
+}
+
+size_t tado_config_reread(uint8_t *out, size_t cap, uint16_t mid, const uint8_t coordinator[8],
+                          const uint8_t device[8])
+{
+    static const uint8_t port[2] = {0xff, 0xff}, cf = CONTENT_FORMAT_OCTETS;
+    struct coap_msg m = {.type = COAP_CON, .code = COAP_PUT, .mid = mid};
+    coap_add_option(&m, COAP_OPT_URI_PORT, port, 2);
+    coap_add_path(&m, "d/config");
+    coap_add_option(&m, COAP_OPT_CONTENT_FORMAT, &cf, 1);
+    return datagram(out, cap, &m, TADO_BRIDGE_PORT, LOWPAN_COAP_PORT, coordinator, device);
 }
 
 size_t tado_content_answer(uint8_t *out, size_t cap, const struct coap_msg *request,

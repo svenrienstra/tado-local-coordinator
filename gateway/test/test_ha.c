@@ -229,6 +229,55 @@ static void a_valves_status_and_calibration(void)
           strstr(payload, "\"entity_category\":\"diagnostic\"") && !strstr(payload, "state_class"));
 }
 
+/* The boiler on the wall thermostat's device, from its reports in freedo's
+ * frames_69ec (hvac/mon, hvac/mon/dhw, c/1/act) and an hvac/codes with its
+ * module and a boiler fault. */
+static void the_boiler_on_the_thermostats_device(void)
+{
+    struct ha_device d = {.serial = "RU1234567890"};
+    const char *bodies[] = {"045202002e04570101", "044c02166c", "045a0210b8", "4040020a5340000207d04080010020900100",
+                            "015d020050046004ffff0000046004001cffff"};
+    for (size_t i = 0; i < 5; i++) {
+        uint8_t b[64];
+        size_t n = strlen(bodies[i]) / 2;
+        for (size_t k = 0; k < n; k++) {
+            unsigned v;
+            sscanf(bodies[i] + 2 * k, "%2x", &v);
+            b[k] = (uint8_t)v;
+        }
+        struct tado_report r;
+        CHECK(tado_report_decode(b, n, &r));
+        ha_merge(&d.r, &r);
+    }
+    char out[512];
+    CHECK(ha_device_state(out, sizeof out, &d));
+    CHECK(strcmp(out, "{\"burner\":true,\"heating\":false,\"modulation\":46,\"flow\":57.40,"
+                      "\"dhw_temperature\":42.80,\"boiler_demand\":0,\"boiler_code\":\"fault 28\","
+                      "\"boiler_problem\":true,\"module\":\"80 (ebus_a)\"}") == 0);
+    uint32_t want = 1u << HA_BURNER | 1u << HA_HEATING | 1u << HA_MODULATION | 1u << HA_FLOW |
+                    1u << HA_DHW_TEMPERATURE | 1u << HA_BOILER_DEMAND | 1u << HA_BOILER_CODE |
+                    1u << HA_BOILER_PROBLEM | 1u << HA_MODULE;
+    CHECK(ha_device_entities(&d) == want);
+
+    char topic[96], payload[1536];
+    CHECK(ha_device_discovery(topic, sizeof topic, payload, sizeof payload, d.serial, HA_BURNER));
+    CHECK(strcmp(topic, "homeassistant/binary_sensor/tado_RU1234567890/burner/config") == 0);
+    CHECK(strstr(payload, "\"device_class\":\"heat\"") && strstr(payload, "value_json.burner") &&
+          !strstr(payload, "entity_category") && strstr(payload, "\"model\":\"Smart Thermostat\""));
+    CHECK(ha_device_discovery(topic, sizeof topic, payload, sizeof payload, d.serial, HA_BOILER_PROBLEM));
+    CHECK(strstr(payload, "\"device_class\":\"problem\"") && strstr(payload, "\"entity_category\":\"diagnostic\""));
+    CHECK(ha_device_discovery(topic, sizeof topic, payload, sizeof payload, d.serial, HA_FLOW));
+    CHECK(strcmp(topic, "homeassistant/sensor/tado_RU1234567890/flow/config") == 0 &&
+          strstr(payload, "\"device_class\":\"temperature\"") && strstr(payload, "state_class"));
+
+    /* The fault clears: the next hvac/codes carries the diagnostic alone. */
+    static const uint8_t cleared[] = {0x04, 0x60, 0x04, 0xff, 0xff, 0x00, 0x00};
+    struct tado_report r;
+    CHECK(tado_report_decode(cleared, sizeof cleared, &r));
+    ha_merge(&d.r, &r);
+    CHECK(ha_device_state(out, sizeof out, &d) && strstr(out, "\"boiler_code\":\"ok\",\"boiler_problem\":false"));
+}
+
 /* The whole home's Away switch, and a boost as the device reports it. */
 static void away_and_boost(void)
 {
@@ -272,6 +321,7 @@ void run_ha_tests(void)
     a_room_is_a_climate_entity();
     a_valves_child_lock_switch();
     a_valves_status_and_calibration();
+    the_boiler_on_the_thermostats_device();
     reads_a_setpoint();
     a_discovery_config_byte_for_byte();
     only_letters_and_digits_go_into_a_topic();

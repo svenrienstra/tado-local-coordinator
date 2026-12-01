@@ -22,6 +22,13 @@ static void the_installation_survives_its_encoding(void)
     CHECK(out.n_devices == 2 && memcmp(out.devices[1].eui, in.devices[1].eui, 8) == 0);
     CHECK(out.devices[0].zone == 1 && strcmp(out.devices[0].serial, "VA1234567890") == 0 && !out.devices[1].serial[0]);
     CHECK(out.devices[0].locked && !out.devices[1].locked);
+    CHECK(out.devices[0].module == 0);
+
+    /* A wall thermostat's boiler interface module, after its flags. */
+    in.devices[1] = (struct install_device){.eui = {6, 7, 8, 9, 10, 0xc5, 0x1b, 0}, .serial = "RU1234567890",
+                                            .module = 80};
+    n = install_encode(&in, blob, sizeof blob);
+    CHECK(n > 0 && install_decode(blob, n, &out) && out.devices[1].module == 80 && !out.devices[1].locked);
 
     /* A blob that is no install leaves the defaults. */
     struct install bad;
@@ -86,13 +93,13 @@ static void a_room_saved_before_off_existed_reads_as_on(void)
         INSTALL_TAG_SETTINGS, 4, 0, 2, 30, 0,
         INSTALL_TAG_ROOM, 15, 1, 0x08, 0x07, 0, 0, 9, 'B', 'a', 'b', 'y', ' ', 'r', 'o', 'o', 'm',
         INSTALL_TAG_DEVICE, 22, 0x5a, 0x3c, 0x8e, 0x22, 0x07, 0xc5, 0x1b, 0, 1, 12,
-        'S', 'U', '2', '9', '2', '2', '0', '8', '0', '2', '5', '6',
+        'S', 'U', '9', '8', '7', '6', '5', '4', '3', '2', '1', '0',
         INSTALL_TAG_END, 0,
     };
     struct install in;
     CHECK(install_decode(blob, sizeof blob, &in));
     CHECK(in.n_rooms == 1 && strcmp(in.rooms[0].name, "Baby room") == 0 && in.rooms[0].setpoint == 1800);
-    CHECK(!in.rooms[0].off && in.n_devices == 1 && in.devices[0].zone == 1);
+    CHECK(!in.rooms[0].off && in.n_devices == 1 && in.devices[0].zone == 1 && in.devices[0].module == 0);
 }
 
 /* Names go into JSON and MQTT as they are. */

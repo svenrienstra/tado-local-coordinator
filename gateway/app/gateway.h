@@ -87,6 +87,8 @@ struct gateway {
     uint32_t counter_next;    /* the next frame counter the CC1312 gives out */
     uint32_t next_config_ms;  /* when to try again after a failed CONFIG */
     bool restated;            /* each room was written once since our boot */
+    bool sync_due;            /* a device's kind became known in a session callback */
+    uint32_t configs_after_ms; /* config writes wait for a free slot until then; 0: none waits */
     struct gwlink_event ev;   /* the event being handled */
     uint32_t events_dropped;  /* gwlink's count, as last logged */
 
@@ -110,6 +112,8 @@ struct gateway {
         uint8_t eui[8];
         uint8_t zone;         /* its room, 0 for none */
         bool waiting;         /* asked for its config, which needs a room */
+        bool config_due;      /* its config changed: to be written (or reread) when a slot is free */
+        uint16_t module;      /* a wall thermostat's interface module id as it reported it, 0: none */
         struct ha_device d;   /* with its serial, "" until a request named it */
         uint32_t discovered;  /* entities whose discovery config went out */
     } devices[INSTALL_MAX_DEVICES];
@@ -214,9 +218,15 @@ bool gateway_reboot(struct gateway *g, const uint8_t eui[8]);
 /* Puts a joined device in a room (zone 0: none), with up to
  * SESSION_MAX_MEMBERS per room: the one that measures it best owns it (the
  * wall thermostat, a sensor, a valve), the others follow it. False when the
- * room is full, or there is no such room or device. Valves in the rooms that
- * changed get their config written; others take it at their next config read
- * (one waiting for a room asks about once a minute). */
+ * room is full, or there is no such room or device. Valves and sensors in the
+ * rooms that changed get their config written, the wall thermostat is asked
+ * to read its own again; others take it at their next config read (one
+ * waiting for a room asks about once a minute).
+ *
+ * The first wall thermostat (RU...) that joined is the heat source of the one
+ * heating circuit: every room's zone names it and is bound to circuit 1, and
+ * it drives the boiler on the rooms' demand (docs/PLAN.md 3.8). When that
+ * changes, every valve and sensor in a room gets its config written. */
 bool gateway_assign(struct gateway *g, const uint8_t eui[8], uint8_t zone);
 
 struct gateway_device *gateway_device(struct gateway *g, const uint8_t eui[8]);

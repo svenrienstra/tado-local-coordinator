@@ -124,6 +124,14 @@ As in the tado app, a device is paired first and then put in a room:
    its motor and calibrates on it (its Calibration in Home Assistant goes to
    `done`). Without that write a valve keeps its wrench lit.
 
+A wall thermostat (`RU...`) is the heat source: the first one that joins
+drives the boiler on every room's demand, gets its configuration even in no
+room, and every valve and sensor in a room gets its config written once when
+it arrives. Its boiler shows on its device in Home Assistant (burner,
+heating, modulation, flow and hot water temperatures, boiler code, the
+boiler interface module it runs). Before moving one, see
+`../docs/JOIN.md` "Moving the wall thermostat".
+
 Each room tile has a setpoint (5-25 °C); a change goes to the room's device
 in its next window, as one from Home Assistant's climate entity does
 (`tado/zone/<n>/setpoint/set`). The tile's status line shows what the device

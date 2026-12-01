@@ -201,6 +201,23 @@ static void learn_kind(struct gateway_device *d)
     d->d.lockable = strncmp(d->d.serial, "VA", 2) == 0;
 }
 
+static bool is_thermostat(const struct gateway_device *d) { return strncmp(d->d.serial, "RU", 2) == 0; }
+static bool is_sensor(const struct gateway_device *d) { return strncmp(d->d.serial, "SU", 2) == 0; }
+
+static enum tado_doc_shape shape_of(const struct gateway_device *d)
+{
+    return d->d.lockable ? TADO_DOC_VALVE : is_thermostat(d) ? TADO_DOC_THERMOSTAT : TADO_DOC_SENSOR;
+}
+
+/* The heat source: the first wall thermostat in the device table, NULL for none. */
+static struct gateway_device *heat_source(struct gateway *g)
+{
+    for (size_t i = 0; i < INSTALL_MAX_DEVICES; i++)
+        if (g->devices[i].used && is_thermostat(&g->devices[i]))
+            return &g->devices[i];
+    return NULL;
+}
+
 struct gateway_room *gateway_room(struct gateway *g, uint8_t zone)
 {
     for (size_t i = 0; i < INSTALL_MAX_ROOMS; i++)
@@ -276,6 +293,7 @@ static void save_install(struct gateway *g)
         o->zone = d->zone;
         memcpy(o->serial, d->d.serial, sizeof o->serial);
         o->locked = d->d.locked;
+        o->module = d->module;
     }
     g->save_pending = false;
     size_t n = install_encode(&in, blob, sizeof blob);
@@ -284,9 +302,15 @@ static void save_install(struct gateway *g)
 }
 
 /* Serves each room that has a device as a zone with that device as owner, and
- * no other zone. A room whose device changed starts its measure afresh. */
-static void sync_session(struct gateway *g)
+ * no other zone, with the heat source. A room whose device changed starts its
+ * measure afresh. True when the heat source changed. */
+static bool sync_session(struct gateway *g)
 {
+    struct gateway_device *source = heat_source(g);
+    bool source_changed = source ? !g->session.has_heat_source || memcmp(g->session.heat_source, source->eui, 8) != 0
+                                 : g->session.has_heat_source;
+    if (source_changed)
+        session_set_heat_source(&g->session, source ? source->eui : NULL);
     for (size_t i = 0; i < SESSION_MAX_ZONES; i++) {
         const struct session_zone *z = &g->session.zones[i];
         if (z->used && !gateway_room(g, z->zone))
@@ -319,6 +343,48 @@ static void sync_session(struct gateway *g)
             r->dirty = true;
         }
     }
+    return source_changed;
+}
+
+/* Writes each device whose config changed its config, as slots come free (the
+ * session has SESSION_MAX_DEVICE_WRITES). A valve and a sensor get it written,
+ * the thermostat is asked to read it; others have no write. */
+static void pump_configs(struct gateway *g)
+{
+    if (g->configs_after_ms && (int32_t)(now(g) - g->configs_after_ms) < 0)
+        return;
+    g->configs_after_ms = 0;
+    for (size_t i = 0; i < INSTALL_MAX_DEVICES; i++) {
+        struct gateway_device *d = &g->devices[i];
+        if (!d->used || !d->config_due)
+            continue;
+        bool thermostat = is_thermostat(d);
+        if ((!d->d.lockable && !is_sensor(d) && !thermostat) || (!d->zone && !thermostat)) {
+            d->config_due = false; /* nothing to write, or no document: it reads one when it has a room */
+            continue;
+        }
+        if (!session_write_config(&g->session, d->eui, shape_of(d), now(g))) {
+            g->configs_after_ms = now(g) + 1000; /* every slot busy: again in a second, not every run */
+            return;
+        }
+        d->config_due = false;
+        notice(g, thermostat ? "%s: asked to read its config again" : "%s: its config written to it", d->d.serial);
+    }
+}
+
+/* Every device whose document names a room's zone: all of them when the heat
+ * source changed, else those of the rooms given, and the heat source. */
+static void configs_due(struct gateway *g, bool all, uint8_t a, uint8_t b)
+{
+    for (size_t i = 0; i < INSTALL_MAX_DEVICES; i++) {
+        struct gateway_device *d = &g->devices[i];
+        if (d->used && d->zone && (all || d->zone == a || d->zone == b))
+            d->config_due = true;
+    }
+    struct gateway_device *source = heat_source(g);
+    if (source)
+        source->config_due = true;
+    pump_configs(g);
 }
 
 static void publish(struct gateway *g) { g->ops.publish(g->ops.ctx, g->topic, g->payload, true); }
@@ -499,6 +565,8 @@ static struct gateway_device *known(struct gateway *g, const uint8_t eui[8], con
         learn_kind(d);
         d->dirty = true;
         fresh = true;
+        if (is_thermostat(d))
+            g->sync_due = true; /* the heat source, maybe: not from inside the session's callback */
     }
     if (fresh)
         save_install(g);
@@ -586,6 +654,22 @@ static void session_report(void *ctx, const uint8_t device[8], const char *path,
         return;
     ha_merge(&d->d.r, r);
     d->dirty = true;
+    if ((r->fields & TADO_MODULE) && is_thermostat(d) && r->module != d->module) {
+        char e[17];
+        const char *family = tado_module_family(r->module);
+        if (!tado_thermostat_module_ok(r->module)) {
+            /* 0 (a factory reset), 112 or 7fff: the thermostat drives no
+             * boiler with it, and it is never served (freedo PROTOCOL.md). */
+            notice(g, "%s %s reports boiler interface module %u, which drives no boiler: kept %u", d->d.serial,
+                   eui_str(device, e), r->module, d->module);
+        } else {
+            notice(g, "%s %s: boiler interface module %u (%s), kept and served", d->d.serial, eui_str(device, e),
+                   r->module, family ? family : "?");
+            d->module = r->module;
+            d->config_due = true; /* its document carries it now: read it again */
+            save_install(g);
+        }
+    }
     /* The owner's reports are its room's: measure, demand, setpoint echo. A
      * member's are its own only. */
     struct gateway_room *room = gateway_room(g, d->zone);
@@ -594,6 +678,12 @@ static void session_report(void *ctx, const uint8_t device[8], const char *path,
         ha_merge(&room->r, r);
         room->dirty |= memcmp(&before, &room->r, sizeof before) != 0;
     }
+}
+
+static uint16_t session_module(void *ctx, const uint8_t device[8])
+{
+    const struct gateway_device *d = gateway_device(ctx, device);
+    return d ? d->module : 0;
 }
 
 static bool session_locked(void *ctx, const uint8_t device[8])
@@ -646,7 +736,8 @@ void gateway_init(struct gateway *g, const struct gateway_identity *id, const st
                             .on_report = session_report,
                             .on_request = session_request,
                             .on_joined = session_joined,
-                            .locked = session_locked};
+                            .locked = session_locked,
+                            .module = session_module};
     session_init(&g->session, id->coordinator, id->network_key, &s, now(g));
     session_set_home(&g->session, id->home_id, SESSION_DEFAULT_OVERLAY_MS);
     for (size_t i = 0; i < in->n_rooms && i < INSTALL_MAX_ROOMS; i++) {
@@ -666,6 +757,7 @@ void gateway_init(struct gateway *g, const struct gateway_identity *id, const st
         memcpy(d->d.serial, in->devices[i].serial, sizeof d->d.serial);
         learn_kind(d);
         d->d.locked = d->d.lockable && in->devices[i].locked;
+        d->module = is_thermostat(d) ? in->devices[i].module : 0;
     }
     g->next_zone = in->next_zone;
     g->away = in->away;
@@ -726,7 +818,7 @@ bool gateway_delete_room(struct gateway *g, uint8_t zone)
     unpublish_room(g, r);
     notice(g, "room %s (zone %u) deleted", r->name, zone);
     r->used = false;
-    sync_session(g);
+    configs_due(g, sync_session(g), 0, 0); /* the thermostat: a zone less */
     save_install(g);
     return true;
 }
@@ -900,10 +992,11 @@ bool gateway_reboot(struct gateway *g, const uint8_t eui[8])
 bool gateway_write_config(struct gateway *g, const uint8_t eui[8])
 {
     struct gateway_device *d = gateway_device(g, eui);
-    bool sensor = strncmp(d ? d->d.serial : "", "SU", 2) == 0;
-    if (!d || (!d->d.lockable && !sensor) || !session_write_config(&g->session, eui, d->d.lockable, now(g)))
+    if (!d || (!d->d.lockable && !is_sensor(d) && !is_thermostat(d)) ||
+        !session_write_config(&g->session, eui, shape_of(d), now(g)))
         return false;
-    notice(g, "%s: config written to it%s", d->d.serial, d->d.lockable ? " (it homes its motor)" : "");
+    notice(g, "%s: config %s%s", d->d.serial, is_thermostat(d) ? "to be read again" : "written to it",
+           d->d.lockable ? " (it homes its motor)" : "");
     return true;
 }
 
@@ -919,7 +1012,7 @@ bool gateway_assign(struct gateway *g, const uint8_t eui[8], uint8_t zone)
         return false;
     uint8_t old = d->zone;
     d->zone = zone;
-    sync_session(g);
+    bool source_changed = sync_session(g);
     save_install(g);
     char e[17];
     if (zone)
@@ -932,16 +1025,10 @@ bool gateway_assign(struct gateway *g, const uint8_t eui[8], uint8_t zone)
      * zone peers only on that (or a changed d/config): a sensor whose own
      * config stayed the same went on sending to a valve that had left
      * (2026-12-01). A valve also homes its motor and calibrates on it, so once
-     * per change. A wall thermostat takes no write; it rereads on its own. */
-    uint8_t rooms[2] = {old, zone};
-    for (size_t k = 0; k < 2; k++) {
-        size_t n = rooms[k] ? members_of(g, rooms[k], m) : 0;
-        for (size_t i = 0; i < n; i++) {
-            bool valve = m[i]->d.lockable, sensor = strncmp(m[i]->d.serial, "SU", 2) == 0;
-            if ((valve || sensor) && session_write_config(&g->session, m[i]->eui, valve, now(g)))
-                notice(g, "%s: its config written to it", m[i]->d.serial);
-        }
-    }
+     * per change. The wall thermostat ignores a written config: it is asked to
+     * read its own, which names every zone. A new heat source changes every
+     * room's zone. */
+    configs_due(g, source_changed, old, zone);
     return true;
 }
 
@@ -1071,6 +1158,12 @@ void gateway_run(struct gateway *g, uint32_t timeout_ms)
                (unsigned long)(g->link.events_dropped - g->events_dropped));
         g->events_dropped = g->link.events_dropped;
     }
+    if (g->sync_due) {
+        g->sync_due = false;
+        if (sync_session(g))
+            configs_due(g, true, 0, 0);
+    }
+    pump_configs(g);
     session_tick(&g->session, now(g));
     watch_pairing(g);
     publish_dirty(g);

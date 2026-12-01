@@ -19,6 +19,14 @@
 /* Role byte of a 015e record: an elected owner (bit 3) of its own zone. */
 #define TADO_ROLE_OWNER  0x0d
 #define TADO_ROLE_MEMBER 0x05
+/* The wall thermostat as its circuit's heat source: 0x02 in a zone it is no
+ * member of, 0x03 (with bit 3 as owner) in one it is (freedo
+ * initialNodeTable). */
+#define TADO_ROLE_HEAT_SOURCE 0x02
+#define TADO_ROLE_ELECTED     0x08
+/* The one heating circuit the gateway runs, as in freedo's and the bridge's
+ * installations (6060=01). */
+#define TADO_CIRCUIT 1
 /* 6240: 0 no overlay, 1 until the next automatic change, 2 manual, 3 timer. */
 #define TADO_OVERLAY_MANUAL 2
 #define TADO_OVERLAY_TIMER  3
@@ -138,6 +146,20 @@ enum tado_report_field {
     TADO_ON = 1u << 11,              /* 61e0: the zone's own program is on */
     TADO_FAULT = 1u << 12,           /* 01a3 of d/<serial>/err: the fault word, 0 none */
     TADO_CALIBRATION = 1u << 13,     /* 01fa (state) with 01fb (error) of d/<serial>/mnt */
+    /* The wall thermostat's (freedo PROTOCOL.md "Boiler link tags", tlv.go). */
+    TADO_MODULE = 1u << 14,          /* 015d (hvac/codes): its boiler interface module id */
+    TADO_BOILER_CODE = 1u << 15,     /* 0460 (hvac/codes): a fault or diagnostic code */
+    TADO_FLAME = 1u << 16,           /* 0457 (hvac/mon): the burner runs */
+    TADO_MODULATION = 1u << 17,      /* 0452: relative modulation % */
+    TADO_FLAME_CURRENT = 1u << 18,   /* 0458: 0.1 uA */
+    TADO_FLOW = 1u << 19,            /* 044c: boiler flow, centi-C (its meaning on eBUS unconfirmed) */
+    TADO_RETURN = 1u << 20,          /* 044d: return water, centi-C */
+    TADO_OUTSIDE = 1u << 21,         /* 044f: outside, centi-C */
+    TADO_CONTROL_SETPOINT = 1u << 22, /* 0450: the flow the thermostat asks for, centi-C */
+    TADO_DHW_TEMPERATURE = 1u << 23, /* 045a (hvac/mon/dhw): hot water, centi-C */
+    TADO_DHW_SETPOINT = 1u << 24,    /* 045b: its setpoint, centi-C */
+    TADO_HEAT_ACTIVE = 1u << 25,     /* 2090 (c/<n>/act): the circuit heats */
+    TADO_CIRCUIT_DEMAND = 1u << 26,  /* 4080 (c/<n>/act): its demand % */
 };
 
 /* The fault word (freedo PROTOCOL.md, d/<serial>/err): flags, and in bits 11-15 the
@@ -162,6 +184,16 @@ struct tado_report {
     bool overlay_on, on;
     uint32_t fault;
     uint8_t calibration, calibration_error; /* 01fa, 01fb */
+    uint16_t module;
+    /* 0460 as freedo decodes it: high half ffff a diagnostic code in the low
+     * half, ff00 a fault with no code, else a fault with its code in the high
+     * half; a fault wins over a diagnostic in one report. */
+    bool boiler_fault;
+    uint16_t boiler_code;  /* 0: none known */
+    bool flame, heat_active;
+    uint8_t modulation, circuit_demand;
+    uint16_t flame_current;
+    int16_t flow, return_water, outside, control_setpoint, dhw_temperature, dhw_setpoint;
 };
 
 /* Decodes the known tags of a report body; others are skipped. False for a
@@ -204,6 +236,17 @@ size_t tado_empty_ack(uint8_t *out, size_t cap, const struct coap_msg *con, cons
 /* The bridge's default answer to a PUT or POST: a piggybacked 2.04. */
 size_t tado_changed_answer(uint8_t *out, size_t cap, const struct coap_msg *request,
                            const struct lowpan_datagram *from, const uint8_t coordinator[8], const uint8_t device[8]);
+
+/* 2.03 with no body, echoing the request's ETag if it has one: freedo's
+ * answer to a schedule read when it holds none for the device. */
+size_t tado_valid_answer(uint8_t *out, size_t cap, const struct coap_msg *request,
+                         const struct lowpan_datagram *from, const uint8_t coordinator[8], const uint8_t device[8]);
+
+/* The wall thermostat's re-read trigger (freedo BuildConfigRereadCoAP): an
+ * empty CON PUT d/config from port 4005, Uri-Port ffff, Content-Format 42. The
+ * thermostat ignores a d/config payload and GETs its config at once. */
+size_t tado_config_reread(uint8_t *out, size_t cap, uint16_t mid, const uint8_t coordinator[8],
+                          const uint8_t device[8]);
 
 /* Its answer to a device overlay or an open-window report (PUT or DELETE of
  * h/<home>/z/<n>/overlay or /ow): a piggybacked 2.05 with no body, as

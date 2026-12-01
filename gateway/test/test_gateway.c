@@ -1032,6 +1032,55 @@ static void a_valves_config_written_when_it_gets_a_room(void)
     CHECK(logged("config written to it (it homes its motor)"));
 }
 
+/* A wall thermostat that joins becomes the heat source: it gets a document
+ * even in no room (it reports nothing until it has one), the sensor's room
+ * now names it, so the sensor gets its config written and the thermostat is
+ * asked to read its own. The boiler interface module it reports is kept
+ * across a restart and served; one that drives no boiler is not taken. */
+static void a_wall_thermostat_becomes_the_heat_source(void)
+{
+    struct gateway_identity id = identity_with_room(5000); /* the sensor in zone 11 */
+    start(&id);
+    run(3);
+    device_takes_restate(0x50, 0x7000);
+    uint8_t ru[8];
+    memcpy(ru, device(), 8);
+    ru[0] ^= 0x30;
+    struct coap_msg get = {.type = COAP_CON, .code = COAP_GET, .mid = 0x3a01};
+    coap_add_path(&get, "d/RU1234567890/config");
+    int jobs_before = jobs;
+    coap_from(ru, &get, 0x10, 0x100);
+    run(1);
+    CHECK(a_job_within(jobs_before)); /* answered, in no room */
+    run(2);
+    CHECK(gw.session.has_heat_source && memcmp(gw.session.heat_source, ru, 8) == 0);
+    CHECK(logged("SU9876543210: its config written to it"));
+    CHECK(logged("RU1234567890: asked to read its config again"));
+
+    /* hvac/codes with its module: 80, ebus_a, as a Vaillant on eBUS. */
+    static const uint8_t codes80[] = {0x01, 0x5d, 0x02, 0x00, 0x50};
+    struct coap_msg report = {.type = COAP_CON, .code = COAP_PUT, .mid = 0x3a02, .payload = codes80,
+                              .payload_len = sizeof codes80};
+    coap_add_path(&report, "h/4242/hvac/codes");
+    coap_from(ru, &report, 0x11, 0x101);
+    run(2);
+    CHECK(logged("boiler interface module 80 (ebus_a), kept and served"));
+    CHECK(gateway_device(&gw, ru)->module == 80);
+
+    /* 112 after a reset to the valve's id: refused, 80 stays. */
+    static const uint8_t codes112[] = {0x01, 0x5d, 0x01, 0x70};
+    report.mid = 0x3a03, report.payload = codes112, report.payload_len = sizeof codes112;
+    coap_from(ru, &report, 0x12, 0x102);
+    run(2);
+    CHECK(logged("reports boiler interface module 112, which drives no boiler: kept 80"));
+    CHECK(gateway_device(&gw, ru)->module == 80);
+
+    restart_from_flash();
+    CHECK(gateway_device(&gw, ru) && gateway_device(&gw, ru)->module == 80);
+    CHECK(gw.session.ops.module(gw.session.ops.ctx, ru) == 80); /* what its document is served with */
+    CHECK(gw.session.has_heat_source && memcmp(gw.session.heat_source, ru, 8) == 0);
+}
+
 /* The sensor owns its room; a valve put in it follows: the valve gets its
  * config written with role 0x05, the zone document lists both, the room's
  * values stay the sensor's, and a full room takes no more. */
@@ -1408,6 +1457,7 @@ void run_gateway_tests(void)
     each_room_is_restated_once_after_a_start();
     no_child_lock_on_a_sensor();
     a_valve_joins_the_sensors_room();
+    a_wall_thermostat_becomes_the_heat_source();
     a_valves_config_written_when_it_gets_a_room();
     a_boost_from_home_assistant();
     a_room_whose_device_does_not_confirm_goes_unavailable();

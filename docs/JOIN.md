@@ -179,6 +179,43 @@ a device that hears none for about 20 minutes stops reporting and floods
 Router Solicitations (`PROTOCOL.md` "Router advertisement"). This is why RAs
 are part of the CC1312 autonomy layer (`PLAN.md` 3.2).
 
+## Moving the wall thermostat (checklist)
+
+Pairing a wall thermostat is not verified on air anywhere (freedo neither),
+and the hot water zone is left out: our boiler heats its own hot water. The
+gateway is ready for it (2026-12-02): the first `RU...` that joins is the
+heat source of circuit 1, every room's zone names it, it gets its document in
+no room too (it reports nothing before that), and the boiler shows on its
+device in Home Assistant.
+
+1. **Read its Config Menu ID first**, before any reset: the button for 3 s and
+   release, wait for the installer menu, step to the Config Menu ID and note
+   it (Vaillant on eBUS: `D07` in tado's installer tables). Leave without
+   saving. A factory reset sets the boiler interface back to the relay
+   (`R01`), and the boiler then gets no demand.
+2. **Open the gateway's pair window**, then reset the thermostat's pairing as
+   tado describes it: the button for 3 s (two chain links), release, the
+   button for 3 s again (spanner and screwdriver), step to the joined links
+   with a small arrow, press. If it does not join (the sensor kept its old key
+   after this route, `SENSOR.md`), try batteries out and in with the window
+   open, as with the valve; a factory reset only last.
+3. **After it joined**, the log shows `boiler interface module <id> (<family>)`
+   from its `hvac/codes` (80, `ebus_a`, on a Vaillant on eBUS, freedo
+   issue #37). The gateway keeps the id and serves it back. A thermostat that
+   reports 0 (after a factory reset), 112 or `7fff` drives no boiler: set the
+   Config Menu ID from step 1 in its installer menu, and save.
+4. **Put it in its room** on the setup page: it then measures that room (the
+   sensor or valve there follows it), and every valve and sensor in a room
+   gets its config written once (the valves home their motors).
+5. **Check the boiler**: with a room's setpoint above its temperature, Home
+   Assistant should show the thermostat's Boiler demand and Heating, then
+   Burner on and a Flow setpoint. No burn within some minutes: check the
+   module id (step 3) and `Boiler code`.
+
+Not known yet: whether the thermostat applies a Config Menu ID offline or
+wants a download from the cloud; whether it needs a hot water zone when hot
+water is the boiler's own.
+
 ## Open points
 
 - The valve sometimes sends a second Beacon Request after an answer; the reason
@@ -187,4 +224,4 @@ are part of the CC1312 autonomy layer (`PLAN.md` 3.2).
   reason; freedo answers them all, and so should we.
 - The RA option-25 contents are not verified on a device.
 - Wall thermostat: same resources and `d/pair`, but pairing is **not verified
-  on air** anywhere. Repeat M-1 for it before relying on it.
+  on air** anywhere (checklist above).

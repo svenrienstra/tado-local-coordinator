@@ -601,6 +601,17 @@ the issue's, where the id is **80 (`ebus_a`)**; freedo's table puts 0, 1, 5-9,
   valve's shape, freedo's table of valid ids (`tado_thermostat_module_ok`),
   and the zone document of a heating zone on the thermostat's circuit
   (`tado_zone_document`: `8200`, the heat source in `8000`, `6060`).
+- **Built (2026-12-02), not yet run on a thermostat:** the heat source (the
+  first `RU...` joined) in every zone document with circuit 1, its roles
+  (`0x02`, `0x03`, owner bit) and document shape, its document even in no
+  room, `015d` learned from `hvac/codes`, kept in flash and served only when
+  valid, the re-read trigger instead of a config write, `c/<N>/config`
+  answered `2.05` (no flow limit) and a schedule `2.03`, its zone traffic
+  forwarded, and the boiler values in Home Assistant (burner, heating,
+  modulation, flow, return, outside, flow setpoint, hot water, flame current,
+  demand, boiler code, module). Checked byte for byte against freedo's
+  emulator (`golden/vectors.txt` `member.*`, `config.reread`). The move
+  itself: `JOIN.md` "Moving the wall thermostat".
 - Hot water is not needed for our plant and stays out of the gateway for
   now; the zone document already builds a hot-water zone (checked against
   freedo), so it is mostly gateway work for whoever wants it later. Open: in

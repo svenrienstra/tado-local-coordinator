@@ -88,6 +88,7 @@ size_t install_encode(const struct install *in, uint8_t *out, size_t cap)
         w_byte(&w, (uint8_t)len);
         w_bytes(&w, d->serial, len);
         w_byte(&w, d->locked ? INSTALL_DEVICE_LOCKED : 0);
+        w_u16(&w, d->module);
         record_end(&w, r);
     }
     record(&w, INSTALL_TAG_END);
@@ -156,6 +157,8 @@ static bool decode(const uint8_t *blob, size_t len, struct install *in)
                 (d->serial[0] && !ha_serial_ok(d->serial, strlen(d->serial))))
                 return false;
             d->locked = k < n && (v[k] & INSTALL_DEVICE_LOCKED); /* other bits: a later version's */
+            k++;
+            d->module = k + 2 <= n ? (uint16_t)(v[k] | v[k + 1] << 8) : 0;
             break;
         }
         default:

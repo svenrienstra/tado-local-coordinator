@@ -70,6 +70,34 @@ void ha_merge(struct tado_report *into, const struct tado_report *from)
         into->calibration = from->calibration;
         into->calibration_error = from->calibration_error;
     }
+    if (f & TADO_MODULE)
+        into->module = from->module;
+    if (f & TADO_BOILER_CODE) {
+        into->boiler_fault = from->boiler_fault;
+        into->boiler_code = from->boiler_code;
+    }
+    if (f & TADO_FLAME)
+        into->flame = from->flame;
+    if (f & TADO_MODULATION)
+        into->modulation = from->modulation;
+    if (f & TADO_FLAME_CURRENT)
+        into->flame_current = from->flame_current;
+    if (f & TADO_FLOW)
+        into->flow = from->flow;
+    if (f & TADO_RETURN)
+        into->return_water = from->return_water;
+    if (f & TADO_OUTSIDE)
+        into->outside = from->outside;
+    if (f & TADO_CONTROL_SETPOINT)
+        into->control_setpoint = from->control_setpoint;
+    if (f & TADO_DHW_TEMPERATURE)
+        into->dhw_temperature = from->dhw_temperature;
+    if (f & TADO_DHW_SETPOINT)
+        into->dhw_setpoint = from->dhw_setpoint;
+    if (f & TADO_HEAT_ACTIVE)
+        into->heat_active = from->heat_active;
+    if (f & TADO_CIRCUIT_DEMAND)
+        into->circuit_demand = from->circuit_demand;
     into->fields |= f;
 }
 
@@ -92,6 +120,18 @@ uint32_t ha_device_entities(const struct ha_device *d)
         e |= 1u << HA_STATUS | 1u << HA_PROBLEM;
     if (d->r.fields & TADO_CALIBRATION)
         e |= 1u << HA_CALIBRATION;
+    static const struct { uint32_t field; enum ha_entity e; } BOILER[] = {
+        {TADO_FLAME, HA_BURNER}, {TADO_HEAT_ACTIVE, HA_HEATING}, {TADO_MODULATION, HA_MODULATION},
+        {TADO_FLOW, HA_FLOW}, {TADO_RETURN, HA_RETURN}, {TADO_OUTSIDE, HA_OUTSIDE},
+        {TADO_CONTROL_SETPOINT, HA_FLOW_SETPOINT}, {TADO_DHW_TEMPERATURE, HA_DHW_TEMPERATURE},
+        {TADO_DHW_SETPOINT, HA_DHW_SETPOINT}, {TADO_FLAME_CURRENT, HA_FLAME_CURRENT},
+        {TADO_CIRCUIT_DEMAND, HA_BOILER_DEMAND}, {TADO_MODULE, HA_MODULE},
+    };
+    for (size_t i = 0; i < sizeof BOILER / sizeof BOILER[0]; i++)
+        if (d->r.fields & BOILER[i].field)
+            e |= 1u << BOILER[i].e;
+    if (d->r.fields & TADO_BOILER_CODE)
+        e |= 1u << HA_BOILER_CODE | 1u << HA_BOILER_PROBLEM;
     return e;
 }
 
@@ -202,6 +242,50 @@ static void put_calibration(struct out *o, const struct tado_report *r)
         put(o, "%s\"calibration\":\"failed (error %u)\"", sep, r->calibration_error);
 }
 
+/* The wall thermostat's boiler values (centi-C as degrees). */
+static void put_boiler(struct out *o, const struct tado_report *r)
+{
+    uint32_t f = r->fields;
+    if (f & TADO_FLAME)
+        put_bool(o, "burner", r->flame);
+    if (f & TADO_HEAT_ACTIVE)
+        put_bool(o, "heating", r->heat_active);
+    if (f & TADO_MODULATION)
+        put_fixed(o, "modulation", r->modulation, 0);
+    if (f & TADO_FLOW)
+        put_fixed(o, "flow", r->flow, 2);
+    if (f & TADO_RETURN)
+        put_fixed(o, "return", r->return_water, 2);
+    if (f & TADO_OUTSIDE)
+        put_fixed(o, "outside", r->outside, 2);
+    if (f & TADO_CONTROL_SETPOINT)
+        put_fixed(o, "flow_setpoint", r->control_setpoint, 2);
+    if (f & TADO_DHW_TEMPERATURE)
+        put_fixed(o, "dhw_temperature", r->dhw_temperature, 2);
+    if (f & TADO_DHW_SETPOINT)
+        put_fixed(o, "dhw_setpoint", r->dhw_setpoint, 2);
+    if (f & TADO_FLAME_CURRENT)
+        put_fixed(o, "flame_current", r->flame_current, 1);
+    if (f & TADO_CIRCUIT_DEMAND)
+        put_fixed(o, "boiler_demand", r->circuit_demand, 0);
+    if (f & TADO_BOILER_CODE) {
+        const char *sep = o->len > 1 ? "," : "";
+        if (r->boiler_fault && r->boiler_code)
+            put(o, "%s\"boiler_code\":\"fault %u\"", sep, r->boiler_code);
+        else if (r->boiler_fault)
+            put(o, "%s\"boiler_code\":\"fault\"", sep);
+        else if (r->boiler_code)
+            put(o, "%s\"boiler_code\":\"diagnostic %u\"", sep, r->boiler_code);
+        else
+            put(o, "%s\"boiler_code\":\"ok\"", sep);
+        put_bool(o, "boiler_problem", r->boiler_fault);
+    }
+    if (f & TADO_MODULE) {
+        const char *family = tado_module_family(r->module);
+        put(o, "%s\"module\":\"%u (%s)\"", o->len > 1 ? "," : "", r->module, family ? family : "none");
+    }
+}
+
 bool ha_lock_command(const char *topic, char *serial, size_t cap)
 {
     static const char prefix[] = "tado/device/", suffix[] = "/lock/set";
@@ -274,6 +358,7 @@ size_t ha_device_state(char *out, size_t cap, const struct ha_device *d)
     }
     if (d->r.fields & TADO_CALIBRATION)
         put_calibration(&o, &d->r);
+    put_boiler(&o, &d->r);
     put(&o, "}");
     return done(&o);
 }
@@ -321,21 +406,36 @@ struct entity {
     bool measurement;
     bool diagnostic;
     const char *icon;
+    bool binary;       /* a binary_sensor on a JSON bool */
 };
 
 #define DEGREES_C "\xc2\xb0" "C"
 
 static const struct entity ENTITIES[] = {
-    [HA_TEMPERATURE] = {"temperature", "Temperature", "temperature", DEGREES_C, true, false, NULL},
-    [HA_HUMIDITY] = {"humidity", "Humidity", "humidity", "%", true, false, NULL},
-    [HA_BATTERY] = {"battery", "Battery", "voltage", "V", true, true, NULL},
-    [HA_SIGNAL] = {"rssi", "Signal", "signal_strength", "dBm", true, true, NULL},
-    [HA_LAST_SEEN] = {"last_seen", "Last seen", "timestamp", NULL, false, true, NULL},
-    [HA_STATUS] = {"status", "Status", NULL, NULL, false, true, "mdi:alert-circle-outline"},
-    [HA_CALIBRATION] = {"calibration", "Calibration", NULL, NULL, false, true, "mdi:tune-vertical"},
-    [HA_ZONE_TEMPERATURE] = {"temperature", "Temperature", "temperature", DEGREES_C, true, false, NULL},
-    [HA_ZONE_SETPOINT] = {"setpoint", "Setpoint", "temperature", DEGREES_C, true, false, NULL},
-    [HA_ZONE_DEMAND] = {"demand", "Heating demand", NULL, "%", true, false, "mdi:radiator"},
+    [HA_TEMPERATURE] = {"temperature", "Temperature", "temperature", DEGREES_C, true, false, NULL, false},
+    [HA_HUMIDITY] = {"humidity", "Humidity", "humidity", "%", true, false, NULL, false},
+    [HA_BATTERY] = {"battery", "Battery", "voltage", "V", true, true, NULL, false},
+    [HA_SIGNAL] = {"rssi", "Signal", "signal_strength", "dBm", true, true, NULL, false},
+    [HA_LAST_SEEN] = {"last_seen", "Last seen", "timestamp", NULL, false, true, NULL, false},
+    [HA_STATUS] = {"status", "Status", NULL, NULL, false, true, "mdi:alert-circle-outline", false},
+    [HA_CALIBRATION] = {"calibration", "Calibration", NULL, NULL, false, true, "mdi:tune-vertical", false},
+    [HA_BURNER] = {"burner", "Burner", "heat", NULL, false, false, "mdi:fire", true},
+    [HA_HEATING] = {"heating", "Heating", "heat", NULL, false, false, "mdi:radiator", true},
+    [HA_MODULATION] = {"modulation", "Modulation", NULL, "%", true, false, "mdi:fire", false},
+    [HA_FLOW] = {"flow", "Flow temperature", "temperature", DEGREES_C, true, false, NULL, false},
+    [HA_RETURN] = {"return", "Return temperature", "temperature", DEGREES_C, true, false, NULL, false},
+    [HA_OUTSIDE] = {"outside", "Outside temperature", "temperature", DEGREES_C, true, false, NULL, false},
+    [HA_FLOW_SETPOINT] = {"flow_setpoint", "Flow setpoint", "temperature", DEGREES_C, true, false, NULL, false},
+    [HA_DHW_TEMPERATURE] = {"dhw_temperature", "Hot water temperature", "temperature", DEGREES_C, true, false, NULL, false},
+    [HA_DHW_SETPOINT] = {"dhw_setpoint", "Hot water setpoint", "temperature", DEGREES_C, true, false, NULL, false},
+    [HA_FLAME_CURRENT] = {"flame_current", "Flame current", "current", "\xc2\xb5" "A", true, true, NULL, false},
+    [HA_BOILER_DEMAND] = {"boiler_demand", "Boiler demand", NULL, "%", true, false, "mdi:water-boiler", false},
+    [HA_BOILER_CODE] = {"boiler_code", "Boiler code", NULL, NULL, false, true, "mdi:alert-circle-outline", false},
+    [HA_BOILER_PROBLEM] = {"boiler_problem", "Boiler problem", "problem", NULL, false, true, NULL, true},
+    [HA_MODULE] = {"module", "Boiler interface", NULL, NULL, false, true, "mdi:chip", false},
+    [HA_ZONE_TEMPERATURE] = {"temperature", "Temperature", "temperature", DEGREES_C, true, false, NULL, false},
+    [HA_ZONE_SETPOINT] = {"setpoint", "Setpoint", "temperature", DEGREES_C, true, false, NULL, false},
+    [HA_ZONE_DEMAND] = {"demand", "Heating demand", NULL, "%", true, false, "mdi:radiator", false},
 };
 
 /* A thermostat for the room. Target and current temperature and the action
@@ -448,6 +548,14 @@ bool ha_device_discovery(char *topic, size_t tcap, char *payload, size_t pcap, c
                 "\"value_template\":\"{{ 'ON' if value_json.problem | default(false) else 'OFF' }}\","
                 "\"availability_topic\":\"" HA_STATUS_TOPIC "\",\"device\":%s}",
             uid, state, device);
+    } else if (ENTITIES[e].binary) {
+        const struct entity *b = &ENTITIES[e];
+        put(&t, "homeassistant/binary_sensor/%s/%s/config", uid, b->key);
+        put(&p, "{\"name\":\"%s\",\"unique_id\":\"%s_%s\",\"device_class\":\"%s\",%s\"state_topic\":\"%s\","
+                "\"value_template\":\"{{ 'ON' if value_json.%s | default(false) else 'OFF' }}\","
+                "\"availability_topic\":\"" HA_STATUS_TOPIC "\",\"device\":%s}",
+            b->name, uid, b->key, b->device_class, b->diagnostic ? "\"entity_category\":\"diagnostic\"," : "", state,
+            b->key, device);
     } else {
         put(&t, "homeassistant/sensor/%s/%s/config", uid, ENTITIES[e].key);
         put_sensor(&p, &ENTITIES[e], uid, state, device);

@@ -95,6 +95,9 @@ struct session_ops {
      * place it is set and saved): at home its setpoint, in away its away
      * temperature, or off. */
     void (*program)(void *ctx, uint8_t zone, struct session_program *out);
+    /* Optional. The interface module id (015d) the wall thermostat reported,
+     * 0 for none: served in its d/config when tado_thermostat_module_ok. */
+    uint16_t (*module)(void *ctx, const uint8_t device[8]);
     /* Optional. Whether the device's child lock is on; NULL: never. */
     bool (*locked)(void *ctx, const uint8_t device[8]);
     /* Optional. A report a device PUT or POSTed (d/<serial>/sen,
@@ -165,6 +168,8 @@ struct session {
 
     uint32_t home_id;
     uint32_t overlay_ms;            /* 0: an overlay lasts until changed */
+    bool has_heat_source;           /* the wall thermostat, heat source of circuit 1 */
+    uint8_t heat_source[8];
     struct session_zone zones[SESSION_MAX_ZONES];
     struct session_answer answers[SESSION_MAX_ANSWERS];
     /* Zone-plane datagrams a device addressed to a peer, forwarded unchanged
@@ -217,6 +222,15 @@ void session_init(struct session *s, const uint8_t coordinator[8], const uint8_t
  * on a device lasts (0: until changed). */
 void session_set_home(struct session *s, uint32_t home_id, uint32_t overlay_ms);
 
+/* The wall thermostat as the heat source of the one heating circuit, NULL for
+ * none (freedo PROTOCOL.md "Heat demand chain"): every zone's document then
+ * binds it to circuit 1 (6060) and names the thermostat among its z/s peers,
+ * the thermostat gets a role in every zone (0x02, or 0x03 with the owner bit
+ * in its own), and the zones' traffic with it is forwarded. Devices take a
+ * changed zone document at their next config read, or at once on a config
+ * write (session_write_config). */
+void session_set_heat_source(struct session *s, const uint8_t eui[8]);
+
 /* Makes owner the zone's owner and measuring device (its setpoint comes from
  * session_ops.setpoint), its only member. False when the zone table is full. */
 bool session_set_zone(struct session *s, uint8_t zone, const uint8_t owner[8]);
@@ -254,10 +268,11 @@ bool session_write_lock(struct session *s, const uint8_t device[8], uint32_t now
 /* Writes the device's configuration as PUT d/config: the document it reads
  * at d/<serial>/config, closed by 015a (its ETag), as the bridge writes it to
  * a valve (freedo PROTOCOL.md "d/config write"). A valve homes its motor on
- * each. valve: the valve's document (021a, 0149, interface module 112);
- * never for anything else. False when the device owns no zone (no document)
- * or every slot is busy. */
-bool session_write_config(struct session *s, const uint8_t device[8], bool valve, uint32_t now_ms);
+ * each. shape: the device's (a valve's carries 021a, 0149 and interface
+ * module 112). The wall thermostat ignores a written document: it gets the
+ * empty PUT that makes it read its config at once (tado_config_reread).
+ * False when the device has no role (no document) or every slot is busy. */
+bool session_write_config(struct session *s, const uint8_t device[8], enum tado_doc_shape shape, uint32_t now_ms);
 
 /* Restarts the device: POST d/reboot?id=<zone> (tado_reboot_request) on its
  * next sample, repeated until it ACKs. It joins again with its key. False

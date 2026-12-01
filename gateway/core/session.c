@@ -96,6 +96,13 @@ void session_set_home(struct session *s, uint32_t home_id, uint32_t overlay_ms)
     s->overlay_ms = overlay_ms;
 }
 
+void session_set_heat_source(struct session *s, const uint8_t eui[8])
+{
+    s->has_heat_source = eui != NULL;
+    if (eui)
+        memcpy(s->heat_source, eui, 8);
+}
+
 bool session_set_zone_members(struct session *s, uint8_t zone, const struct tado_zone_member *members, size_t n)
 {
     if (n == 0 || n > SESSION_MAX_MEMBERS)
@@ -404,16 +411,23 @@ static struct tado_zone_block block_of(struct session *s, const struct session_z
 /* Builds in s->doc the configuration (d/<serial>/config), zone document
  * (h/<home>/z/<n>/config) or zone state (h/<home>/z/<n>/s) for a device of the
  * installation; returns its length, 0 for anything else. */
-static size_t device_document(struct session *s, const uint8_t device[8], bool valve);
+static size_t device_document(struct session *s, const uint8_t device[8], enum tado_doc_shape shape);
+
+/* The shape of the document a device gets, from its serial: a valve (VA...),
+ * the wall thermostat (RU...), else the sensor's. */
+static enum tado_doc_shape shape_of(const struct coap_option *serial)
+{
+    if (serial->len >= 2 && memcmp(serial->value, "VA", 2) == 0)
+        return TADO_DOC_VALVE;
+    if (serial->len >= 2 && memcmp(serial->value, "RU", 2) == 0)
+        return TADO_DOC_THERMOSTAT;
+    return TADO_DOC_SENSOR;
+}
 
 static size_t document_for(struct session *s, const uint8_t device[8], const struct path *p, uint32_t now)
 {
-    if (p->n == 3 && seg_is(p->seg[0], "d") && seg_is(p->seg[2], "config")) {
-        /* A valve (VA...) gets the valve's document with its interface
-         * module, 112; nothing else ever gets 112 (freedo PROTOCOL.md). */
-        bool valve = p->seg[1]->len >= 2 && memcmp(p->seg[1]->value, "VA", 2) == 0;
-        return device_document(s, device, valve);
-    }
+    if (p->n == 3 && seg_is(p->seg[0], "d") && seg_is(p->seg[2], "config"))
+        return device_document(s, device, shape_of(p->seg[1]));
     /* A valve reads its child lock after its config (freedo PROTOCOL.md). */
     if (p->n == 3 && seg_is(p->seg[0], "d") && seg_is(p->seg[2], "lock"))
         return tado_device_lock(s->doc, sizeof s->doc, s->ops.locked && s->ops.locked(s->ops.ctx, device));
@@ -421,7 +435,9 @@ static size_t document_for(struct session *s, const uint8_t device[8], const str
     struct session_zone *z = zone_path(s, p, &leaf);
     if (z && seg_is(leaf, "config"))
         return tado_zone_document(s->doc, sizeof s->doc,
-                                  &(struct tado_zone_doc){.members = z->members, .n_members = z->n_members});
+                                  &(struct tado_zone_doc){.members = z->members, .n_members = z->n_members,
+                                                          .heat_source = s->has_heat_source ? s->heat_source : NULL,
+                                                          .circuit = TADO_CIRCUIT});
     if (z && seg_is(leaf, "s")) {
         struct tado_zone_block b = block_of(s, z, now);
         return tado_zone_block(s->doc, sizeof s->doc, &b);
@@ -574,34 +590,70 @@ static struct session_write *device_write(struct session *s, const uint8_t devic
     return &free_slot->w;
 }
 
-/* The device's d/config document in s->doc: valve or sensor shape, with a
- * role per zone it is in, 0x0d as its owner, else 0x05; 0 when it is in none. */
-static size_t device_document(struct session *s, const uint8_t device[8], bool valve)
+static bool is_heat_source(const struct session *s, const uint8_t device[8])
+{
+    return s->has_heat_source && memcmp(s->heat_source, device, 8) == 0;
+}
+
+/* The device's d/config document in s->doc, in its shape, with a role per
+ * zone (freedo initialNodeTable): a member 0x05, the heat source 0x03 in a
+ * zone it is in and 0x02 in one it is not, bit 3 for the owner. 0 when it has
+ * no role, but for the wall thermostat: it holds back every report until its
+ * d/config is answered (freedo PROTOCOL.md), so it always gets one. A valve
+ * gets its interface module, 112, and nothing else ever does; the thermostat
+ * gets the one it reported, when it is valid, else none and keeps its own. */
+static size_t device_document(struct session *s, const uint8_t device[8], enum tado_doc_shape shape)
 {
     struct tado_zone_role roles[SESSION_MAX_ZONES];
     size_t n = 0;
-    for (size_t i = 0; i < SESSION_MAX_ZONES; i++)
-        if (s->zones[i].used && zone_has_member(&s->zones[i], device))
-            roles[n++] = (struct tado_zone_role){memcmp(s->zones[i].owner, device, 8) == 0 ? TADO_ROLE_OWNER
-                                                                                          : TADO_ROLE_MEMBER,
-                                                 s->zones[i].zone};
-    if (!n)
+    bool source = is_heat_source(s, device);
+    for (size_t i = 0; i < SESSION_MAX_ZONES; i++) {
+        const struct session_zone *z = &s->zones[i];
+        if (!z->used)
+            continue;
+        uint8_t role = 0;
+        if (zone_has_member(z, device)) {
+            role = source ? TADO_ROLE_HEAT_SOURCE | 1 : TADO_ROLE_MEMBER;
+            if (memcmp(z->owner, device, 8) == 0)
+                role |= TADO_ROLE_ELECTED;
+        } else if (source) {
+            role = TADO_ROLE_HEAT_SOURCE;
+        }
+        if (role)
+            roles[n++] = (struct tado_zone_role){role, z->zone};
+    }
+    if (!n && shape != TADO_DOC_THERMOSTAT)
         return 0;
-    struct tado_device_doc d = {.shape = valve ? TADO_DOC_VALVE : TADO_DOC_SENSOR, .home_id = s->home_id,
-                                .module = valve ? TADO_VALVE_MODULE : 0, .roles = roles, .n_roles = n};
+    uint16_t module = 0;
+    if (shape == TADO_DOC_VALVE)
+        module = TADO_VALVE_MODULE;
+    else if (shape == TADO_DOC_THERMOSTAT && s->ops.module) {
+        module = s->ops.module(s->ops.ctx, device);
+        if (!tado_thermostat_module_ok(module))
+            module = 0;
+    }
+    struct tado_device_doc d = {.shape = shape, .home_id = s->home_id, .module = module, .roles = roles,
+                                .n_roles = n};
     return tado_device_document(s->doc, sizeof s->doc, &d);
 }
 
-bool session_write_config(struct session *s, const uint8_t device[8], bool valve, uint32_t now)
+bool session_write_config(struct session *s, const uint8_t device[8], enum tado_doc_shape shape, uint32_t now)
 {
-    size_t n = device_document(s, device, valve);
+    size_t n = device_document(s, device, shape);
     struct session_write *w = n ? device_write(s, device, SESSION_WRITE_CONFIG) : NULL;
     if (!w)
         return false;
     char e[17];
-    say(s, "config: writing it to %s", eui_str(device, e));
     memcpy(w->dst, device, 8);
     w->mid = s->next_mid++;
+    if (shape == TADO_DOC_THERMOSTAT) {
+        /* It takes its config only by reading it: the empty PUT makes it read now. */
+        say(s, "config: asking %s to read it again", eui_str(device, e));
+        w->len = (uint8_t)tado_config_reread(w->packet, sizeof w->packet, w->mid, s->coordinator, device);
+        write_start(s, w, now);
+        return true;
+    }
+    say(s, "config: writing it to %s", eui_str(device, e));
     w->len = (uint8_t)tado_config_write(w->packet, sizeof w->packet, s->doc, n, w->mid, s->coordinator, device);
     if (!w->len) {
         say(s, "config for %s does not fit one frame: not written", eui_str(device, e));
@@ -754,6 +806,8 @@ static void repeat_zone_writes(struct session *s, uint32_t now)
 /* A device the session serves in a zone: the only peers it forwards to. */
 static bool is_member(const struct session *s, const uint8_t eui[8])
 {
+    if (is_heat_source(s, eui))
+        return true; /* the zones' traffic with it: their z/s, its observes of their z/p, its z/cpe */
     for (size_t i = 0; i < SESSION_MAX_ZONES; i++)
         if (s->zones[i].used && zone_has_member(&s->zones[i], eui))
             return true;
@@ -982,6 +1036,21 @@ static void on_coap(struct session *s, const struct link_event *ev, const struct
         say(s, "GET %s from %s, block %s", path, eui_str(src, e), b ? hex_str(b->value, b->len, hex, sizeof hex) : "-");
         a = answer_slot(s, now);
         n = tado_block_answer(a->packet, sizeof a->packet, &m, s->doc, doc_len, d, s->coordinator, src);
+    } else if (m.code == COAP_GET && p.n == 5 && seg_is(p.seg[0], "h") && seg_is(p.seg[2], "c") &&
+               seg_is(p.seg[4], "config")) {
+        /* The circuit's config: its flow limit (2040), of which we serve none,
+         * so the thermostat caps the flow at the boiler's bound (freedo
+         * PROTOCOL.md "Flow limit"); freedo answers it a bare 2.05. */
+        say(s, "GET %s from %s: no flow limit, answering 2.05", path, eui_str(src, e));
+        a = answer_slot(s, now);
+        n = tado_content_answer(a->packet, sizeof a->packet, &m, d, s->coordinator, src);
+    } else if (m.code == COAP_GET && (zone_leaf_is(&p, "sched") ||
+                                      (p.n == 3 && seg_is(p.seg[0], "d") && seg_is(p.seg[2], "sched")))) {
+        /* A weekly schedule: the gateway holds none (Home Assistant schedules),
+         * and answers as freedo does without one: 2.03, keep yours. */
+        say(s, "GET %s from %s: no schedule, answering 2.03", path, eui_str(src, e));
+        a = answer_slot(s, now);
+        n = tado_valid_answer(a->packet, sizeof a->packet, &m, d, s->coordinator, src);
     } else if (coap_path_is(&m, "auth/token") || coap_path_is(&m, "auth/key")) {
         say(s, "%s from %s, answering with a session", path, eui_str(src, e));
         uint8_t id[8];
