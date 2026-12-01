@@ -728,6 +728,15 @@ static void on_coap(struct session *s, const struct link_event *ev, const struct
         say(s, "bad CoAP from %s", eui_str(src, e));
         return;
     }
+    /* A zone-plane datagram addressed past us, to a peer of its author: logged
+     * for now (forwarding comes next), and handled as before. */
+    uint8_t to[8];
+    if (d->has_dst && lowpan_eui_of(d->dst, to) && memcmp(to, s->coordinator, 8) != 0) {
+        char t[17], up[64];
+        coap_path(&m, up, sizeof up);
+        say(s, "zone plane: %u.%02u %s from %s to %s%s", m.code >> 5, m.code & 0x1f, up, eui_str(src, e),
+            eui_str(to, t), memcmp(to, src, 8) == 0 ? " (itself)" : "");
+    }
     bool from_joiner = s->has_joiner && memcmp(s->joiner, src, 8) == 0;
     if (from_joiner && s->pair == SESSION_PAIR_PAIRING && is_pair_answer(s, &m)) {
         if (m.type == COAP_ACK && m.code == 0) {
