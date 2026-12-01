@@ -69,10 +69,13 @@ static void put_state(struct gateway *g, struct out *o)
         const struct gateway_room *r = &g->rooms[i];
         if (!r->used)
             continue;
+        const struct gateway_device *owner = gateway_owner(g, r->zone);
+        char oe[17];
         put(o, "%s{\"zone\":%u,\"name\":\"%s\",\"setpoint\":%u,\"away_setpoint\":%u,\"off\":%s,\"boost_left\":%lu,"
-               "\"state\":",
+               "\"owner\":%s%s%s,\"state\":",
             first ? "" : ",", r->zone, r->name, r->setpoint, r->away_setpoint, r->off ? "true" : "false",
-            (unsigned long)gateway_boost_left(g, r->zone));
+            (unsigned long)gateway_boost_left(g, r->zone), owner ? "\"" : "", owner ? eui_str(owner->eui, oe) : "null",
+            owner ? "\"" : "");
         if (!o->full)
             wrote(o, ha_zone_state(o->buf + o->len, o->cap - o->len, &r->r, &r->target));
         put(o, "}");
@@ -255,7 +258,7 @@ static int devices(struct gateway *g, const char *rest, const char *body, size_t
     if (locking == WEB_FIELD_OK && !gateway_device(g, eui)->d.lockable)
         return answer(o, 409, "lock: not a valve");
     if (zone >= 0 && !gateway_assign(g, eui, (uint8_t)zone))
-        return answer(o, 409, "no such room, or it has a device");
+        return answer(o, 409, "no such room, or it is full");
     if (locking == WEB_FIELD_OK)
         gateway_set_lock(g, eui, lock);
     return ok(o);

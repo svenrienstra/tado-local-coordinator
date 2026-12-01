@@ -565,7 +565,7 @@ static void a_paired_device_waits_for_a_room_then_takes_it(void)
     CHECK(web("POST", "/api/rooms", "name=Living+room", out, sizeof out) == 200 && strcmp(out, "{\"zone\":1}") == 0);
     CHECK(web("POST", "/api/devices/0bb1cefa07c51b00", "zone=1", out, sizeof out) == 200);
     CHECK(saved.n_rooms == 1 && strcmp(saved.rooms[0].name, "Living room") == 0 && saved.devices[0].zone == 1);
-    CHECK(logged("takes it at its next config read") && !logged("its config written")); /* a sensor: no write */
+    CHECK(logged("put in room Living room, which it measures") && !logged("its config written")); /* a sensor: no write */
 
     int jobs_before = jobs;
     device_asks_config(0x3102, 0x61);
@@ -581,7 +581,8 @@ static void a_paired_device_waits_for_a_room_then_takes_it(void)
 
     CHECK(web("GET", "/api/state", "", out, sizeof out) == 200);
     CHECK(strstr(out, "\"rooms\":[{\"zone\":1,\"name\":\"Living room\",\"setpoint\":1800,\"away_setpoint\":0,"
-                     "\"off\":false,\"boost_left\":0,\"state\":{\"mode\":\"heat\",\"target\":18.00,\"confirmed\":false}}]"));
+                     "\"off\":false,\"boost_left\":0,\"owner\":\"0bb1cefa07c51b00\","
+                     "\"state\":{\"mode\":\"heat\",\"target\":18.00,\"confirmed\":false}}]"));
     CHECK(strstr(out, "{\"eui\":\"0bb1cefa07c51b00\",\"serial\":\"SU2922080256\",\"zone\":1,\"waiting\":false,"));
     CHECK(strstr(out, "\"pair\":{\"state\":\"joined\",\"left\":0,\"joined\":\"0bb1cefa07c51b00\"}"));
 
@@ -606,8 +607,11 @@ static void rooms_and_devices_on_the_setup_page(void)
     run(3);
     static char out[4096];
 
-    CHECK(!gateway_assign(&gw, other, 11)); /* the sensor has it */
-    CHECK(web("POST", "/api/devices/1bb1cefa07c51b00", "zone=11", out, sizeof out) == 409);
+    /* A second device joins the sensor's room and follows it; the sensor
+     * stays its owner. Then out again. */
+    CHECK(web("POST", "/api/devices/1bb1cefa07c51b00", "zone=11", out, sizeof out) == 200);
+    CHECK(gw.session.zones[0].n_members == 2 && memcmp(gw.session.zones[0].owner, device(), 8) == 0);
+    CHECK(gateway_assign(&gw, other, 0) && gw.session.zones[0].n_members == 1);
     CHECK(web("POST", "/api/devices/1bb1cefa07c51b00", "zone=7", out, sizeof out) == 409); /* no room 7 */
     CHECK(web("POST", "/api/devices/ffb1cefa07c51b00", "zone=0", out, sizeof out) == 404);
     CHECK(web("POST", "/api/devices/1bb1cefa07c51b00", "zone=x", out, sizeof out) == 400);
@@ -1022,6 +1026,57 @@ static void a_valves_config_written_when_it_gets_a_room(void)
     CHECK(logged("config written to it (it homes its motor)"));
 }
 
+/* The sensor owns its room; a valve put in it follows: the valve gets its
+ * config written with role 0x05, the zone document lists both, the room's
+ * values stay the sensor's, and a full room takes no more. */
+static void a_valve_joins_the_sensors_room(void)
+{
+    struct gateway_identity id = identity_with_room(5000); /* the sensor in zone 11 */
+    start(&id);
+    run(3);
+    device_takes_restate(0x50, 0x7000);
+    uint8_t valve[8];
+    memcpy(valve, device(), 8);
+    valve[0] ^= 0x20;
+    struct coap_msg get = {.type = COAP_CON, .code = COAP_GET, .mid = 0x3901};
+    coap_add_path(&get, "d/VA2677554432/config");
+    coap_from(valve, &get, 0x10, 0x100);
+    run(1);
+    int jobs_before = jobs;
+    CHECK(gateway_assign(&gw, valve, 11));
+    CHECK(logged("put in room Living, following its owner") && logged("VA2677554432: its config written to it"));
+    const struct session_zone *z = session_zone(&gw.session, 11);
+    CHECK(z && z->n_members == 2 && memcmp(z->owner, device(), 8) == 0 && z->members[1].valve);
+    CHECK(a_job_within(jobs_before));
+
+    /* Its temperature is its own, not the room's. */
+    static const uint8_t sen[] = {0x01, 0x2d, 0x02, 0x08, 0x00};
+    struct coap_msg report = {.type = COAP_CON, .code = COAP_PUT, .mid = 0x3902, .payload = sen,
+                              .payload_len = sizeof sen};
+    coap_add_path(&report, "d/VA2677554432/sen");
+    coap_from(valve, &report, 0x11, 0x101);
+    run(1);
+    CHECK(strstr(last_on("tado/device/VA2677554432/state"), "\"temperature\":20.48"));
+    CHECK(!strstr(last_on("tado/zone/11/state"), "20.48"));
+
+    /* Full at SESSION_MAX_MEMBERS. */
+    for (int i = 2; i < SESSION_MAX_MEMBERS; i++) {
+        uint8_t more[8];
+        memcpy(more, valve, 8);
+        more[2] ^= (uint8_t)i;
+        coap_from(more, &get, (uint8_t)(0x12 + i), (uint32_t)(0x102 + i));
+        run(1);
+        CHECK(gateway_assign(&gw, more, 11));
+    }
+    uint8_t fifth[8];
+    memcpy(fifth, valve, 8);
+    fifth[1] ^= 0x01;
+    coap_from(fifth, &get, 0x20, 0x200);
+    run(1);
+    CHECK(session_zone(&gw.session, 11)->n_members == SESSION_MAX_MEMBERS);
+    CHECK(!gateway_assign(&gw, fifth, 11));
+}
+
 /* A sensor has no child lock. */
 static void no_child_lock_on_a_sensor(void)
 {
@@ -1337,6 +1392,7 @@ void run_gateway_tests(void)
     a_valves_child_lock();
     each_room_is_restated_once_after_a_start();
     no_child_lock_on_a_sensor();
+    a_valve_joins_the_sensors_room();
     a_valves_config_written_when_it_gets_a_room();
     a_boost_from_home_assistant();
     a_room_whose_device_does_not_confirm_goes_unavailable();

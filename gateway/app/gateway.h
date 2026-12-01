@@ -206,13 +206,17 @@ bool gateway_set_lock(struct gateway *g, const uint8_t eui[8], bool on);
  * no free slot. */
 bool gateway_write_config(struct gateway *g, const uint8_t eui[8]);
 
-/* Puts a joined device in a room (zone 0: none). One device per room until
- * zones get members (PLAN.md M4): false when the room has another device,
- * or there is no such room or device. The device takes it at its next config
- * read; one waiting for a room asks about once a minute. */
+/* Puts a joined device in a room (zone 0: none), with up to
+ * SESSION_MAX_MEMBERS per room: the one that measures it best owns it (the
+ * wall thermostat, a sensor, a valve), the others follow it. False when the
+ * room is full, or there is no such room or device. Valves in the rooms that
+ * changed get their config written; others take it at their next config read
+ * (one waiting for a room asks about once a minute). */
 bool gateway_assign(struct gateway *g, const uint8_t eui[8], uint8_t zone);
 
 struct gateway_device *gateway_device(struct gateway *g, const uint8_t eui[8]);
+/* The device that owns the room (measures and reports it), NULL for none. */
+struct gateway_device *gateway_owner(struct gateway *g, uint8_t zone);
 struct gateway_room *gateway_room(struct gateway *g, uint8_t zone);
 
 /* An MQTT message for the gateway: tado/gateway/pair/set opens a pair window,

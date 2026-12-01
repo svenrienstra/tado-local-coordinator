@@ -209,14 +209,44 @@ struct gateway_room *gateway_room(struct gateway *g, uint8_t zone)
     return NULL;
 }
 
-/* The device in the room, or NULL. */
+/* How well a device measures its room (PLAN.md 3.8): the wall thermostat,
+ * then a wireless sensor, then a valve; lower is better. */
+static int measure_rank(const struct gateway_device *d)
+{
+    static const char *const KINDS[] = {"RU", "SU", "VA"};
+    for (int i = 0; i < 3; i++)
+        if (strncmp(d->d.serial, KINDS[i], 2) == 0)
+            return i;
+    return 3;
+}
+
+/* The room's devices, its owner first (the one that measures it best, the
+ * first of them in the device table on a tie), at most SESSION_MAX_MEMBERS. */
+static size_t members_of(struct gateway *g, uint8_t zone, struct gateway_device **out)
+{
+    size_t n = 0;
+    for (size_t i = 0; i < INSTALL_MAX_DEVICES && n < SESSION_MAX_MEMBERS; i++) {
+        struct gateway_device *d = &g->devices[i];
+        if (!d->used || d->zone != zone)
+            continue;
+        out[n] = d;
+        if (n && measure_rank(d) < measure_rank(out[0])) {
+            out[n] = out[0];
+            out[0] = d;
+        }
+        n++;
+    }
+    return n;
+}
+
+/* The room's owner, or NULL when it has no device. */
 static struct gateway_device *owner_of(struct gateway *g, uint8_t zone)
 {
-    for (size_t i = 0; i < INSTALL_MAX_DEVICES; i++)
-        if (g->devices[i].used && g->devices[i].zone == zone)
-            return &g->devices[i];
-    return NULL;
+    struct gateway_device *m[SESSION_MAX_MEMBERS];
+    return members_of(g, zone, m) ? m[0] : NULL;
 }
+
+struct gateway_device *gateway_owner(struct gateway *g, uint8_t zone) { return owner_of(g, zone); }
 
 static void save_install(struct gateway *g)
 {
@@ -266,18 +296,28 @@ static void sync_session(struct gateway *g)
         struct gateway_room *r = &g->rooms[i];
         if (!r->used)
             continue;
-        const struct gateway_device *owner = owner_of(g, r->zone);
+        struct gateway_device *m[SESSION_MAX_MEMBERS];
+        struct tado_zone_member members[SESSION_MAX_MEMBERS];
+        size_t n = members_of(g, r->zone, m);
+        for (size_t k = 0; k < n; k++) {
+            memcpy(members[k].eui, m[k]->eui, 8);
+            members[k].valve = m[k]->d.lockable;
+        }
         const struct session_zone *z = session_zone(&g->session, r->zone);
-        if (owner ? z && memcmp(z->owner, owner->eui, 8) == 0 : !z)
+        bool same = z ? z->n_members == n && memcmp(z->members, members, n * sizeof *members) == 0 : n == 0;
+        if (same)
             continue;
-        if (owner)
-            session_set_zone(&g->session, r->zone, owner->eui);
+        bool new_owner = !z || !n || memcmp(z->owner, members[0].eui, 8) != 0;
+        if (n)
+            session_set_zone_members(&g->session, r->zone, members, n);
         else
             session_drop_zone(&g->session, r->zone);
         /* Another device measures the room, or none: start its values afresh,
          * in Home Assistant too. */
-        memset(&r->r, 0, sizeof r->r);
-        r->dirty = true;
+        if (new_owner) {
+            memset(&r->r, 0, sizeof r->r);
+            r->dirty = true;
+        }
     }
 }
 
@@ -546,9 +586,10 @@ static void session_report(void *ctx, const uint8_t device[8], const char *path,
         return;
     ha_merge(&d->d.r, r);
     d->dirty = true;
-    /* The owner's reports are its room's: measure, demand, setpoint echo. */
+    /* The owner's reports are its room's: measure, demand, setpoint echo. A
+     * member's are its own only. */
     struct gateway_room *room = gateway_room(g, d->zone);
-    if (room) {
+    if (room && owner_of(g, d->zone) == d) {
         struct tado_report before = room->r;
         ha_merge(&room->r, r);
         room->dirty |= memcmp(&before, &room->r, sizeof before) != 0;
@@ -860,27 +901,33 @@ bool gateway_assign(struct gateway *g, const uint8_t eui[8], uint8_t zone)
     struct gateway_device *d = gateway_device(g, eui);
     if (!d || (zone != 0 && !gateway_room(g, zone)))
         return false;
-    struct gateway_device *other = zone ? owner_of(g, zone) : NULL;
-    if (other && other != d)
-        return false;
     if (d->zone == zone)
         return true;
+    struct gateway_device *m[SESSION_MAX_MEMBERS];
+    if (zone && members_of(g, zone, m) == SESSION_MAX_MEMBERS)
+        return false;
+    uint8_t old = d->zone;
     d->zone = zone;
     sync_session(g);
     save_install(g);
     char e[17];
-    /* A valve gets its config written at once, as the bridge writes a valve
-     * that joined: it homes its motor and calibrates on it, and without it a
-     * valve kept its wrench lit (VA2677554432, 2026-12-01). Once per room:
-     * each write moves the motor. */
-    if (zone && d->d.lockable && session_write_config(&g->session, eui, true, now(g)))
-        notice(g, "%s %s put in room %s: its config written to it", d->d.serial, eui_str(eui, e),
-               gateway_room(g, zone)->name);
-    else if (zone)
-        notice(g, "%s %s put in room %s: it takes it at its next config read", d->d.serial, eui_str(eui, e),
-               gateway_room(g, zone)->name);
+    if (zone)
+        notice(g, "%s %s put in room %s, %s", d->d.serial, eui_str(eui, e), gateway_room(g, zone)->name,
+               owner_of(g, zone) == d ? "which it measures" : "following its owner");
     else
         notice(g, "%s %s taken out of its room", d->d.serial, eui_str(eui, e));
+    /* Each valve whose rooms changed gets its config written at once, as the
+     * bridge writes a valve that joined: its role and zone, and it homes its
+     * motor and calibrates on it (without it a valve kept its wrench lit,
+     * VA2677554432, 2026-12-01). Once per change: each write moves the motor.
+     * Others take theirs at their next config read. */
+    uint8_t rooms[2] = {old, zone};
+    for (size_t k = 0; k < 2; k++) {
+        size_t n = rooms[k] ? members_of(g, rooms[k], m) : 0;
+        for (size_t i = 0; i < n; i++)
+            if (m[i]->d.lockable && session_write_config(&g->session, m[i]->eui, true, now(g)))
+                notice(g, "%s: its config written to it", m[i]->d.serial);
+    }
     return true;
 }
 

@@ -75,6 +75,7 @@
   .room { font-size: 17px; font-weight: 700; margin-top: 4px; }
   .state { display: flex; align-items: center; gap: 5px; font-size: 13.5px; font-weight: 550; opacity: .85; }
   .dev { margin-top: auto; padding-top: 10px; }
+  .dev { display: grid; gap: 6px; }
   .dev .strip { display: grid; gap: 8px; border-radius: 12px; padding: 9px 10px; background: rgba(0,0,0,.10); }
   .dev .who { display: flex; align-items: baseline; gap: 8px; font-size: 12.5px; line-height: 1.3; min-width: 0; }
   .dev .who b { font-size: 13px; white-space: nowrap; }
@@ -173,6 +174,7 @@
 "use strict";
 const $ = (id) => document.getElementById(id);
 const PAIR_WINDOW = 120;
+const ROOM_MAX = 4; /* devices in one room (SESSION_MAX_MEMBERS) */
 let state = null;
 const pending = {}, timers = {}; /* setpoints clicked but not sent yet, by zone */
 /* What the room's control starts from: at home its setpoint; away what it
@@ -242,8 +244,8 @@ function roomSelect(d) {
   const move = el("select", { title: "Room" });
   move.append(el("option", { value: "0", textContent: "No room" }));
   for (const r of state.rooms) {
-    const taken = state.devices.some((o) => o.zone === r.zone && o.eui !== d.eui);
-    move.append(el("option", { value: String(r.zone), textContent: r.name + (taken ? " (has a device)" : ""), disabled: taken }));
+    const full = r.zone !== d.zone && state.devices.filter((o) => o.zone === r.zone).length >= ROOM_MAX;
+    move.append(el("option", { value: String(r.zone), textContent: r.name + (full ? " (full)" : ""), disabled: full }));
   }
   move.value = String(d.zone);
   move.onchange = () => act(`/api/devices/${d.eui}`, { zone: move.value });
@@ -252,7 +254,10 @@ function roomSelect(d) {
 
 function roomTile(r) {
   const s = r.state || {};
-  const d = state.devices.find((x) => x.zone === r.zone);
+  /* The room's owner measures and reports it; the others follow it. */
+  const members = state.devices.filter((x) => x.zone === r.zone)
+    .sort((a, b) => (b.eui === r.owner) - (a.eui === r.owner));
+  const d = members.find((x) => x.eui === r.owner);
   const ds = (d && d.state) || {};
   const heating = s.demand > 0;
   const tile = el("div", { className: `tile ${!d || r.off ? "" : heating ? "heat" : s.temperature != null ? "idle" : ""}` });
@@ -321,11 +326,16 @@ function roomTile(r) {
   show();
   tile.append(el("div", { className: "setpoint" }, down, shown, up));
 
-  if (d) {
-    tile.append(el("div", { className: "dev" },
-      el("div", { className: "strip" },
-        el("div", { className: "who" }, el("b", { textContent: d.serial || d.eui }), el("span", { textContent: deviceFacts(ds) })),
-        el("div", { className: "row" }, roomSelect(d), lockButton(d)))));
+  if (members.length) {
+    const dev = el("div", { className: "dev" });
+    for (const m of members) {
+      const role = members.length > 1 ? (m === d ? " · measures" : " · follows") : "";
+      dev.append(el("div", { className: "strip" },
+        el("div", { className: "who" }, el("b", { textContent: (m.serial || m.eui) + role }),
+          el("span", { textContent: deviceFacts(m.state || {}) })),
+        el("div", { className: "row" }, roomSelect(m), lockButton(m))));
+    }
+    tile.append(dev);
   }
   return tile;
 }
