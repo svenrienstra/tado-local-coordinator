@@ -894,6 +894,11 @@ static void on_coap(struct session *s, const struct link_event *ev, const struct
         forward_hop(s, src, to, d, &m, now);
         return;
     }
+    if (d->has_dst && lowpan_eui_of(d->dst, to) && memcmp(to, s->coordinator, 8) != 0) {
+        char t[17], up[64];
+        coap_path(&m, up, sizeof up);
+        say(s, "zone plane: %s from %s to %s, not a device we serve: ours", up, eui_str(src, e), eui_str(to, t));
+    }
     bool from_joiner = s->has_joiner && memcmp(s->joiner, src, 8) == 0;
     if (from_joiner && s->pair == SESSION_PAIR_PAIRING && is_pair_answer(s, &m)) {
         if (m.type == COAP_ACK && m.code == 0) {
@@ -1008,6 +1013,69 @@ static void on_coap(struct session *s, const struct link_event *ev, const struct
 
 /* --- events ----------------------------------------------------------------- */
 
+/* ICMPv6 a device sends the coordinator besides Router Solicitations (freedo
+ * icmp.go, from the pairing capture): an Echo Request to us gets an Echo
+ * Reply with its identifier, sequence and data; a Neighbor Solicitation for
+ * our own address a unicast Neighbor Advertisement (R, S, O; our EUI as target
+ * link-layer address; hop limit 255). Anything else, a solicitation for
+ * another address included, is logged and left. */
+#define ICMP_ECHO_REQUEST   128
+#define ICMP_ECHO_REPLY     129
+#define ICMP_NEIGHBOR_SOL   135
+#define ICMP_NEIGHBOR_ADV   136
+
+static void on_icmp(struct session *s, const struct link_event *ev, const struct lowpan_datagram *d)
+{
+    char e[17], t[17];
+    const uint8_t *src = ev->rx.src, *msg = d->payload;
+    size_t len = d->payload_len;
+    if (ev->rx.pairing_key || len < 4 || !d->has_src || !d->has_dst)
+        return;
+    uint8_t self[16], zeroed[64], eui[8];
+    lowpan_link_local(s->coordinator, self);
+    bool to_self = memcmp(d->dst, self, 16) == 0;
+    if (len <= sizeof zeroed) {
+        memcpy(zeroed, msg, len);
+        zeroed[2] = zeroed[3] = 0;
+        uint16_t ck = lowpan_checksum(d->src, d->dst, LOWPAN_NH_ICMPV6, zeroed, len);
+        if (ck != (uint16_t)(msg[2] << 8 | msg[3])) {
+            say(s, "icmpv6 %u from %s: bad checksum, dropped", msg[0], eui_str(src, e));
+            return;
+        }
+    }
+    uint8_t out[64], answer[48];
+    size_t n = 0;
+    if (msg[0] == ICMP_ECHO_REQUEST && msg[1] == 0 && len <= sizeof answer) {
+        say(s, "icmpv6 echo request from %s to %s", eui_str(src, e),
+            lowpan_eui_of(d->dst, eui) ? eui_str(eui, t) : "a multicast group");
+        if (to_self) {
+            memcpy(answer, msg, len);
+            answer[0] = ICMP_ECHO_REPLY;
+            n = lowpan_icmpv6_unicast(out, sizeof out, s->coordinator, src, 64, answer, len);
+        }
+    } else if (msg[0] == ICMP_NEIGHBOR_SOL && msg[1] == 0 && len >= 24) {
+        bool for_self = memcmp(&msg[8], self, 16) == 0;
+        say(s, "icmpv6 neighbor solicitation from %s for %s%s", eui_str(src, e),
+            lowpan_eui_of(&msg[8], eui) ? eui_str(eui, t) : "another address", for_self ? " (us)" : "");
+        uint8_t solicited[16] = {0xff, 0x02, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x01, 0xff, self[13], self[14], self[15]};
+        if (for_self && d->hop_limit == 255 && (to_self || memcmp(d->dst, solicited, 16) == 0)) {
+            memset(answer, 0, 40);
+            answer[0] = ICMP_NEIGHBOR_ADV;
+            answer[4] = 0xe0; /* Router, Solicited, Override */
+            memcpy(&answer[8], self, 16);
+            answer[24] = 2; /* target link-layer address, 2 x 8 bytes */
+            answer[25] = 2;
+            for (int i = 0; i < 8; i++)
+                answer[26 + i] = s->coordinator[7 - i];
+            n = lowpan_icmpv6_unicast(out, sizeof out, s->coordinator, src, 255, answer, 40);
+        }
+    } else {
+        say(s, "icmpv6 %u from %s: not answered", msg[0], eui_str(src, e));
+    }
+    if (n)
+        send(s, true, src, LINK_TX_TRAIN_ANCHORED, out, n);
+}
+
 static void dispatch_rx(struct session *s, const struct link_event *ev, uint32_t now)
 {
     const uint8_t *whole;
@@ -1024,6 +1092,8 @@ static void dispatch_rx(struct session *s, const struct link_event *ev, uint32_t
     /* whole is valid only until the next reasm_add: act on it now. */
     if (lowpan_icmp_type(&d) == ICMP_ROUTER_SOLICITATION)
         on_router_solicitation(s, ev, now);
+    else if (d.next_header == LOWPAN_NH_ICMPV6)
+        on_icmp(s, ev, &d);
     else if (d.next_header == LOWPAN_NH_UDP && !ev->rx.broadcast)
         on_coap(s, ev, &d, now);
 }

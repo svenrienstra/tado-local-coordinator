@@ -138,6 +138,26 @@ size_t lowpan_zone_relay(uint8_t *out, size_t cap, const uint8_t src_iid[8], con
     return total;
 }
 
+size_t lowpan_icmpv6_unicast(uint8_t *out, size_t cap, const uint8_t src[8], const uint8_t dst[8],
+                             uint8_t hop_limit, const uint8_t *msg, size_t len)
+{
+    if (3 + len > cap || len < 4 || (hop_limit != 64 && hop_limit != 255))
+        return 0;
+    memmove(&out[3], msg, len);
+    uint8_t *m = &out[3];
+    m[2] = m[3] = 0;
+    uint8_t s[16], d[16];
+    lowpan_link_local(src, s);
+    lowpan_link_local(dst, d);
+    uint16_t ck = lowpan_checksum(s, d, LOWPAN_NH_ICMPV6, m, len);
+    m[2] = (uint8_t)(ck >> 8);
+    m[3] = (uint8_t)ck;
+    out[0] = hop_limit == 64 ? 0x7a : 0x7b;
+    out[1] = IPHC_LINK_LOCAL_1;
+    out[2] = LOWPAN_NH_ICMPV6;
+    return 3 + len;
+}
+
 size_t lowpan_icmpv6_to_link_multicast(uint8_t *out, size_t cap, const uint8_t src[8],
                                        uint8_t group, const uint8_t *msg, size_t len)
 {
@@ -260,8 +280,8 @@ bool lowpan_parse(const uint8_t *p, size_t len, const uint8_t l2_src[8], const u
     take(&r, NULL, tf == 0 ? 4 : tf == 1 ? 3 : tf == 2 ? 1 : 0);
     bool nh_compressed = b0 & 0x04;
     int next_header = nh_compressed ? -1 : (int)u8(&r);
-    if ((b0 & 3) == 0)
-        take(&r, NULL, 1); /* inline hop limit */
+    static const uint8_t HOP_LIMITS[4] = {0, 1, 64, 255};
+    out->hop_limit = (b0 & 3) == 0 ? (uint8_t)u8(&r) : HOP_LIMITS[b0 & 3];
 
     out->has_src = address(&r, b1 & 0x40, contexts >> 4, false, (b1 >> 4) & 3, l2_src, out->src);
     out->has_dst = address(&r, b1 & 0x04, contexts & 0xf, b1 & 0x08, b1 & 3, l2_dst, out->dst);

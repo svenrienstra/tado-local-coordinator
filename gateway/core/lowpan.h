@@ -49,6 +49,7 @@ size_t lowpan_icmpv6_to_link_multicast(uint8_t *out, size_t cap, const uint8_t s
 
 struct lowpan_datagram {
     int next_header;     /* LOWPAN_NH_UDP, LOWPAN_NH_ICMPV6, or another value, unparsed */
+    uint8_t hop_limit;
     bool has_src, has_dst;
     uint8_t src[16], dst[16];
     uint16_t src_port, dst_port; /* UDP only, else 0 */
@@ -64,6 +65,14 @@ bool lowpan_parse(const uint8_t *p, size_t len, const uint8_t l2_src[8], const u
 
 /* The ICMPv6 type of an ICMPv6 datagram, else -1. */
 int lowpan_icmp_type(const struct lowpan_datagram *d);
+
+/* An ICMPv6 message from src to dst, both link-local and elided from the L2
+ * addresses, hop limit 64 or 255 (RFC 4861 wants 255 for neighbor
+ * discovery): 7a|7b 33 3a, as the bridge sends its answers. msg holds a zero
+ * checksum field; the copy in out gets it. Returns the length, 0 when it does
+ * not fit cap. */
+size_t lowpan_icmpv6_unicast(uint8_t *out, size_t cap, const uint8_t src[8], const uint8_t dst[8],
+                             uint8_t hop_limit, const uint8_t *msg, size_t len);
 
 /* RFC 8200 upper-layer checksum over the pseudo-header and upper, whose
  * checksum field must be zero. A UDP result of 0 is sent as 0xffff. */

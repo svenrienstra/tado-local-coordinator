@@ -865,6 +865,100 @@ static void the_forward_queue_keeps_the_newest_and_puts_acks_first(void)
     CHECK(n_sent == 5); /* waited too long: dropped */
 }
 
+/* --- ICMPv6 ------------------------------------------------------------------ */
+
+/* msg with its ICMPv6 checksum for src -> dst. */
+static void icmp_sum(uint8_t *msg, size_t len, const uint8_t src[16], const uint8_t dst[16])
+{
+    msg[2] = msg[3] = 0;
+    uint16_t ck = lowpan_checksum(src, dst, LOWPAN_NH_ICMPV6, msg, len);
+    msg[2] = (uint8_t)(ck >> 8);
+    msg[3] = (uint8_t)ck;
+}
+
+/* An Echo Request to us (the sensor's, 2026-11-17: id 4040, seq 0708) gets an
+ * Echo Reply with the same identifier and sequence, on its sample; the type
+ * is the only change, so the checksum drops by 0x0100 (freedo icmp_test.go).
+ * A bad checksum or an Echo Reply gets nothing. */
+static void answers_an_echo_request(void)
+{
+    static struct session s;
+    serving_zone11(&s, SESSION_DEFAULT_OVERLAY_MS);
+    uint8_t dev[16], self[16];
+    lowpan_link_local(joiner(), dev);
+    lowpan_link_local(coordinator(), self);
+    uint8_t req[11] = {0x7a, 0x33, 58, 128, 0, 0, 0, 0x40, 0x40, 0x07, 0x08};
+    icmp_sum(&req[3], 8, dev, self);
+    struct link_event ev = rx_event(false, false, joiner(), req, sizeof req);
+    session_on_event(&s, &ev, now);
+    CHECK(n_sent == 1 && memcmp(sent[0].tx.dst, joiner(), 8) == 0 && sent[0].tx.flags == LINK_TX_TRAIN_ANCHORED);
+    const uint8_t *r = sent[0].packet;
+    CHECK(sent[0].tx.len == 11 && r[0] == 0x7a && r[1] == 0x33 && r[2] == 58 && r[3] == 129 && r[4] == 0);
+    CHECK(memcmp(&r[7], &req[7], 4) == 0);
+    CHECK((uint16_t)((req[5] << 8 | req[6]) - (r[5] << 8 | r[6])) == 0x0100);
+
+    req[6] ^= 1; /* a bad checksum */
+    ev = rx_event(false, false, joiner(), req, sizeof req);
+    session_on_event(&s, &ev, now);
+    uint8_t reply[11] = {0x7a, 0x33, 58, 129, 0, 0, 0, 0x40, 0x40, 0x07, 0x08};
+    icmp_sum(&reply[3], 8, dev, self);
+    ev = rx_event(false, false, joiner(), reply, sizeof reply);
+    session_on_event(&s, &ev, now);
+    CHECK(n_sent == 1);
+}
+
+/* What a valve broadcasts after pairing: a Neighbor Solicitation for target,
+ * to its solicited-node group (7b 39, as the pairing capture holds it). */
+static size_t neighbor_solicitation(uint8_t *out, const uint8_t target[16])
+{
+    uint8_t dev[16], group[16] = {0xff, 0x02, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x01, 0xff, target[13], target[14], target[15]};
+    lowpan_link_local(joiner(), dev);
+    size_t i = 0;
+    out[i++] = 0x7b, out[i++] = 0x39, out[i++] = 58, out[i++] = 0x02, out[i++] = 0x01, out[i++] = 0xff;
+    memcpy(&out[i], &target[13], 3);
+    i += 3;
+    uint8_t *msg = &out[i];
+    memset(msg, 0, 40);
+    msg[0] = 135;
+    memcpy(&msg[8], target, 16);
+    msg[24] = 1, msg[25] = 2;
+    for (int k = 0; k < 8; k++)
+        msg[26 + k] = joiner()[7 - k];
+    icmp_sum(msg, 40, dev, group);
+    return i + 40;
+}
+
+/* A Neighbor Solicitation for our address gets the Neighbor Advertisement
+ * the bridge sends: R, S, O, our address, our EUI as target link-layer
+ * address, hop limit 255, addresses elided (freedo icmp_test.go). One for
+ * another address gets none. */
+static void answers_a_neighbor_solicitation_for_us_only(void)
+{
+    static struct session s;
+    serving_zone11(&s, SESSION_DEFAULT_OVERLAY_MS);
+    uint8_t self[16], dev[16], ns[64];
+    lowpan_link_local(coordinator(), self);
+    lowpan_link_local(joiner(), dev);
+    size_t n = neighbor_solicitation(ns, self);
+    struct link_event ev = rx_event(false, true, joiner(), ns, n);
+    session_on_event(&s, &ev, now);
+    CHECK(n_sent == 1 && memcmp(sent[0].tx.dst, joiner(), 8) == 0);
+    uint8_t want[43] = {0x7b, 0x33, 58, 136, 0, 0, 0, 0xe0, 0, 0, 0};
+    memcpy(&want[11], self, 16);
+    want[27] = 2, want[28] = 2;
+    for (int k = 0; k < 8; k++)
+        want[29 + k] = coordinator()[7 - k];
+    icmp_sum(&want[3], 40, self, dev);
+    CHECK_BYTES(sent[0].packet, sent[0].tx.len, want, sizeof want);
+
+    uint8_t other[16];
+    lowpan_link_local(PEER, other);
+    n = neighbor_solicitation(ns, other);
+    ev = rx_event(false, true, joiner(), ns, n);
+    session_on_event(&s, &ev, now);
+    CHECK(n_sent == 1);
+}
+
 static void answers_a_fragmented_report_with_204(void)
 {
     static struct session s;
@@ -1521,6 +1615,8 @@ void run_session_tests(void)
     a_lock_write_without_an_ack_gives_up();
     forwards_a_zone_datagram_to_its_peer();
     the_forward_queue_keeps_the_newest_and_puts_acks_first();
+    answers_an_echo_request();
+    answers_a_neighbor_solicitation_for_us_only();
     a_zone_with_an_owner_and_a_member();
     answers_a_fragmented_report_with_204();
     a_pair_window_does_not_interrupt_serving();
