@@ -433,6 +433,12 @@ size_t tado_changed_answer(uint8_t *out, size_t cap, const struct coap_msg *requ
     return answer(out, cap, request, COAP_CODE(2, 4), NULL, 0, from, coordinator, device);
 }
 
+size_t tado_content_answer(uint8_t *out, size_t cap, const struct coap_msg *request,
+                           const struct lowpan_datagram *from, const uint8_t coordinator[8], const uint8_t device[8])
+{
+    return answer(out, cap, request, COAP_CODE(2, 5), NULL, 0, from, coordinator, device);
+}
+
 size_t tado_lock_write(uint8_t *out, size_t cap, bool locked, uint16_t mid, const uint8_t coordinator[8],
                        const uint8_t device[8])
 {

@@ -843,13 +843,45 @@ static struct coap_msg overlay_put(uint16_t mid, const char *zone_path, const ui
 static const uint8_t OVERLAY_21C[] = {0x62, 0x80, 0x02, 0x08, 0x34, 0x62, 0x40, 0x01, 0x02, 0x62, 0x60, 0x01, 0x01};
 static const uint8_t OVERLAY_ENDED[] = {0x62, 0x40, 0x01, 0x00, 0x62, 0x60, 0x01, 0x01};
 
+/* A valve ends its own overlay with DELETE h/<home>/z/<n>/overlay, no body;
+ * the open-window report goes to z/<n>/ow. Both get the bridge's 2.05, and
+ * the zone is served without the overlay from then on. */
+static void a_device_ends_its_overlay_with_delete_and_reports_an_open_window(void)
+{
+    static struct session s;
+    serving_zone11(&s, 3600000u);
+    struct coap_msg m = overlay_put(0x0311, "h/4242/z/11/overlay", OVERLAY_21C, sizeof OVERLAY_21C);
+    from_joiner(&s, false, &m);
+    struct coap_msg del = msg(COAP_CON, COAP_DELETE, 0x0312, "h/4242/z/11/overlay");
+    from_joiner(&s, false, &del);
+    struct coap_msg a = coap_of(n_sent - 1);
+    CHECK(a.code == COAP_CODE(2, 5) && a.mid == 0x0312);
+    struct tado_zone_block b;
+    CHECK(session_zone_block(&s, 11, now, &b) && !b.overlay);
+
+    struct coap_msg ow = msg(COAP_CON, COAP_PUT, 0x0313, "h/4242/z/11/ow");
+    from_joiner(&s, false, &ow);
+    a = coap_of(n_sent - 1);
+    CHECK(a.code == COAP_CODE(2, 5) && a.mid == 0x0313);
+    struct coap_msg closed = msg(COAP_CON, COAP_DELETE, 0x0314, "h/4242/z/11/ow");
+    from_joiner(&s, false, &closed);
+    a = coap_of(n_sent - 1);
+    CHECK(a.code == COAP_CODE(2, 5) && a.mid == 0x0314);
+
+    /* Any other report keeps the default 2.04. */
+    struct coap_msg zp = msg(COAP_CON, COAP_PUT, 0x0315, "z/p");
+    from_joiner(&s, false, &zp);
+    CHECK(coap_of(n_sent - 1).code == COAP_CODE(2, 4));
+}
+
 static void keeps_a_setpoint_set_on_the_device_for_the_overlay_time_then_writes_the_zone_back(void)
 {
     static struct session s;
     serving_zone11(&s, 3600000u);
     struct coap_msg m = overlay_put(0x0301, "h/4242/z/11/overlay", OVERLAY_21C, sizeof OVERLAY_21C);
     from_joiner(&s, false, &m);
-    CHECK(coap_of((size_t)unicast(0)).code == COAP_CODE(2, 4));
+    struct coap_msg answer = coap_of((size_t)unicast(0));
+    CHECK(answer.code == COAP_CODE(2, 5) && answer.payload_len == 0); /* as the bridge answers it */
 
     now += 59u * 60000u;
     m = get(0x0302, "h/4242/z/11/s");
@@ -1284,6 +1316,7 @@ void run_session_tests(void)
     answers_a_fragmented_report_with_204();
     a_pair_window_does_not_interrupt_serving();
     keeps_a_setpoint_set_on_the_device_for_the_overlay_time_then_writes_the_zone_back();
+    a_device_ends_its_overlay_with_delete_and_reports_an_open_window();
     repeats_an_unacknowledged_zone_write_under_its_mid_then_gives_up();
     an_overlay_the_device_ends_or_that_is_not_its_zone_leaves_nothing_to_write();
     an_overlay_time_of_zero_keeps_the_devices_setpoint_until_changed();

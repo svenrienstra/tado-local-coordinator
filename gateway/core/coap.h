@@ -15,6 +15,7 @@ enum coap_type { COAP_CON = 0, COAP_NON = 1, COAP_ACK = 2, COAP_RST = 3 };
 #define COAP_GET  COAP_CODE(0, 1)
 #define COAP_POST COAP_CODE(0, 2)
 #define COAP_PUT  COAP_CODE(0, 3)
+#define COAP_DELETE COAP_CODE(0, 4)
 
 #define COAP_OPT_ETAG           4
 #define COAP_OPT_URI_PORT       7

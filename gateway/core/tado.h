@@ -205,6 +205,12 @@ size_t tado_empty_ack(uint8_t *out, size_t cap, const struct coap_msg *con, cons
 size_t tado_changed_answer(uint8_t *out, size_t cap, const struct coap_msg *request,
                            const struct lowpan_datagram *from, const uint8_t coordinator[8], const uint8_t device[8]);
 
+/* Its answer to a device overlay or an open-window report (PUT or DELETE of
+ * h/<home>/z/<n>/overlay or /ow): a piggybacked 2.05 with no body, as
+ * captured (freedo PROTOCOL.md, tado/emu.go). */
+size_t tado_content_answer(uint8_t *out, size_t cap, const struct coap_msg *request,
+                           const struct lowpan_datagram *from, const uint8_t coordinator[8], const uint8_t device[8]);
+
 /* CON PUT d/lock from port 4005, Uri-Port ffff, Content-Format 42: a valve's
  * child lock (tado_device_lock), as freedo's BuildChildLockCoAP. */
 size_t tado_lock_write(uint8_t *out, size_t cap, bool locked, uint16_t mid, const uint8_t coordinator[8],

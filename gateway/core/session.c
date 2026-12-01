@@ -409,6 +409,26 @@ static size_t document_for(struct session *s, const uint8_t device[8], const str
 /* PUT h/<home>/z/<n>/overlay from the zone's owner: a setpoint set on the device
  * (6240 manual, 6280 the setpoint), or 6240=0 when the device ended it. It
  * carries no end: the zone keeps it for the installation's overlay time. */
+/* h/<home>/z/<n>/<leaf> of any home and zone: how the bridge picks its answer
+ * (freedo's normalizeResource). */
+static bool zone_leaf_is(const struct path *p, const char *leaf)
+{
+    return p->n == 5 && seg_is(p->seg[0], "h") && seg_is(p->seg[2], "z") && seg_is(p->seg[4], leaf);
+}
+
+/* DELETE h/<home>/z/<n>/overlay from the zone's owner: it ended the overlay
+ * set on it (6240 went to 0 on the device). */
+static void on_device_overlay_end(struct session *s, const uint8_t device[8], const struct path *p)
+{
+    const struct coap_option *leaf;
+    struct session_zone *z = zone_path(s, p, &leaf);
+    if (z && memcmp(z->owner, device, 8) == 0 && z->overlay) {
+        z->overlay = false;
+        z->write.writing = false; /* the device's word is newer than ours */
+        say(s, "zone %u: the device ended its overlay", z->zone);
+    }
+}
+
 static void on_device_overlay(struct session *s, const uint8_t device[8], const struct coap_msg *m,
                               const struct path *p, uint32_t now)
 {
@@ -738,17 +758,24 @@ static void on_coap(struct session *s, const struct link_event *ev, const struct
         say(s, "time from %s", eui_str(src, e));
         a = answer_slot(s, now);
         n = tado_time_answer(a->packet, sizeof a->packet, &m, unix, d, s->coordinator, src);
-    } else if (m.code == COAP_PUT || m.code == COAP_POST) {
-        /* Reports (d/<serial>/..., z/p): the bridge's default 2.04, or the device retries. */
-        say(s, "%u.%02u %s from %s, answering 2.04: %s", m.code >> 5, m.code & 0x1f, path, eui_str(src, e),
-            hex_str(m.payload, m.payload_len, hex, sizeof hex));
+    } else if (m.code == COAP_PUT || m.code == COAP_POST ||
+               (m.code == COAP_DELETE && (zone_leaf_is(&p, "overlay") || zone_leaf_is(&p, "ow")))) {
+        /* Reports (d/<serial>/..., z/p): the bridge's default 2.04, or the
+         * device retries. A device overlay and an open-window report get 2.05,
+         * as the bridge answers them. */
+        bool content = zone_leaf_is(&p, "overlay") || zone_leaf_is(&p, "ow");
+        say(s, "%u.%02u %s from %s, answering %s: %s", m.code >> 5, m.code & 0x1f, path, eui_str(src, e),
+            content ? "2.05" : "2.04", hex_str(m.payload, m.payload_len, hex, sizeof hex));
         if (m.code == COAP_PUT)
             on_device_overlay(s, src, &m, &p, now);
+        else if (m.code == COAP_DELETE && zone_leaf_is(&p, "overlay"))
+            on_device_overlay_end(s, src, &p);
         struct tado_report r;
-        if (s->ops.on_report && tado_report_decode(m.payload, m.payload_len, &r))
+        if (m.code != COAP_DELETE && s->ops.on_report && tado_report_decode(m.payload, m.payload_len, &r))
             s->ops.on_report(s->ops.ctx, src, path, &r);
         a = answer_slot(s, now);
-        n = tado_changed_answer(a->packet, sizeof a->packet, &m, d, s->coordinator, src);
+        n = content ? tado_content_answer(a->packet, sizeof a->packet, &m, d, s->coordinator, src)
+                    : tado_changed_answer(a->packet, sizeof a->packet, &m, d, s->coordinator, src);
     } else {
         say(s, "CoAP %u.%02u %s from %s (not handled yet)", m.code >> 5, m.code & 0x1f, path, eui_str(src, e));
         requested(s, src, &m, path, false);
