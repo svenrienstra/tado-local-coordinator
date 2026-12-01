@@ -673,7 +673,7 @@ static void serves_a_valve_its_child_lock(void)
 {
     static struct session s;
     serving_zone11(&s, SESSION_DEFAULT_OVERLAY_MS);
-    struct coap_msg m = get(0x0301, "d/VA2677554432/lock");
+    struct coap_msg m = get(0x0301, "d/VA9876543210/lock");
     static const uint8_t block0_128 = 0x03;
     coap_add_option(&m, COAP_OPT_BLOCK2, &block0_128, 1);
     from_joiner(&s, false, &m);
@@ -727,7 +727,7 @@ static void writes_a_valves_child_lock(void)
     CHECK(n_sent == 3);
 
     /* What a valve reads now is the lock. */
-    struct coap_msg m = get(0x0302, "d/VA2677554432/lock");
+    struct coap_msg m = get(0x0302, "d/VA9876543210/lock");
     from_joiner(&s, false, &m);
     struct coap_msg c = coap_of(3);
     CHECK_BYTES(c.payload, c.payload_len, on, sizeof on);
@@ -1080,7 +1080,7 @@ static void a_device_ends_its_overlay_with_delete_and_reports_an_open_window(voi
     CHECK(coap_of(n_sent - 1).code == COAP_CODE(2, 4));
 }
 
-/* Turned to off on the valve: VA2677554432's PUT of 2026-12-01 (6280=20.00
+/* Turned to off on the valve: our valve's PUT of 2026-12-01 (6280=20.00
  * still in it, 6240=2, 6260=0). Served as off: 6260=0 and no 6280. */
 static void an_overlay_turned_off_on_the_device_is_served_as_off(void)
 {
@@ -1357,12 +1357,12 @@ static void hands_a_decoded_report_to_the_gateway(void)
     serving_zone11(&s, SESSION_DEFAULT_OVERLAY_MS);
     static const uint8_t sen[] = {0x01, 0x62, 0x02, 0x10, 0x4f, 0x01, 0x2d, 0x02, 0x07, 0x4a, 0x01, 0x2e, 0x02,
                                   0x07, 0x4b, 0x01, 0x35, 0x02, 0x02, 0x35, 0x01, 0x36, 0x01, 0x04};
-    struct coap_msg put = msg(COAP_CON, COAP_PUT, 0x0501, "d/SU2922080256/sen");
+    struct coap_msg put = msg(COAP_CON, COAP_PUT, 0x0501, "d/SU9876543210/sen");
     put.payload = sen;
     put.payload_len = sizeof sen;
     from_joiner(&s, false, &put);
     CHECK(reported.count == 1 && memcmp(reported.device, joiner(), 8) == 0);
-    CHECK(strcmp(reported.path, "d/SU2922080256/sen") == 0);
+    CHECK(strcmp(reported.path, "d/SU9876543210/sen") == 0);
     CHECK(reported.r.fields == (TADO_BATTERY | TADO_TEMPERATURE | TADO_TEMPERATURE_RAW | TADO_HUMIDITY | TADO_LIGHT));
     CHECK(reported.r.battery_mv == 4175 && reported.r.temperature == 1866 && reported.r.temperature_raw == 1867);
     CHECK(reported.r.humidity == 565 && reported.r.light == 4);
@@ -1370,14 +1370,14 @@ static void hands_a_decoded_report_to_the_gateway(void)
 
     /* A malformed body is still answered (or the device retries), not reported. */
     static const uint8_t torn[] = {0x01, 0x2d, 0x02, 0x07};
-    put = msg(COAP_CON, COAP_PUT, 0x0502, "d/SU2922080256/sen");
+    put = msg(COAP_CON, COAP_PUT, 0x0502, "d/SU9876543210/sen");
     put.payload = torn;
     put.payload_len = sizeof torn;
     from_joiner(&s, false, &put);
     CHECK(reported.count == 1 && n_sent == 2 && coap_of(1).code == COAP_CODE(2, 4));
 
     /* A repeat of an answered report is answered again, not reported twice. */
-    put = msg(COAP_CON, COAP_PUT, 0x0501, "d/SU2922080256/sen");
+    put = msg(COAP_CON, COAP_PUT, 0x0501, "d/SU9876543210/sen");
     put.payload = sen;
     put.payload_len = sizeof sen;
     from_joiner(&s, false, &put);

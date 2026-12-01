@@ -85,7 +85,7 @@ static void a_room_saved_before_off_existed_reads_as_on(void)
         INSTALL_VERSION,
         INSTALL_TAG_SETTINGS, 4, 0, 2, 30, 0,
         INSTALL_TAG_ROOM, 15, 1, 0x08, 0x07, 0, 0, 9, 'B', 'a', 'b', 'y', ' ', 'r', 'o', 'o', 'm',
-        INSTALL_TAG_DEVICE, 22, 0x5b, 0x4b, 0x71, 0x31, 0x07, 0xc5, 0x1b, 0, 1, 12,
+        INSTALL_TAG_DEVICE, 22, 0x5a, 0x3c, 0x8e, 0x22, 0x07, 0xc5, 0x1b, 0, 1, 12,
         'S', 'U', '2', '9', '2', '2', '0', '8', '0', '2', '5', '6',
         INSTALL_TAG_END, 0,
     };

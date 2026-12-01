@@ -169,11 +169,11 @@ static void test_coap_encodes_options_in_order_with_extended_deltas(void)
  * (capture of 2026-11-17): 139 uncompressed bytes, FRAG1 with 80 CoAP bytes,
  * FRAGN at 128. */
 static const char FRAG1_HEX[] =
-    "c08b00007e33f016330fa5a33c4003a302b1640c535532393232303830323536026677057374617465"
+    "c08b00007e33f016330fa5a33c4003a302b1640c535539383736353433323130026677057374617465"
     "112ae806e7c4358ade308b0efdff01a00108003a0235c1003b010e003502124100390235c100"
     "36010a003c010e02100731353536";
 static const char FRAGN_HEX[] = "e08b00001063356501800101014c0101";
-static const uint8_t SENSOR[8] = {0x5b, 0x4b, 0x71, 0x31, 0x07, 0xc5, 0x1b, 0x00};
+static const uint8_t SENSOR[8] = {0x5a, 0x3c, 0x8e, 0x22, 0x07, 0xc5, 0x1b, 0x00};
 static const uint8_t COORD[8] = {0x1e, 0x34, 0x21, 0x75, 0x20, 0xc5, 0x1b, 0x00};
 
 static void test_reasm_sensor_report(void)
@@ -190,7 +190,7 @@ static void test_reasm_sensor_report(void)
     struct lowpan_datagram d;
     struct coap_msg m;
     CHECK(lowpan_parse(out, len, SENSOR, COORD, &d) && coap_decode(d.payload, d.payload_len, &m));
-    CHECK(coap_path_is(&m, "d/SU2922080256/fw/state") && m.type == COAP_CON);
+    CHECK(coap_path_is(&m, "d/SU9876543210/fw/state") && m.type == COAP_CON);
     CHECK(d.payload_len == 91); /* 139 - 48 bytes of uncompressed IPv6 + UDP headers */
     uint8_t whole[256];
     size_t whole_len = len;

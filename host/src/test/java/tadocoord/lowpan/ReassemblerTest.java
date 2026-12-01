@@ -19,12 +19,12 @@ class ReassemblerTest {
      * (capture of 2026-11-17): 139 uncompressed bytes, FRAG1 with 80 CoAP bytes, FRAGN at 128.
      */
     private static final byte[] FRAG1 = HexFormat.of().parseHex(
-            "c08b00007e33f016330fa5a33c4003a302b1640c535532393232303830323536026677057374617465"
+            "c08b00007e33f016330fa5a33c4003a302b1640c535539383736353433323130026677057374617465"
                     + "112ae806e7c4358ade308b0efdff01a00108003a0235c1003b010e003502124100390235c100"
                     + "36010a003c010e02100731353536");
     private static final byte[] FRAGN = HexFormat.of().parseHex("e08b00001063356501800101014c0101");
 
-    private final Eui sensor = Eui.ofHex("5b4b713107c51b00");
+    private final Eui sensor = Eui.ofHex("5a3c8e2207c51b00");
     private final Eui coordinator = Eui.ofHex("1e34217520c51b00");
     private final Instant t0 = Instant.parse("2026-11-17T09:50:42Z");
     private final Reassembler r = new Reassembler();
@@ -36,7 +36,7 @@ class ReassemblerTest {
 
         Datagram d = Datagram.parse(whole, sensor, Optional.of(coordinator));
         CoapMessage m = CoapMessage.decode(d.payload());
-        assertEquals("d/SU2922080256/fw/state", m.path());
+        assertEquals("d/SU9876543210/fw/state", m.path());
         assertEquals(CoapMessage.Type.CON, m.type());
         assertEquals(91, d.payload().length); // 139 - 48 bytes of uncompressed IPv6 + UDP headers
     }

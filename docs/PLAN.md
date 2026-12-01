@@ -425,7 +425,7 @@ Assistant.
 
 **Passed on hardware (2026-12-01):** the sensor, factory-reset, paired to the
 ESP's own key, took a room on the setup page, and its temperature, humidity
-and battery show in Home Assistant. A valve (VA2677554432) did the same the
+and battery show in Home Assistant. A valve (a VA02) did the same the
 same day; it read its child lock (`d/<serial>/lock`) after its config and went
 no further until the gateway served it (`0290=00`), then read its zone and
 confirmed 18 C. It calibrated only once the gateway wrote it its

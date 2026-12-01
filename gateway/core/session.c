@@ -479,7 +479,7 @@ static void on_device_overlay(struct session *s, const uint8_t device[8], const 
         say(s, "zone %u: the device ended its overlay", zone);
     } else if ((r.fields & TADO_OVERLAY_SETPOINT) || ((r.fields & TADO_OVERLAY_ON) && !r.overlay_on)) {
         /* Turned to off on the device: 6260=0, with or without a 6280 (freedo
-         * PROTOCOL.md "A room off overlay"; VA2677554432 sent its last 6280). */
+         * PROTOCOL.md "A room off overlay"; our valve sent its last 6280). */
         bool on = !(r.fields & TADO_OVERLAY_ON) || r.overlay_on;
         uint32_t c = r.overlay_setpoint;
         /* As the device reports it (a manual change is 2); its end is ours. */

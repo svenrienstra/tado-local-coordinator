@@ -16,7 +16,7 @@ import tadocoord.lowpan.Datagram;
 
 class ConfigDocumentsTest {
     private final Eui coordinator = Eui.ofHex("1e34217520c51b00");
-    private final Eui sensor = Eui.ofHex("5b4b713107c51b00");
+    private final Eui sensor = Eui.ofHex("5a3c8e2207c51b00");
 
     @Test
     void zoneUriFlipsTheUniversalLocalBitAsFreedoDoes() {

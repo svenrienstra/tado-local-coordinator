@@ -7,16 +7,16 @@
 static void a_discovery_config_byte_for_byte(void)
 {
     char topic[96], payload[768];
-    CHECK(ha_device_discovery(topic, sizeof topic, payload, sizeof payload, "SU2922080256", HA_TEMPERATURE));
-    CHECK(strcmp(topic, "homeassistant/sensor/tado_SU2922080256/temperature/config") == 0);
+    CHECK(ha_device_discovery(topic, sizeof topic, payload, sizeof payload, "SU9876543210", HA_TEMPERATURE));
+    CHECK(strcmp(topic, "homeassistant/sensor/tado_SU9876543210/temperature/config") == 0);
     CHECK(strcmp(payload,
-                 "{\"name\":\"Temperature\",\"unique_id\":\"tado_SU2922080256_temperature\","
-                 "\"state_topic\":\"tado/device/SU2922080256/state\","
+                 "{\"name\":\"Temperature\",\"unique_id\":\"tado_SU9876543210_temperature\","
+                 "\"state_topic\":\"tado/device/SU9876543210/state\","
                  "\"value_template\":\"{{ value_json.temperature }}\",\"device_class\":\"temperature\","
                  "\"unit_of_measurement\":\"\xc2\xb0" "C\",\"state_class\":\"measurement\","
-                 "\"availability_topic\":\"tado/gateway/status\",\"device\":{\"identifiers\":[\"tado_SU2922080256\"],"
-                 "\"name\":\"tado SU2922080256\",\"manufacturer\":\"tado\",\"model\":\"Wireless Temperature Sensor\","
-                 "\"serial_number\":\"SU2922080256\"}}") == 0);
+                 "\"availability_topic\":\"tado/gateway/status\",\"device\":{\"identifiers\":[\"tado_SU9876543210\"],"
+                 "\"name\":\"tado SU9876543210\",\"manufacturer\":\"tado\",\"model\":\"Wireless Temperature Sensor\","
+                 "\"serial_number\":\"SU9876543210\"}}") == 0);
 
     CHECK(ha_zone_discovery(topic, sizeof topic, payload, sizeof payload, 11, "Living", HA_ZONE_DEMAND));
     CHECK(strcmp(topic, "homeassistant/sensor/tado_zone_11/demand/config") == 0);
@@ -30,7 +30,7 @@ static void a_discovery_config_byte_for_byte(void)
     CHECK(strstr(payload, "\"serial_number\":\"SU1234567890123\"}}") != NULL);
 
     /* Too small: nothing, rather than a cut config. */
-    CHECK(!ha_device_discovery(topic, sizeof topic, payload, 100, "SU2922080256", HA_TEMPERATURE));
+    CHECK(!ha_device_discovery(topic, sizeof topic, payload, 100, "SU9876543210", HA_TEMPERATURE));
 }
 
 /* A serial comes from the device's request path and goes into topics. */
@@ -163,34 +163,34 @@ static void reads_a_zone_command_topic(void)
 static void a_valves_child_lock_switch(void)
 {
     char topic[96], payload[1536], serial[16];
-    struct ha_device d = {.serial = "VA2677554432", .lockable = true, .locked = true};
+    struct ha_device d = {.serial = "VA9876543210", .lockable = true, .locked = true};
     CHECK(ha_device_entities(&d) == 1u << HA_CHILD_LOCK);
     CHECK(ha_device_discovery(topic, sizeof topic, payload, sizeof payload, d.serial, HA_CHILD_LOCK));
-    CHECK(strcmp(topic, "homeassistant/switch/tado_VA2677554432/child_lock/config") == 0);
-    CHECK(strstr(payload, "\"command_topic\":\"tado/device/VA2677554432/lock/set\""));
-    CHECK(strstr(payload, "\"state_topic\":\"tado/device/VA2677554432/state\""));
-    CHECK(strstr(payload, "\"identifiers\":[\"tado_VA2677554432\"]")); /* on the valve's device */
+    CHECK(strcmp(topic, "homeassistant/switch/tado_VA9876543210/child_lock/config") == 0);
+    CHECK(strstr(payload, "\"command_topic\":\"tado/device/VA9876543210/lock/set\""));
+    CHECK(strstr(payload, "\"state_topic\":\"tado/device/VA9876543210/state\""));
+    CHECK(strstr(payload, "\"identifiers\":[\"tado_VA9876543210\"]")); /* on the valve's device */
     char out[128];
     CHECK(ha_device_state(out, sizeof out, &d) && strcmp(out, "{\"child_lock\":true}") == 0);
     d.lockable = false; /* a sensor */
     CHECK(ha_device_entities(&d) == 0 && ha_device_state(out, sizeof out, &d) && strcmp(out, "{}") == 0);
 
-    CHECK(ha_lock_command("tado/device/VA2677554432/lock/set", serial, sizeof serial) &&
-          strcmp(serial, "VA2677554432") == 0);
+    CHECK(ha_lock_command("tado/device/VA9876543210/lock/set", serial, sizeof serial) &&
+          strcmp(serial, "VA9876543210") == 0);
     CHECK(!ha_lock_command("tado/device//lock/set", serial, sizeof serial));
     CHECK(!ha_lock_command("tado/device/VA\"1/lock/set", serial, sizeof serial));
-    CHECK(!ha_lock_command("tado/device/VA2677554432/lock/set/x", serial, sizeof serial));
+    CHECK(!ha_lock_command("tado/device/VA9876543210/lock/set/x", serial, sizeof serial));
     CHECK(!ha_lock_command("tado/zone/1/lock/set", serial, sizeof serial));
-    CHECK(!ha_lock_command("tado/device/VA2677554432/lock/set", serial, 8)); /* does not fit */
+    CHECK(!ha_lock_command("tado/device/VA9876543210/lock/set", serial, 8)); /* does not fit */
 }
 
-/* A valve's health as its own reports carry it: VA2677554432's err and mnt
+/* A valve's health as its own reports carry it: our valve's err and mnt
  * from 2026-12-01, and freedo's codes for the rest. */
 static void a_valves_status_and_calibration(void)
 {
     static const uint8_t err_ok[] = {0x01, 0xa3, 0x04, 0x00, 0x00, 0x00, 0x00};
     static const uint8_t mnt_started[] = {0x01, 0xfa, 0x01, 0x01, 0x01, 0xfb, 0x01, 0x00, 0x01, 0xb8, 0x01, 0x01};
-    struct ha_device d = {.serial = "VA2677554432", .lockable = true};
+    struct ha_device d = {.serial = "VA9876543210", .lockable = true};
     struct tado_report r;
     CHECK(tado_report_decode(err_ok, sizeof err_ok, &r) && r.fields == TADO_FAULT && r.fault == 0);
     ha_merge(&d.r, &r);
@@ -222,10 +222,10 @@ static void a_valves_status_and_calibration(void)
 
     char topic[96], payload[1536];
     CHECK(ha_device_discovery(topic, sizeof topic, payload, sizeof payload, d.serial, HA_PROBLEM));
-    CHECK(strcmp(topic, "homeassistant/binary_sensor/tado_VA2677554432/problem/config") == 0);
+    CHECK(strcmp(topic, "homeassistant/binary_sensor/tado_VA9876543210/problem/config") == 0);
     CHECK(strstr(payload, "\"device_class\":\"problem\"") && strstr(payload, "value_json.problem"));
     CHECK(ha_device_discovery(topic, sizeof topic, payload, sizeof payload, d.serial, HA_STATUS));
-    CHECK(strcmp(topic, "homeassistant/sensor/tado_VA2677554432/status/config") == 0 &&
+    CHECK(strcmp(topic, "homeassistant/sensor/tado_VA9876543210/status/config") == 0 &&
           strstr(payload, "\"entity_category\":\"diagnostic\"") && !strstr(payload, "state_class"));
 }
 

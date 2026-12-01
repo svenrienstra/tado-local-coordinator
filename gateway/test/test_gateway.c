@@ -174,7 +174,7 @@ static struct gateway_identity identity_with_room(uint32_t floor)
     inst.n_rooms = 1;
     inst.rooms[0] = (struct install_room){.zone = 11, .setpoint = 1800, .name = "Living"};
     inst.n_devices = 1;
-    inst.devices[0] = (struct install_device){.zone = 11, .serial = "SU2922080256"};
+    inst.devices[0] = (struct install_device){.zone = 11, .serial = "SU9876543210"};
     memcpy(inst.devices[0].eui, device(), 8);
     return id;
 }
@@ -442,16 +442,16 @@ static void publishes_a_report_for_home_assistant(void)
                                   0x07, 0x4b, 0x01, 0x35, 0x02, 0x02, 0x35, 0x01, 0x36, 0x01, 0x04};
     struct coap_msg put = {.type = COAP_CON, .code = COAP_PUT, .mid = 0x2201, .payload = sen,
                            .payload_len = sizeof sen};
-    coap_add_path(&put, "d/SU2922080256/sen");
+    coap_add_path(&put, "d/SU9876543210/sen");
     device_sends_coap(&put, 0x30, 0x900);
     run(1);
 
-    CHECK(last_on("homeassistant/sensor/tado_SU2922080256/temperature/config") != NULL);
-    CHECK(last_on("homeassistant/sensor/tado_SU2922080256/humidity/config") != NULL);
-    CHECK(last_on("homeassistant/sensor/tado_SU2922080256/battery/config") != NULL);
-    CHECK(last_on("homeassistant/sensor/tado_SU2922080256/rssi/config") != NULL);
-    CHECK(last_on("homeassistant/sensor/tado_SU2922080256/last_seen/config") != NULL);
-    const char *state = last_on("tado/device/SU2922080256/state");
+    CHECK(last_on("homeassistant/sensor/tado_SU9876543210/temperature/config") != NULL);
+    CHECK(last_on("homeassistant/sensor/tado_SU9876543210/humidity/config") != NULL);
+    CHECK(last_on("homeassistant/sensor/tado_SU9876543210/battery/config") != NULL);
+    CHECK(last_on("homeassistant/sensor/tado_SU9876543210/rssi/config") != NULL);
+    CHECK(last_on("homeassistant/sensor/tado_SU9876543210/last_seen/config") != NULL);
+    const char *state = last_on("tado/device/SU9876543210/state");
     CHECK(state && strcmp(state, "{\"temperature\":18.66,\"humidity\":56.5,\"battery\":4.175,\"rssi\":-61,"
                                  "\"last_seen\":\"2026-11-06T12:00:00Z\"}") == 0);
     const char *zone_config = last_on("homeassistant/sensor/tado_zone_11/temperature/config");
@@ -481,7 +481,7 @@ static void publishes_a_report_for_home_assistant(void)
     n_published = 0;
     gateway_announce(&gw);
     CHECK(last_on(HA_STATUS_TOPIC) && strcmp(last_on(HA_STATUS_TOPIC), HA_ONLINE) == 0);
-    CHECK(last_on("homeassistant/sensor/tado_SU2922080256/temperature/config") != NULL);
+    CHECK(last_on("homeassistant/sensor/tado_SU9876543210/temperature/config") != NULL);
     CHECK(last_on("homeassistant/sensor/tado_zone_11/demand/config") != NULL);
     CHECK(last_on("tado/zone/11/state") != NULL);
 }
@@ -522,7 +522,7 @@ static void device_answers_d_pair(const struct coap_msg *pair)
 static void device_asks_config(uint16_t mid, uint8_t seq)
 {
     struct coap_msg get = {.type = COAP_CON, .code = COAP_GET, .mid = mid};
-    coap_add_path(&get, "d/SU2922080256/config");
+    coap_add_path(&get, "d/SU9876543210/config");
     device_sends_coap(&get, seq, 0x1000u + mid);
     run(1);
 }
@@ -557,8 +557,8 @@ static void a_paired_device_waits_for_a_room_then_takes_it(void)
     device_asks_config(0x3101, 0x60);
     CHECK(fw.queue_len == queued); /* unanswered */
     struct gateway_device *d = gateway_device(&gw, device());
-    CHECK(d && d->waiting && strcmp(d->d.serial, "SU2922080256") == 0);
-    CHECK(strcmp(saved.devices[0].serial, "SU2922080256") == 0);
+    CHECK(d && d->waiting && strcmp(d->d.serial, "SU9876543210") == 0);
+    CHECK(strcmp(saved.devices[0].serial, "SU9876543210") == 0);
     CHECK(logged("waits for a room"));
 
     static char out[4096];
@@ -566,7 +566,7 @@ static void a_paired_device_waits_for_a_room_then_takes_it(void)
     int before_assign = jobs;
     CHECK(web("POST", "/api/devices/0bb1cefa07c51b00", "zone=1", out, sizeof out) == 200);
     CHECK(saved.n_rooms == 1 && strcmp(saved.rooms[0].name, "Living room") == 0 && saved.devices[0].zone == 1);
-    CHECK(logged("put in room Living room, which it measures") && logged("SU2922080256: its config written to it"));
+    CHECK(logged("put in room Living room, which it measures") && logged("SU9876543210: its config written to it"));
     struct coap_msg cw;
     CHECK(a_job_within(before_assign) && radio_job_coap(network_key(), &cw) && coap_path_is(&cw, "d/config"));
     struct coap_msg cw_ack = {.type = COAP_ACK, .code = COAP_CODE(2, 4), .mid = cw.mid};
@@ -589,7 +589,7 @@ static void a_paired_device_waits_for_a_room_then_takes_it(void)
     CHECK(strstr(out, "\"rooms\":[{\"zone\":1,\"name\":\"Living room\",\"setpoint\":1800,\"away_setpoint\":0,"
                      "\"off\":false,\"boost_left\":0,\"owner\":\"0bb1cefa07c51b00\","
                      "\"state\":{\"mode\":\"heat\",\"target\":18.00,\"confirmed\":false}}]"));
-    CHECK(strstr(out, "{\"eui\":\"0bb1cefa07c51b00\",\"serial\":\"SU2922080256\",\"zone\":1,\"waiting\":false,"));
+    CHECK(strstr(out, "{\"eui\":\"0bb1cefa07c51b00\",\"serial\":\"SU9876543210\",\"zone\":1,\"waiting\":false,"));
     CHECK(strstr(out, "\"pair\":{\"state\":\"joined\",\"left\":0,\"joined\":\"0bb1cefa07c51b00\"}"));
 
     /* After a restart the room is served from flash. */
@@ -631,7 +631,7 @@ static void rooms_and_devices_on_the_setup_page(void)
     static const uint8_t sen[] = {0x01, 0x2d, 0x02, 0x07, 0x4a};
     struct coap_msg report = {.type = COAP_CON, .code = COAP_PUT, .mid = 0x3300, .payload = sen,
                               .payload_len = sizeof sen};
-    coap_add_path(&report, "d/SU2922080256/sen");
+    coap_add_path(&report, "d/SU9876543210/sen");
     device_sends_coap(&report, 0x6f, 0x1fff);
     run(1);
     CHECK(strcmp(last_on("tado/zone/11/state"), "{\"temperature\":18.66,\"mode\":\"heat\",\"target\":18.00,\"confirmed\":false}") == 0);
@@ -938,36 +938,36 @@ static void a_valves_child_lock(void)
     start(&id);
     run(3);
     struct coap_msg get = {.type = COAP_CON, .code = COAP_GET, .mid = 0x3701};
-    coap_add_path(&get, "d/VA2677554432/config"); /* how the gateway learns its serial */
+    coap_add_path(&get, "d/VA9876543210/config"); /* how the gateway learns its serial */
     device_sends_coap(&get, 0x90, 0x5000);
     run(1);
     struct gateway_device *d = gateway_device(&gw, device());
     CHECK(d && d->d.lockable && !d->d.locked);
-    CHECK(last_on("homeassistant/switch/tado_VA2677554432/child_lock/config") != NULL);
-    CHECK(strstr(last_on("tado/device/VA2677554432/state"), "\"child_lock\":false"));
+    CHECK(last_on("homeassistant/switch/tado_VA9876543210/child_lock/config") != NULL);
+    CHECK(strstr(last_on("tado/device/VA9876543210/state"), "\"child_lock\":false"));
 
     /* Its fault word: off its radiator, as a valve reports after a reset. */
     static const uint8_t err[] = {0x01, 0xa3, 0x04, 0x00, 0x00, 0x40, 0x00};
     struct coap_msg report = {.type = COAP_CON, .code = COAP_PUT, .mid = 0x3703, .payload = err,
                               .payload_len = sizeof err};
-    coap_add_path(&report, "d/VA2677554432/err");
+    coap_add_path(&report, "d/VA9876543210/err");
     device_sends_coap(&report, 0x8f, 0x4fff);
     CHECK(a_job_within(jobs)); /* its 2.04 */
-    CHECK(strstr(last_on("tado/device/VA2677554432/state"), "\"status\":\"notMounted\",\"problem\":true"));
-    CHECK(last_on("homeassistant/binary_sensor/tado_VA2677554432/problem/config") != NULL);
-    CHECK(last_on("homeassistant/sensor/tado_VA2677554432/status/config") != NULL);
+    CHECK(strstr(last_on("tado/device/VA9876543210/state"), "\"status\":\"notMounted\",\"problem\":true"));
+    CHECK(last_on("homeassistant/binary_sensor/tado_VA9876543210/problem/config") != NULL);
+    CHECK(last_on("homeassistant/sensor/tado_VA9876543210/status/config") != NULL);
 
-    gateway_command(&gw, "tado/device/VA2677554432/lock/set", "MAYBE", 5, false);
+    gateway_command(&gw, "tado/device/VA9876543210/lock/set", "MAYBE", 5, false);
     gateway_command(&gw, "tado/device/VA9999999999/lock/set", "ON", 2, false);
     CHECK(!d->d.locked && logged("tado/device/VA9999999999/lock/set refused"));
     int jobs_before = jobs;
-    gateway_command(&gw, "tado/device/VA2677554432/lock/set", "ON", 2, false);
+    gateway_command(&gw, "tado/device/VA9876543210/lock/set", "ON", 2, false);
     CHECK(d->d.locked && a_job_within(jobs_before));
     struct coap_msg write;
     static const uint8_t on[] = {0x02, 0x90, 0x01, 0x01};
     CHECK(radio_job_coap(network_key(), &write) && write.code == COAP_PUT && coap_path_is(&write, "d/lock"));
     CHECK_BYTES(write.payload, write.payload_len, on, sizeof on);
-    CHECK(strstr(last_on("tado/device/VA2677554432/state"), "\"child_lock\":true"));
+    CHECK(strstr(last_on("tado/device/VA9876543210/state"), "\"child_lock\":true"));
     struct coap_msg ack = {.type = COAP_ACK, .code = COAP_CODE(2, 4), .mid = write.mid};
     device_sends_coap(&ack, 0x91, 0x5001);
     jobs_before = jobs;
@@ -979,7 +979,7 @@ static void a_valves_child_lock(void)
     d = gateway_device(&gw, device());
     CHECK(d && d->d.locked);
     struct coap_msg lock = {.type = COAP_CON, .code = COAP_GET, .mid = 0x3702};
-    coap_add_path(&lock, "d/VA2677554432/lock");
+    coap_add_path(&lock, "d/VA9876543210/lock");
     jobs_before = jobs;
     device_sends_coap(&lock, 0x92, 0x5002);
     CHECK(a_job_within(jobs_before));
@@ -1004,7 +1004,7 @@ static void a_valves_config_written_when_it_gets_a_room(void)
     start(&id);
     run(3);
     struct coap_msg get = {.type = COAP_CON, .code = COAP_GET, .mid = 0x3711};
-    coap_add_path(&get, "d/VA2677554432/config");
+    coap_add_path(&get, "d/VA9876543210/config");
     device_sends_coap(&get, 0x93, 0x5100);
     run(1);
     static char out[256];
@@ -1045,12 +1045,12 @@ static void a_valve_joins_the_sensors_room(void)
     memcpy(valve, device(), 8);
     valve[0] ^= 0x20;
     struct coap_msg get = {.type = COAP_CON, .code = COAP_GET, .mid = 0x3901};
-    coap_add_path(&get, "d/VA2677554432/config");
+    coap_add_path(&get, "d/VA9876543210/config");
     coap_from(valve, &get, 0x10, 0x100);
     run(1);
     int jobs_before = jobs;
     CHECK(gateway_assign(&gw, valve, 11));
-    CHECK(logged("put in room Living, following its owner") && logged("VA2677554432: its config written to it"));
+    CHECK(logged("put in room Living, following its owner") && logged("VA9876543210: its config written to it"));
     const struct session_zone *z = session_zone(&gw.session, 11);
     CHECK(z && z->n_members == 2 && memcmp(z->owner, device(), 8) == 0 && z->members[1].valve);
     CHECK(a_job_within(jobs_before));
@@ -1059,10 +1059,10 @@ static void a_valve_joins_the_sensors_room(void)
     static const uint8_t sen[] = {0x01, 0x2d, 0x02, 0x08, 0x00};
     struct coap_msg report = {.type = COAP_CON, .code = COAP_PUT, .mid = 0x3902, .payload = sen,
                               .payload_len = sizeof sen};
-    coap_add_path(&report, "d/VA2677554432/sen");
+    coap_add_path(&report, "d/VA9876543210/sen");
     coap_from(valve, &report, 0x11, 0x101);
     run(1);
-    CHECK(strstr(last_on("tado/device/VA2677554432/state"), "\"temperature\":20.48"));
+    CHECK(strstr(last_on("tado/device/VA9876543210/state"), "\"temperature\":20.48"));
     CHECK(!strstr(last_on("tado/zone/11/state"), "20.48"));
 
     /* Full at SESSION_MAX_MEMBERS. */
@@ -1086,7 +1086,7 @@ static void a_valve_joins_the_sensors_room(void)
 /* A sensor has no child lock. */
 static void no_child_lock_on_a_sensor(void)
 {
-    struct gateway_identity id = identity_with_room(5000); /* the sensor, SU2922080256 */
+    struct gateway_identity id = identity_with_room(5000); /* the sensor, SU9876543210 */
     start(&id);
     run(3);
     static char out[256];
@@ -1095,15 +1095,15 @@ static void no_child_lock_on_a_sensor(void)
     CHECK(web("POST", "/api/devices/0bb1cefa07c51b00", "config=1", out, sizeof out) == 200); /* a sensor's too */
     struct coap_msg r;
     CHECK(a_job_within(jobs_before) && radio_job_coap(network_key(), &r) && coap_path_is(&r, "d/config"));
-    CHECK(logged("SU2922080256: config written to it") && !logged("SU2922080256: config written to it (it homes"));
+    CHECK(logged("SU9876543210: config written to it") && !logged("SU9876543210: config written to it (it homes"));
     /* A restart, by hand: POST d/reboot?id=11 on its sample. */
     jobs_before = jobs;
     CHECK(web("POST", "/api/devices/0bb1cefa07c51b00", "reboot=1", out, sizeof out) == 200);
-    CHECK(a_job_within(jobs_before) && logged("SU2922080256: asked to restart"));
+    CHECK(a_job_within(jobs_before) && logged("SU9876543210: asked to restart"));
     CHECK(radio_job_coap(network_key(), &r) && r.code == COAP_POST && coap_path_is(&r, "d/reboot"));
-    gateway_command(&gw, "tado/device/SU2922080256/lock/set", "ON", 2, false);
+    gateway_command(&gw, "tado/device/SU9876543210/lock/set", "ON", 2, false);
     CHECK(logged("lock/set refused") && !gateway_device(&gw, device())->d.locked);
-    CHECK(last_on("homeassistant/switch/tado_SU2922080256/child_lock/config") == NULL);
+    CHECK(last_on("homeassistant/switch/tado_SU9876543210/child_lock/config") == NULL);
 }
 
 /* After the gateway's own start each room is written once to its device, so
@@ -1377,11 +1377,11 @@ static void without_a_clock_there_is_no_last_seen(void)
     static const uint8_t sen[] = {0x01, 0x2d, 0x02, 0x07, 0x4a};
     struct coap_msg put = {.type = COAP_CON, .code = COAP_PUT, .mid = 0x2301, .payload = sen,
                            .payload_len = sizeof sen};
-    coap_add_path(&put, "d/SU2922080256/sen");
+    coap_add_path(&put, "d/SU9876543210/sen");
     device_sends_coap(&put, 0x50, 0x910);
     run(1);
-    CHECK(strcmp(last_on("tado/device/SU2922080256/state"), "{\"temperature\":18.66,\"rssi\":-61}") == 0);
-    CHECK(last_on("homeassistant/sensor/tado_SU2922080256/last_seen/config") == NULL);
+    CHECK(strcmp(last_on("tado/device/SU9876543210/state"), "{\"temperature\":18.66,\"rssi\":-61}") == 0);
+    CHECK(last_on("homeassistant/sensor/tado_SU9876543210/last_seen/config") == NULL);
 }
 
 void run_gateway_tests(void)
