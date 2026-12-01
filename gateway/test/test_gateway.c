@@ -565,6 +565,7 @@ static void a_paired_device_waits_for_a_room_then_takes_it(void)
     CHECK(web("POST", "/api/rooms", "name=Living+room", out, sizeof out) == 200 && strcmp(out, "{\"zone\":1}") == 0);
     CHECK(web("POST", "/api/devices/0bb1cefa07c51b00", "zone=1", out, sizeof out) == 200);
     CHECK(saved.n_rooms == 1 && strcmp(saved.rooms[0].name, "Living room") == 0 && saved.devices[0].zone == 1);
+    CHECK(logged("takes it at its next config read") && !logged("its config written")); /* a sensor: no write */
 
     int jobs_before = jobs;
     device_asks_config(0x3102, 0x61);
@@ -984,9 +985,10 @@ static void a_valves_child_lock(void)
     CHECK(web("GET", "/api/state", "", out, sizeof out) == 200 && strstr(out, "\"child_lock\":false"));
 }
 
-/* A valve in a room gets its config written by hand: PUT d/config with the
- * valve's document (interface module 112) and 015a, on its sample. */
-static void a_valves_config_written_by_hand(void)
+/* A valve put in a room gets its config written: PUT d/config with the
+ * valve's document (interface module 112) and 015a, on its sample; and again
+ * by hand. A sensor put in a room gets none. */
+static void a_valves_config_written_when_it_gets_a_room(void)
 {
     struct gateway_identity id = identity(5000);
     start(&id);
@@ -997,10 +999,9 @@ static void a_valves_config_written_by_hand(void)
     run(1);
     static char out[256];
     CHECK(web("POST", "/api/rooms", "name=Bedroom", out, sizeof out) == 200);
-    CHECK(web("POST", "/api/devices/0bb1cefa07c51b00", "zone=1", out, sizeof out) == 200);
     int jobs_before = jobs;
-    CHECK(web("POST", "/api/devices/0bb1cefa07c51b00", "config=1", out, sizeof out) == 200);
-    CHECK(a_job_within(jobs_before));
+    CHECK(web("POST", "/api/devices/0bb1cefa07c51b00", "zone=1", out, sizeof out) == 200);
+    CHECK(logged("its config written to it") && a_job_within(jobs_before));
     struct coap_msg w;
     CHECK(radio_job_coap(network_key(), &w) && w.code == COAP_PUT && coap_path_is(&w, "d/config"));
     static const struct tado_zone_role owner1 = {TADO_ROLE_OWNER, 1};
@@ -1010,7 +1011,15 @@ static void a_valves_config_written_by_hand(void)
     size_t dn = tado_device_document(doc, sizeof doc, &v);
     CHECK(w.payload_len == dn + 11 && memcmp(w.payload, doc, dn) == 0);
     CHECK(w.payload[dn] == 0x01 && w.payload[dn + 1] == 0x5a && w.payload[dn + 2] == 8);
-    CHECK(logged("config written to it"));
+    struct coap_msg ack = {.type = COAP_ACK, .code = COAP_CODE(2, 4), .mid = w.mid};
+    device_sends_coap(&ack, 0x94, 0x5101);
+    run(1);
+
+    jobs_before = jobs;
+    CHECK(web("POST", "/api/devices/0bb1cefa07c51b00", "config=1", out, sizeof out) == 200);
+    CHECK(a_job_within(jobs_before));
+    CHECK(radio_job_coap(network_key(), &w) && coap_path_is(&w, "d/config"));
+    CHECK(logged("config written to it (it homes its motor)"));
 }
 
 /* A sensor has no child lock. */
@@ -1328,7 +1337,7 @@ void run_gateway_tests(void)
     a_valves_child_lock();
     each_room_is_restated_once_after_a_start();
     no_child_lock_on_a_sensor();
-    a_valves_config_written_by_hand();
+    a_valves_config_written_when_it_gets_a_room();
     a_boost_from_home_assistant();
     a_room_whose_device_does_not_confirm_goes_unavailable();
     away_off_is_confirmed_by_the_device_and_setpoints_wait_for_home();

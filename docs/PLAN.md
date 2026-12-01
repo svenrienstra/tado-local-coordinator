@@ -428,7 +428,11 @@ ESP's own key, took a room on the setup page, and its temperature, humidity
 and battery show in Home Assistant. A valve (VA2677554432) did the same the
 same day; it read its child lock (`d/<serial>/lock`) after its config and went
 no further until the gateway served it (`0290=00`), then read its zone and
-confirmed 18 C. Its
+confirmed 18 C. It calibrated only once the gateway wrote it its
+configuration (`PUT d/config`, the valve's document with interface module 112,
+closed by `015a`), as the bridge does after pairing: its wrench went off and
+`d/<serial>/mnt` reported `01fa=2`. The gateway now writes it when a valve is
+put in a room. Its
 `2.04` to `d/pair` never reached the gateway, while it went on under our key:
 the gateway now counts any frame from the joiner under our key as the join
 (`JOIN.md` step 7).

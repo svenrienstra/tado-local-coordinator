@@ -200,8 +200,10 @@ uint32_t gateway_boost_left(struct gateway *g, uint8_t zone);
 bool gateway_set_lock(struct gateway *g, const uint8_t eui[8], bool on);
 
 /* Writes a valve its configuration (PUT d/config), as the bridge does to a
- * valve that joined; the valve homes its motor on it. By hand for now (the
- * page's API): false for no such valve, one in no room, or no free slot. */
+ * valve that joined; the valve homes its motor and calibrates on it. The
+ * gateway does so when a valve is put in a room (gateway_assign); this is the
+ * same by hand (the page's API): false for no such valve, one in no room, or
+ * no free slot. */
 bool gateway_write_config(struct gateway *g, const uint8_t eui[8]);
 
 /* Puts a joined device in a room (zone 0: none). One device per room until

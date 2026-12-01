@@ -869,7 +869,14 @@ bool gateway_assign(struct gateway *g, const uint8_t eui[8], uint8_t zone)
     sync_session(g);
     save_install(g);
     char e[17];
-    if (zone)
+    /* A valve gets its config written at once, as the bridge writes a valve
+     * that joined: it homes its motor and calibrates on it, and without it a
+     * valve kept its wrench lit (VA2677554432, 2026-12-01). Once per room:
+     * each write moves the motor. */
+    if (zone && d->d.lockable && session_write_config(&g->session, eui, true, now(g)))
+        notice(g, "%s %s put in room %s: its config written to it", d->d.serial, eui_str(eui, e),
+               gateway_room(g, zone)->name);
+    else if (zone)
         notice(g, "%s %s put in room %s: it takes it at its next config read", d->d.serial, eui_str(eui, e),
                gateway_room(g, zone)->name);
     else
