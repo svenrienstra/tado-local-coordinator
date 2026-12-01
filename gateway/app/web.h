@@ -22,7 +22,8 @@
  *                                     off=1|0: switches it off or on;
  *                                     boost=1|0: starts or ends its boost
  *   POST /api/rooms/<zone>/delete     its devices go to no room
- *   POST /api/devices/<eui>           zone=<zone>: puts it in a room, 0: none
+ *   POST /api/devices/<eui>           zone=<zone>: puts it in a room, 0: none;
+ *                                     lock=1|0: a valve's child lock
  *
  * Bodies are form-encoded (application/x-www-form-urlencoded); answers are
  * JSON, {"error": "..."} with a 4xx status when refused. */

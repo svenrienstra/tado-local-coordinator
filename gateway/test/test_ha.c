@@ -158,6 +158,32 @@ static void reads_a_zone_command_topic(void)
     CHECK(ha_zone_command("tado/gateway/pair/set", &zone) == HA_ZONE_NO_COMMAND);
 }
 
+/* A valve's child lock: a switch on its device, its state with the device's,
+ * and the command topic back to its serial. */
+static void a_valves_child_lock_switch(void)
+{
+    char topic[96], payload[1536], serial[16];
+    struct ha_device d = {.serial = "VA2677554432", .lockable = true, .locked = true};
+    CHECK(ha_device_entities(&d) == 1u << HA_CHILD_LOCK);
+    CHECK(ha_device_discovery(topic, sizeof topic, payload, sizeof payload, d.serial, HA_CHILD_LOCK));
+    CHECK(strcmp(topic, "homeassistant/switch/tado_VA2677554432/child_lock/config") == 0);
+    CHECK(strstr(payload, "\"command_topic\":\"tado/device/VA2677554432/lock/set\""));
+    CHECK(strstr(payload, "\"state_topic\":\"tado/device/VA2677554432/state\""));
+    CHECK(strstr(payload, "\"identifiers\":[\"tado_VA2677554432\"]")); /* on the valve's device */
+    char out[128];
+    CHECK(ha_device_state(out, sizeof out, &d) && strcmp(out, "{\"child_lock\":true}") == 0);
+    d.lockable = false; /* a sensor */
+    CHECK(ha_device_entities(&d) == 0 && ha_device_state(out, sizeof out, &d) && strcmp(out, "{}") == 0);
+
+    CHECK(ha_lock_command("tado/device/VA2677554432/lock/set", serial, sizeof serial) &&
+          strcmp(serial, "VA2677554432") == 0);
+    CHECK(!ha_lock_command("tado/device//lock/set", serial, sizeof serial));
+    CHECK(!ha_lock_command("tado/device/VA\"1/lock/set", serial, sizeof serial));
+    CHECK(!ha_lock_command("tado/device/VA2677554432/lock/set/x", serial, sizeof serial));
+    CHECK(!ha_lock_command("tado/zone/1/lock/set", serial, sizeof serial));
+    CHECK(!ha_lock_command("tado/device/VA2677554432/lock/set", serial, 8)); /* does not fit */
+}
+
 /* The whole home's Away switch, and a boost as the device reports it. */
 static void away_and_boost(void)
 {
@@ -199,6 +225,7 @@ void run_ha_tests(void)
     reads_a_zone_command_topic();
     away_and_boost();
     a_room_is_a_climate_entity();
+    a_valves_child_lock_switch();
     reads_a_setpoint();
     a_discovery_config_byte_for_byte();
     only_letters_and_digits_go_into_a_topic();

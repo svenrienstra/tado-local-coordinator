@@ -122,6 +122,15 @@ static void stub_on_joined(void *ctx, const uint8_t device[8])
         CHECK(session_set_zone(ctx, (uint8_t)join_into_zone, device));
 }
 
+/* The gateway's child lock, for every device. */
+static bool locked;
+
+static bool stub_locked(void *ctx, const uint8_t device[8])
+{
+    (void)ctx, (void)device;
+    return locked;
+}
+
 static const struct session_ops OPS = {.tx = stub_tx,
                                        .log = stub_log,
                                        .rng = stub_rng,
@@ -129,7 +138,8 @@ static const struct session_ops OPS = {.tx = stub_tx,
                                        .program = stub_program,
                                        .on_report = stub_on_report,
                                        .on_request = stub_on_request,
-                                       .on_joined = stub_on_joined};
+                                       .on_joined = stub_on_joined,
+                                       .locked = stub_locked};
 
 static const uint8_t *coordinator(void) { return V("in.coord_eui")->data; }
 static const uint8_t *joiner(void) { return V("in.joiner_eui")->data; }
@@ -665,6 +675,84 @@ static void serves_a_valve_its_child_lock(void)
     CHECK(coap_find(&c, COAP_OPT_ETAG) != NULL && coap_find(&c, COAP_OPT_BLOCK2) != NULL);
 }
 
+/* The lock write: on the valve's sample, the newest value once the frame on
+ * the CC1312 left, a 2.04 takes it and a refusal ends it; served from then on. */
+static void writes_a_valves_child_lock(void)
+{
+    static struct session s;
+    serving_zone11(&s, SESSION_DEFAULT_OVERLAY_MS);
+    static const uint8_t on[] = {0x02, 0x90, 0x01, 0x01}, off[] = {0x02, 0x90, 0x01, 0x00};
+    locked = true;
+    CHECK(session_write_lock(&s, joiner(), now));
+    struct coap_msg w = coap_of(0);
+    CHECK(n_sent == 1 && sent[0].tx.flags == LINK_TX_TRAIN_ANCHORED && memcmp(sent[0].tx.dst, joiner(), 8) == 0);
+    CHECK(w.type == COAP_CON && w.code == COAP_PUT && coap_path_is(&w, "d/lock"));
+    CHECK_BYTES(w.payload, w.payload_len, on, sizeof on);
+
+    /* Unlocked again while that frame waits for the sample: the newest goes,
+     * under a new MID, once it left. */
+    locked = false;
+    CHECK(session_write_lock(&s, joiner(), now) && n_sent == 1);
+    struct coap_msg late = ack(w.mid, COAP_CODE(2, 4));
+    from_joiner(&s, false, &late);
+    tx_done(&s, 1, LINK_ACKED);
+    CHECK(n_sent == 2);
+    struct coap_msg w2 = coap_of(1);
+    CHECK(w2.mid != w.mid);
+    CHECK_BYTES(w2.payload, w2.payload_len, off, sizeof off);
+    struct coap_msg a = ack(w2.mid, COAP_CODE(2, 4));
+    from_joiner(&s, false, &a);
+    tx_done(&s, 2, LINK_ACKED);
+    now += SESSION_WRITE_TIMEOUT_MS;
+    session_tick(&s, now);
+    CHECK(n_sent == 2); /* taken: no repeat */
+
+    /* A 4.04 (no lock on this device) ends it too. */
+    locked = true;
+    CHECK(session_write_lock(&s, joiner(), now) && n_sent == 3);
+    struct coap_msg nf = ack(coap_of(2).mid, COAP_CODE(4, 4));
+    from_joiner(&s, false, &nf);
+    tx_done(&s, 3, LINK_ACKED);
+    now += SESSION_WRITE_TIMEOUT_MS;
+    session_tick(&s, now);
+    CHECK(n_sent == 3);
+
+    /* What a valve reads now is the lock. */
+    struct coap_msg m = get(0x0302, "d/VA2677554432/lock");
+    from_joiner(&s, false, &m);
+    struct coap_msg c = coap_of(3);
+    CHECK_BYTES(c.payload, c.payload_len, on, sizeof on);
+    locked = false;
+}
+
+/* No ACK: repeated, then given up; one slot per device, and a full table
+ * says so. */
+static void a_lock_write_without_an_ack_gives_up(void)
+{
+    static struct session s;
+    serving_zone11(&s, SESSION_DEFAULT_OVERLAY_MS);
+    CHECK(session_write_lock(&s, joiner(), now));
+    for (int i = 1; i < SESSION_WRITE_ATTEMPTS; i++) {
+        tx_done(&s, (int)n_sent, LINK_NO_ACK);
+        now += SESSION_WRITE_TIMEOUT_MS;
+        session_tick(&s, now);
+    }
+    CHECK(n_sent == SESSION_WRITE_ATTEMPTS);
+    tx_done(&s, (int)n_sent, LINK_NO_ACK);
+    now += SESSION_WRITE_TIMEOUT_MS;
+    session_tick(&s, now);
+    CHECK(n_sent == SESSION_WRITE_ATTEMPTS); /* given up */
+
+    uint8_t other[8];
+    memcpy(other, joiner(), 8);
+    for (int i = 0; i < SESSION_MAX_LOCK_WRITES; i++) {
+        other[0] = (uint8_t)(0x10 + i);
+        CHECK(session_write_lock(&s, other, now));
+    }
+    other[0] = 0x20;
+    CHECK(!session_write_lock(&s, other, now));
+}
+
 static void answers_a_fragmented_report_with_204(void)
 {
     static struct session s;
@@ -1169,6 +1257,8 @@ void run_session_tests(void)
     answers_a_repeated_request_once_while_its_answer_is_on_its_way();
     serves_the_installations_devices_their_config_and_zone_document();
     serves_a_valve_its_child_lock();
+    writes_a_valves_child_lock();
+    a_lock_write_without_an_ack_gives_up();
     answers_a_fragmented_report_with_204();
     a_pair_window_does_not_interrupt_serving();
     keeps_a_setpoint_set_on_the_device_for_the_overlay_time_then_writes_the_zone_back();

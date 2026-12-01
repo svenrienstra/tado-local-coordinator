@@ -84,6 +84,11 @@
   .setpoint button { width: 28px; height: 28px; padding: 0; border: 0; border-radius: 50%; background: transparent; color: inherit; font-size: 18px; line-height: 1; }
   .setpoint button:hover { background: rgba(0,0,0,.12); }
   .setpoint span { font-size: 13.5px; font-weight: 650; min-width: 74px; text-align: center; font-variant-numeric: tabular-nums; }
+  .dev .row { display: flex; gap: 8px; align-items: center; }
+  .dev .row select { flex: 1; min-width: 0; }
+  button.lock { width: 34px; height: 32px; padding: 0; display: grid; place-items: center; flex: none; }
+  .tile button.lock { color: inherit; background: rgba(255,255,255,.35); border-color: transparent; }
+  button.lock.on { background: var(--accent); border-color: var(--accent); color: #fff; }
   .tile select { color: inherit; background: rgba(255,255,255,.35); border-color: transparent; max-width: none; padding: 5px 9px; }
 
   .add { border: 1.5px dashed var(--line); background: transparent; color: var(--muted); align-items: stretch; justify-content: center; gap: 10px; }
@@ -123,6 +128,7 @@
   <symbol id="i-bolt" viewBox="0 0 24 24"><path d="M13 2L4 14h7l-1 8 9-12h-7z"/></symbol>
   <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z"/></symbol>
   <symbol id="i-power" viewBox="0 0 24 24"><path d="M12 3v9"/><path d="M6.3 6.3a8 8 0 1 0 11.4 0"/></symbol>
+  <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></symbol>
   <symbol id="i-out" viewBox="0 0 24 24"><path d="M9 21H5V3h4M16 17l5-5-5-5M21 12H9"/></symbol>
 </svg>
 <main>
@@ -223,6 +229,15 @@ function deviceFacts(s) {
   ].filter(Boolean).join(" · ") || "no report yet";
 }
 
+/* A valve's child lock (state.child_lock is there for valves only). */
+function lockButton(d) {
+  const s = d.state || {};
+  if (s.child_lock == null) return null;
+  const b = el("button", { className: `lock${s.child_lock ? " on" : ""}`, title: s.child_lock ? "Child lock on: unlock" : "Child lock off: lock" }, icon("lock"));
+  b.onclick = () => act(`/api/devices/${d.eui}`, { lock: s.child_lock ? "0" : "1" });
+  return b;
+}
+
 function roomSelect(d) {
   const move = el("select", { title: "Room" });
   move.append(el("option", { value: "0", textContent: "No room" }));
@@ -310,7 +325,7 @@ function roomTile(r) {
     tile.append(el("div", { className: "dev" },
       el("div", { className: "strip" },
         el("div", { className: "who" }, el("b", { textContent: d.serial || d.eui }), el("span", { textContent: deviceFacts(ds) })),
-        roomSelect(d))));
+        el("div", { className: "row" }, roomSelect(d), lockButton(d)))));
   }
   return tile;
 }
@@ -335,7 +350,7 @@ function deviceCard(d) {
     el("div", { className: "who" },
       el("b", {}, d.serial || d.eui, d.waiting ? el("span", { className: "badge", textContent: "waiting for a room" }) : null),
       el("span", { textContent: deviceFacts(d.state || {}) })),
-    roomSelect(d));
+    lockButton(d), roomSelect(d));
 }
 
 function render() {

@@ -84,6 +84,8 @@ void session_init(struct session *s, const uint8_t coordinator[8], const uint8_t
     s->ops = *ops;
     s->overlay_ms = SESSION_DEFAULT_OVERLAY_MS;
     s->ra_handle = s->pair_handle = -1;
+    for (size_t i = 0; i < SESSION_MAX_LOCK_WRITES; i++)
+        s->lock_writes[i].handle = -1;
     s->next_mid = (uint16_t)rand32(s);
     schedule_next_ra(s, now_ms);
 }
@@ -501,6 +503,30 @@ static bool write_acked(struct session_write *w, const uint8_t src[8], const str
     return true;
 }
 
+bool session_write_lock(struct session *s, const uint8_t device[8], uint32_t now)
+{
+    struct session_write *w = NULL;
+    for (size_t i = 0; i < SESSION_MAX_LOCK_WRITES; i++) {
+        struct session_write *c = &s->lock_writes[i];
+        if ((c->writing || c->handle >= 0) && memcmp(c->dst, device, 8) == 0) {
+            w = c; /* its last write still out: this one replaces it */
+            break;
+        }
+        if (!w && !c->writing && c->handle < 0)
+            w = c;
+    }
+    if (!w)
+        return false;
+    bool locked = s->ops.locked && s->ops.locked(s->ops.ctx, device);
+    char e[17];
+    say(s, "child lock %s: writing it to %s", locked ? "on" : "off", eui_str(device, e));
+    memcpy(w->dst, device, 8);
+    w->mid = s->next_mid++;
+    w->len = (uint8_t)tado_lock_write(w->packet, sizeof w->packet, locked, w->mid, s->coordinator, device);
+    write_start(s, w, now);
+    return true;
+}
+
 /* Writes the zone's state to its owner, under a new MID; end_overlay drops
  * the overlay first, marker sets 6440. */
 static void write_zone(struct session *s, struct session_zone *z, uint32_t now, const char *why, bool end_overlay,
@@ -603,6 +629,11 @@ static void repeat_zone_writes(struct session *s, uint32_t now)
             say(s, "zone %u state write: no ACK from %s after %u attempts; it reads the state again within 20 min",
                  z->zone, eui_str(z->owner, e), z->write.attempts);
     }
+    for (size_t i = 0; i < SESSION_MAX_LOCK_WRITES; i++) {
+        struct session_write *w = &s->lock_writes[i];
+        if (write_repeat(s, w, now))
+            say(s, "child lock write: no ACK from %s after %u attempts", eui_str(w->dst, e), w->attempts);
+    }
 }
 
 /* --- CoAP ------------------------------------------------------------------- */
@@ -650,6 +681,13 @@ static void on_coap(struct session *s, const struct link_event *ev, const struct
         struct session_zone *z = &s->zones[i];
         if (z->used && write_acked(&z->write, src, &m)) {
             say(s, "zone %u state write: %u.%02u from %s", z->zone, m.code >> 5, m.code & 0x1f, eui_str(src, e));
+            return;
+        }
+    }
+    for (size_t i = 0; m.type == COAP_ACK && i < SESSION_MAX_LOCK_WRITES; i++) {
+        if (write_acked(&s->lock_writes[i], src, &m)) {
+            say(s, "child lock write: %u.%02u from %s%s", m.code >> 5, m.code & 0x1f, eui_str(src, e),
+                m.code >> 5 == 2 ? "" : ", refused");
             return;
         }
     }
@@ -760,6 +798,8 @@ static void on_tx_done(struct session *s, const struct link_event *ev, uint32_t 
     for (size_t i = 0; i < SESSION_MAX_ZONES; i++)
         if (s->zones[i].used)
             write_tx_done(s, &s->zones[i].write, handle, now);
+    for (size_t i = 0; i < SESSION_MAX_LOCK_WRITES; i++)
+        write_tx_done(s, &s->lock_writes[i], handle, now);
     if (handle == s->ra_handle) {
         ra_ended(s, now);
     } else if (handle == s->pair_handle) {

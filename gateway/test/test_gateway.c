@@ -902,6 +902,72 @@ static void a_room_switched_off_and_on(void)
     CHECK(strstr(last_on("tado/zone/11/state"), "\"mode\":\"heat\",\"target\":21.00"));
 }
 
+/* A valve's child lock from Home Assistant's switch and the page: written to
+ * the valve, served when it reads it, kept in flash; refused for a device
+ * that is not a valve. */
+static void a_valves_child_lock(void)
+{
+    struct gateway_identity id = identity(5000);
+    start(&id);
+    run(3);
+    struct coap_msg get = {.type = COAP_CON, .code = COAP_GET, .mid = 0x3701};
+    coap_add_path(&get, "d/VA2677554432/config"); /* how the gateway learns its serial */
+    device_sends_coap(&get, 0x90, 0x5000);
+    run(1);
+    struct gateway_device *d = gateway_device(&gw, device());
+    CHECK(d && d->d.lockable && !d->d.locked);
+    CHECK(last_on("homeassistant/switch/tado_VA2677554432/child_lock/config") != NULL);
+    CHECK(strstr(last_on("tado/device/VA2677554432/state"), "\"child_lock\":false"));
+
+    gateway_command(&gw, "tado/device/VA2677554432/lock/set", "MAYBE", 5, false);
+    gateway_command(&gw, "tado/device/VA9999999999/lock/set", "ON", 2, false);
+    CHECK(!d->d.locked && logged("tado/device/VA9999999999/lock/set refused"));
+    int jobs_before = jobs;
+    gateway_command(&gw, "tado/device/VA2677554432/lock/set", "ON", 2, false);
+    CHECK(d->d.locked && a_job_within(jobs_before));
+    struct coap_msg write;
+    static const uint8_t on[] = {0x02, 0x90, 0x01, 0x01};
+    CHECK(radio_job_coap(network_key(), &write) && write.code == COAP_PUT && coap_path_is(&write, "d/lock"));
+    CHECK_BYTES(write.payload, write.payload_len, on, sizeof on);
+    CHECK(strstr(last_on("tado/device/VA2677554432/state"), "\"child_lock\":true"));
+    struct coap_msg ack = {.type = COAP_ACK, .code = COAP_CODE(2, 4), .mid = write.mid};
+    device_sends_coap(&ack, 0x91, 0x5001);
+    jobs_before = jobs;
+    run(SESSION_WRITE_TIMEOUT_MS / 10 + 10);
+    CHECK(jobs == jobs_before); /* taken: not written again */
+    CHECK(saved.n_devices == 1 && saved.devices[0].locked); /* at once, as a room assignment */
+
+    restart_from_flash();
+    d = gateway_device(&gw, device());
+    CHECK(d && d->d.locked);
+    struct coap_msg lock = {.type = COAP_CON, .code = COAP_GET, .mid = 0x3702};
+    coap_add_path(&lock, "d/VA2677554432/lock");
+    jobs_before = jobs;
+    device_sends_coap(&lock, 0x92, 0x5002);
+    CHECK(a_job_within(jobs_before));
+    struct coap_msg served;
+    CHECK(radio_job_coap(network_key(), &served) && served.code == COAP_CODE(2, 5));
+    CHECK_BYTES(served.payload, served.payload_len, on, sizeof on);
+
+    static char out[4096];
+    CHECK(web("POST", "/api/devices/0bb1cefa07c51b00", "lock=2", out, sizeof out) == 400);
+    CHECK(web("POST", "/api/devices/0bb1cefa07c51b00", "lock=0", out, sizeof out) == 200 && !d->d.locked);
+    CHECK(web("GET", "/api/state", "", out, sizeof out) == 200 && strstr(out, "\"child_lock\":false"));
+}
+
+/* A sensor has no child lock. */
+static void no_child_lock_on_a_sensor(void)
+{
+    struct gateway_identity id = identity_with_room(5000); /* the sensor, SU2922080256 */
+    start(&id);
+    run(3);
+    static char out[256];
+    CHECK(web("POST", "/api/devices/0bb1cefa07c51b00", "lock=1", out, sizeof out) == 409);
+    gateway_command(&gw, "tado/device/SU2922080256/lock/set", "ON", 2, false);
+    CHECK(logged("lock/set refused") && !gateway_device(&gw, device())->d.locked);
+    CHECK(last_on("homeassistant/switch/tado_SU2922080256/child_lock/config") == NULL);
+}
+
 /* Boost from Home Assistant's preset, and its end: no device, no boost. */
 static void a_boost_from_home_assistant(void)
 {
@@ -1156,6 +1222,8 @@ void run_gateway_tests(void)
     the_same_setpoint_again_only_ends_an_overlay();
     the_home_goes_away_and_comes_back();
     a_room_switched_off_and_on();
+    a_valves_child_lock();
+    no_child_lock_on_a_sensor();
     a_boost_from_home_assistant();
     a_room_whose_device_does_not_confirm_goes_unavailable();
     away_off_is_confirmed_by_the_device_and_setpoints_wait_for_home();

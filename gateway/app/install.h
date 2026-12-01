@@ -14,11 +14,12 @@
  * value (little-endian), ending with an empty end record:
  *   settings: flags (bit 0 away), next_zone, stale_minutes u16
  *   room:     zone, setpoint u16, away_setpoint u16, name_len, name[, flags]
- *   device:   eui[8], zone, serial_len, serial
+ *   device:   eui[8], zone, serial_len, serial[, flags]
  * A later version may append fields to a record or add records: a decoder
  * skips what it does not know, so rooms and devices survive an update.
  * A room's zone is 1-255, a device's 0 when it is in no room. A room's flags
- * (bit 0: off) came after its name later; a room without them is on. */
+ * (bit 0: off) came after its name later; a room without them is on. So did a
+ * device's (bit 0: child lock on), after its serial. */
 
 #define INSTALL_MAX_ROOMS   SESSION_MAX_ZONES
 #define INSTALL_MAX_DEVICES 16
@@ -31,11 +32,12 @@
 #define INSTALL_TAG_DEVICE   3
 #define INSTALL_FLAG_AWAY    0x01
 #define INSTALL_ROOM_OFF     0x01
+#define INSTALL_DEVICE_LOCKED 0x01
 /* After how long unconfirmed a room shows as unavailable (gateway.h). */
 #define INSTALL_STALE_MINUTES_DEFAULT 30
 #define INSTALL_STALE_MINUTES_MAX     1440
 #define INSTALL_MAX_BLOB \
-    (1 + 6 + INSTALL_MAX_ROOMS * (9 + INSTALL_NAME_MAX) + INSTALL_MAX_DEVICES * (12 + INSTALL_SERIAL_MAX) + 2)
+    (1 + 6 + INSTALL_MAX_ROOMS * (9 + INSTALL_NAME_MAX) + INSTALL_MAX_DEVICES * (13 + INSTALL_SERIAL_MAX) + 2)
 
 struct install_room {
     uint8_t zone;
@@ -49,6 +51,7 @@ struct install_device {
     uint8_t eui[8];
     uint8_t zone;
     char serial[INSTALL_SERIAL_MAX + 1];
+    bool locked;            /* a valve's child lock */
 };
 
 struct install {

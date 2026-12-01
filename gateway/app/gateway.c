@@ -174,6 +174,21 @@ struct gateway_device *gateway_device(struct gateway *g, const uint8_t eui[8])
     return i < 0 ? NULL : &g->devices[i];
 }
 
+static struct gateway_device *device_by_serial(struct gateway *g, const char *serial)
+{
+    for (size_t i = 0; i < INSTALL_MAX_DEVICES; i++)
+        if (g->devices[i].used && strcmp(g->devices[i].d.serial, serial) == 0)
+            return &g->devices[i];
+    return NULL;
+}
+
+/* Valves (VA...) have a child lock; the wall thermostat answers d/lock 4.04,
+ * the sensor has none (freedo PROTOCOL.md). */
+static void learn_kind(struct gateway_device *d)
+{
+    d->d.lockable = strncmp(d->d.serial, "VA", 2) == 0;
+}
+
 struct gateway_room *gateway_room(struct gateway *g, uint8_t zone)
 {
     for (size_t i = 0; i < INSTALL_MAX_ROOMS; i++)
@@ -218,6 +233,7 @@ static void save_install(struct gateway *g)
         memcpy(o->eui, d->eui, 8);
         o->zone = d->zone;
         memcpy(o->serial, d->d.serial, sizeof o->serial);
+        o->locked = d->d.locked;
     }
     g->save_pending = false;
     size_t n = install_encode(&in, blob, sizeof blob);
@@ -263,7 +279,7 @@ static void publish_device(struct gateway *g, struct gateway_device *dev)
     if (!d->serial[0])
         return;
     uint32_t fresh = ha_device_entities(d) & ~dev->discovered;
-    for (int e = 0; e <= HA_LAST_SEEN; e++)
+    for (int e = 0; e <= HA_CHILD_LOCK; e++)
         if ((fresh & 1u << e) &&
             ha_device_discovery(g->topic, sizeof g->topic, g->payload, sizeof g->payload, d->serial, e))
             publish(g);
@@ -425,6 +441,7 @@ static struct gateway_device *known(struct gateway *g, const uint8_t eui[8], con
     }
     struct gateway_device *d = &g->devices[i];
     if (!d->d.serial[0] && serial_of(path, d->d.serial, sizeof d->d.serial)) {
+        learn_kind(d);
         d->dirty = true;
         fresh = true;
     }
@@ -523,6 +540,12 @@ static void session_report(void *ctx, const uint8_t device[8], const char *path,
     }
 }
 
+static bool session_locked(void *ctx, const uint8_t device[8])
+{
+    const struct gateway_device *d = gateway_device(ctx, device);
+    return d && d->d.locked;
+}
+
 static void session_joined(void *ctx, const uint8_t device[8])
 {
     struct gateway *g = ctx;
@@ -566,7 +589,8 @@ void gateway_init(struct gateway *g, const struct gateway_identity *id, const st
                             .program = session_program,
                             .on_report = session_report,
                             .on_request = session_request,
-                            .on_joined = session_joined};
+                            .on_joined = session_joined,
+                            .locked = session_locked};
     session_init(&g->session, id->coordinator, id->network_key, &s, now(g));
     session_set_home(&g->session, id->home_id, SESSION_DEFAULT_OVERLAY_MS);
     for (size_t i = 0; i < in->n_rooms && i < INSTALL_MAX_ROOMS; i++) {
@@ -584,6 +608,8 @@ void gateway_init(struct gateway *g, const struct gateway_identity *id, const st
         memcpy(d->eui, in->devices[i].eui, 8);
         d->zone = gateway_room(g, in->devices[i].zone) ? in->devices[i].zone : 0;
         memcpy(d->d.serial, in->devices[i].serial, sizeof d->d.serial);
+        learn_kind(d);
+        d->d.locked = d->d.lockable && in->devices[i].locked;
     }
     g->next_zone = in->next_zone;
     g->away = in->away;
@@ -785,6 +811,26 @@ uint32_t gateway_boost_left(struct gateway *g, uint8_t zone)
     return (session_boost_left_ms(&g->session, zone, now(g)) + 999) / 1000;
 }
 
+bool gateway_set_lock(struct gateway *g, const uint8_t eui[8], bool on)
+{
+    struct gateway_device *d = gateway_device(g, eui);
+    if (!d || !d->d.lockable)
+        return false;
+    if (d->d.locked == on)
+        return true;
+    d->d.locked = on;
+    d->dirty = true;
+    save_install(g);
+    /* Served from now on too: a valve that misses the write reads it after
+     * its next config read. */
+    if (!session_write_lock(&g->session, eui, now(g)))
+        notice(g, "%s: child lock %s, written when it next reads it (too many lock writes at once)",
+               d->d.serial, on ? "on" : "off");
+    else
+        notice(g, "%s: child lock %s", d->d.serial, on ? "on" : "off");
+    return true;
+}
+
 bool gateway_assign(struct gateway *g, const uint8_t eui[8], uint8_t zone)
 {
     struct gateway_device *d = gateway_device(g, eui);
@@ -957,7 +1003,12 @@ void gateway_command(struct gateway *g, const char *topic, const char *payload, 
     }
     bool ok = true;
     unsigned zone = 0;
-    if (strcmp(topic, HA_HOME_SET_TOPIC) == 0) {
+    char serial[INSTALL_SERIAL_MAX + 1];
+    if (ha_lock_command(topic, serial, sizeof serial)) {
+        bool on = payload_is(payload, len, "ON");
+        struct gateway_device *d = device_by_serial(g, serial);
+        ok = (on || payload_is(payload, len, "OFF")) && d && gateway_set_lock(g, d->eui, on);
+    } else if (strcmp(topic, HA_HOME_SET_TOPIC) == 0) {
         bool away = payload_is(payload, len, HA_AWAY);
         ok = away || payload_is(payload, len, HA_HOME);
         if (ok)

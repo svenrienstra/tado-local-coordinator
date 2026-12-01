@@ -242,11 +242,20 @@ static int devices(struct gateway *g, const char *rest, const char *body, size_t
     char value[8];
     if (*rest++ != '/' || !eui_parse(rest, strlen(rest), eui) || !gateway_device(g, eui))
         return answer(o, 404, "no such device");
-    long zone = web_form(body, len, "zone", value, sizeof value) == WEB_FIELD_OK ? number(value, 255) : -1;
-    if (zone < 0)
-        return answer(o, 400, "zone required");
-    if (!gateway_assign(g, eui, (uint8_t)zone))
+    bool lock = false;
+    enum web_field locking = form_flag(body, len, "lock", &lock);
+    enum web_field zoned = web_form(body, len, "zone", value, sizeof value);
+    long zone = zoned == WEB_FIELD_OK ? number(value, 255) : -1;
+    if (locking == WEB_FIELD_MISSING && zone < 0)
+        return answer(o, 400, zoned == WEB_FIELD_MISSING ? "zone or lock required" : "bad zone");
+    if (locking == WEB_FIELD_BAD || (zoned != WEB_FIELD_MISSING && zone < 0))
+        return answer(o, 400, locking == WEB_FIELD_BAD ? "lock: 1 or 0" : "bad zone");
+    if (locking == WEB_FIELD_OK && !gateway_device(g, eui)->d.lockable)
+        return answer(o, 409, "lock: not a valve");
+    if (zone >= 0 && !gateway_assign(g, eui, (uint8_t)zone))
         return answer(o, 409, "no such room, or it has a device");
+    if (locking == WEB_FIELD_OK)
+        gateway_set_lock(g, eui, lock);
     return ok(o);
 }
 

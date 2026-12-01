@@ -80,6 +80,8 @@ uint32_t ha_device_entities(const struct ha_device *d)
         e |= 1u << HA_SIGNAL;
     if (d->last_seen)
         e |= 1u << HA_LAST_SEEN;
+    if (d->lockable)
+        e |= 1u << HA_CHILD_LOCK;
     return e;
 }
 
@@ -136,6 +138,20 @@ enum ha_zone_command ha_zone_command(const char *topic, unsigned *zone)
     return HA_ZONE_NO_COMMAND;
 }
 
+bool ha_lock_command(const char *topic, char *serial, size_t cap)
+{
+    static const char prefix[] = "tado/device/", suffix[] = "/lock/set";
+    size_t n = strlen(topic), p = sizeof prefix - 1, x = sizeof suffix - 1;
+    if (n <= p + x || strncmp(topic, prefix, p) != 0 || strcmp(topic + n - x, suffix) != 0)
+        return false;
+    size_t len = n - p - x;
+    if (len >= cap || !ha_serial_ok(topic + p, len))
+        return false;
+    memcpy(serial, topic + p, len);
+    serial[len] = '\0';
+    return true;
+}
+
 int32_t ha_parse_centi(const char *s, size_t len)
 {
     while (len && (*s == ' ' || *s == '\n' || *s == '\r'))
@@ -186,6 +202,8 @@ size_t ha_device_state(char *out, size_t cap, const struct ha_device *d)
         strftime(iso, sizeof iso, "%Y-%m-%dT%H:%M:%SZ", &tm);
         put(&o, "%s\"last_seen\":\"%s\"", o.len > 1 ? "," : "", iso);
     }
+    if (d->lockable)
+        put_bool(&o, "child_lock", d->locked);
     put(&o, "}");
     return done(&o);
 }
@@ -331,7 +349,7 @@ static const char *model_of(const char *serial)
 bool ha_device_discovery(char *topic, size_t tcap, char *payload, size_t pcap, const char *serial,
                          enum ha_entity e)
 {
-    if (e > HA_LAST_SEEN || !ha_serial_ok(serial, strlen(serial)))
+    if (e > HA_CHILD_LOCK || !ha_serial_ok(serial, strlen(serial)))
         return false;
     char uid[32], state[48], device[256];
     snprintf(uid, sizeof uid, "tado_%s", serial);
@@ -343,8 +361,18 @@ bool ha_device_discovery(char *topic, size_t tcap, char *payload, size_t pcap, c
     if (n < 0 || (size_t)n >= sizeof device)
         return false;
     struct out t = {topic, tcap, 0, false}, p = {payload, pcap, 0, false};
-    put(&t, "homeassistant/sensor/%s/%s/config", uid, ENTITIES[e].key);
-    put_sensor(&p, &ENTITIES[e], uid, state, device);
+    if (e == HA_CHILD_LOCK) {
+        put(&t, "homeassistant/switch/%s/child_lock/config", uid);
+        put(&p, "{\"name\":\"Child lock\",\"unique_id\":\"%s_child_lock\",\"icon\":\"mdi:lock\","
+                "\"entity_category\":\"config\",\"state_topic\":\"%s\","
+                "\"value_template\":\"{{ 'ON' if value_json.child_lock | default(false) else 'OFF' }}\","
+                "\"command_topic\":\"tado/device/%s/lock/set\",\"availability_topic\":\"" HA_STATUS_TOPIC "\","
+                "\"device\":%s}",
+            uid, state, serial, device);
+    } else {
+        put(&t, "homeassistant/sensor/%s/%s/config", uid, ENTITIES[e].key);
+        put_sensor(&p, &ENTITIES[e], uid, state, device);
+    }
     return done(&t) && done(&p);
 }
 

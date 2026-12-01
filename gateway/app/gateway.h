@@ -193,6 +193,11 @@ bool gateway_set_stale_minutes(struct gateway *g, uint16_t minutes);
 /* Seconds the room's boost has left, 0 when none runs. */
 uint32_t gateway_boost_left(struct gateway *g, uint8_t zone);
 
+/* A valve's child lock: kept in flash, served when it reads it and written
+ * to it on its next sample. False for no such device or one that is not a
+ * valve (its serial unknown yet, or not VA). */
+bool gateway_set_lock(struct gateway *g, const uint8_t eui[8], bool on);
+
 /* Puts a joined device in a room (zone 0: none). One device per room until
  * zones get members (PLAN.md M4): false when the room has another device,
  * or there is no such room or device. The device takes it at its next config
@@ -204,8 +209,9 @@ struct gateway_room *gateway_room(struct gateway *g, uint8_t zone);
 
 /* An MQTT message for the gateway: tado/gateway/pair/set opens a pair window,
  * tado/home/set takes home or away, tado/zone/<n>/setpoint/set a room's
- * setpoint (degrees C), tado/zone/<n>/mode/set heat or off and
- * tado/zone/<n>/preset/set boost or none. Empty and
+ * setpoint (degrees C), tado/zone/<n>/mode/set heat or off,
+ * tado/zone/<n>/preset/set boost or none and tado/device/<serial>/lock/set
+ * ON or OFF. Empty and
  * retained messages are ignored: an old command, or its clearing. */
 void gateway_command(struct gateway *g, const char *topic, const char *payload, size_t len, bool retained);
 

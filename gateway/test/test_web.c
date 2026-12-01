@@ -9,7 +9,8 @@ static void the_installation_survives_its_encoding(void)
     struct install in = {.away = true, .next_zone = 12, .stale_minutes = 45, .n_rooms = 2, .n_devices = 2}, out;
     in.rooms[0] = (struct install_room){.zone = 1, .setpoint = 1800, .away_setpoint = 1500, .name = "Living room"};
     in.rooms[1] = (struct install_room){.zone = 11, .setpoint = 2150, .name = "Bad\xc3\xa4kamer", .off = true}; /* UTF-8 */
-    in.devices[0] = (struct install_device){.eui = {1, 2, 3, 4, 5, 0xc5, 0x1b, 0}, .zone = 1, .serial = "VA1234567890"};
+    in.devices[0] = (struct install_device){.eui = {1, 2, 3, 4, 5, 0xc5, 0x1b, 0}, .zone = 1, .serial = "VA1234567890",
+                                            .locked = true};
     in.devices[1] = (struct install_device){.eui = {6, 7, 8, 9, 10, 0xc5, 0x1b, 0}, .zone = 0, .serial = ""};
     uint8_t blob[INSTALL_MAX_BLOB];
     size_t n = install_encode(&in, blob, sizeof blob);
@@ -20,6 +21,7 @@ static void the_installation_survives_its_encoding(void)
     CHECK(strcmp(out.rooms[0].name, "Living room") == 0 && strcmp(out.rooms[1].name, "Bad\xc3\xa4kamer") == 0);
     CHECK(out.n_devices == 2 && memcmp(out.devices[1].eui, in.devices[1].eui, 8) == 0);
     CHECK(out.devices[0].zone == 1 && strcmp(out.devices[0].serial, "VA1234567890") == 0 && !out.devices[1].serial[0]);
+    CHECK(out.devices[0].locked && !out.devices[1].locked);
 
     /* A blob that is no install leaves the defaults. */
     struct install bad;
@@ -64,7 +66,7 @@ static void a_later_versions_installation_still_reads(void)
         INSTALL_TAG_SETTINGS, 5, 0x03, 7, 30, 0, 0x55,
         9, 2, 0xaa, 0xbb,
         INSTALL_TAG_ROOM, 11, 4, 0x08, 0x07, 0xdc, 0x05, 3, 'D', 'e', 'n', 0x42, 0x42,
-        INSTALL_TAG_DEVICE, 15, 1, 2, 3, 4, 5, 0xc5, 0x1b, 0, 4, 4, 'S', 'U', '1', '2', 0x99,
+        INSTALL_TAG_DEVICE, 15, 1, 2, 3, 4, 5, 0xc5, 0x1b, 0, 4, 4, 'S', 'U', '1', '2', 0x98, /* flags: unknown bits */
         INSTALL_TAG_END, 0,
     };
     CHECK(install_decode(ok, sizeof ok, &in));
@@ -72,6 +74,7 @@ static void a_later_versions_installation_still_reads(void)
     CHECK(in.n_rooms == 1 && in.rooms[0].zone == 4 && in.rooms[0].setpoint == 1800 && in.rooms[0].away_setpoint == 1500);
     CHECK(strcmp(in.rooms[0].name, "Den") == 0);
     CHECK(in.n_devices == 1 && in.devices[0].zone == 4 && strcmp(in.devices[0].serial, "SU12") == 0);
+    CHECK(!in.devices[0].locked);
 }
 
 /* The blob a gateway saved before rooms could be off: a room record ends at

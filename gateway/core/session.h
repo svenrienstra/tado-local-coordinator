@@ -47,6 +47,7 @@
 
 #define SESSION_MAX_ZONES   8
 #define SESSION_MAX_ANSWERS 16
+#define SESSION_MAX_LOCK_WRITES 4 /* child lock writes to different devices at once */
 #define SESSION_MAX_PACKET  MAC_UNICAST_MAX_PACKET /* what one unicast frame carries */
 #define SESSION_MAX_DOCUMENT 256 /* the zone document, the largest, is about 230 bytes */
 
@@ -152,6 +153,7 @@ struct session {
     uint32_t overlay_ms;            /* 0: an overlay lasts until changed */
     struct session_zone zones[SESSION_MAX_ZONES];
     struct session_answer answers[SESSION_MAX_ANSWERS];
+    struct session_write lock_writes[SESSION_MAX_LOCK_WRITES]; /* slot free: not writing, no frame */
     uint8_t doc[SESSION_MAX_DOCUMENT]; /* the document a GET is answered from */
     uint16_t next_mid;
 
@@ -200,6 +202,11 @@ bool session_restate_zone(struct session *s, uint8_t zone, bool changed, uint32_
 
 /* A boost: for_ms at setpoint (centi-C), then back to the program. */
 bool session_boost(struct session *s, uint8_t zone, uint16_t setpoint, uint32_t for_ms, uint32_t now_ms);
+
+/* Writes the device's child lock (session_ops.locked has it) on its next
+ * sample, repeated until it ACKs: a 2.xx takes it, anything else is a refusal
+ * and ends the write. False when every slot is busy with another device. */
+bool session_write_lock(struct session *s, const uint8_t device[8], uint32_t now_ms);
 
 /* A manual setpoint the zone holds over its program until changed (a new
  * setpoint ends it, session_write_zone). */

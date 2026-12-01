@@ -32,6 +32,7 @@ enum ha_entity {
     HA_BATTERY,
     HA_SIGNAL,
     HA_LAST_SEEN,
+    HA_CHILD_LOCK, /* a valve's child lock: a switch */
     HA_ZONE_TEMPERATURE,
     HA_ZONE_SETPOINT,
     HA_ZONE_DEMAND,
@@ -46,6 +47,10 @@ enum ha_entity {
 #define HA_ZONE_COMMANDS "tado/zone/+/+/set"
 enum ha_zone_command { HA_ZONE_NO_COMMAND, HA_ZONE_SETPOINT_SET, HA_ZONE_MODE_SET, HA_ZONE_PRESET_SET };
 enum ha_zone_command ha_zone_command(const char *topic, unsigned *zone);
+/* What Home Assistant sends a valve: tado/device/<serial>/lock/set, "ON" or
+ * "OFF". The subscription, and the serial of a topic (false: not this one). */
+#define HA_DEVICE_COMMANDS "tado/device/+/lock/set"
+bool ha_lock_command(const char *topic, char *serial, size_t cap);
 /* What tado's own app offers. */
 #define HA_SETPOINT_MIN 500  /* centi-degrees C */
 #define HA_SETPOINT_MAX 2500
@@ -59,6 +64,8 @@ struct ha_device {
     bool has_rssi;
     int8_t rssi;
     uint32_t last_seen;      /* Unix seconds, 0 when the clock was not set */
+    bool lockable;           /* a valve: it has a child lock */
+    bool locked;             /* its child lock, as the gateway keeps it */
 };
 
 /* A setpoint as Home Assistant and the page send it: degrees C ("21",

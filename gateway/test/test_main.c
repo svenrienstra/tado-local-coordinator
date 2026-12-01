@@ -335,6 +335,29 @@ static void check_block(const char *name, const struct tado_zone_block *b)
     CHECK_BYTES(out, n, m.payload, m.payload_len);
 }
 
+/* The child lock write as freedo's BuildChildLockCoAP sends it: the same
+ * message but the token, which the gateway leaves out as in its zone writes. */
+static void check_lock_write(const char *name, bool locked)
+{
+    const struct vec *v = V(name);
+    struct lowpan_datagram fd, od;
+    struct coap_msg f, o;
+    CHECK(lowpan_parse(v->data, v->len, V("in.coord_eui")->data, V("in.joiner_eui")->data, &fd) &&
+          coap_decode(fd.payload, fd.payload_len, &f));
+    uint8_t ours[128];
+    size_t n = tado_lock_write(ours, sizeof ours, locked, f.mid, V("in.coord_eui")->data, V("in.joiner_eui")->data);
+    CHECK(n > 0 && lowpan_parse(ours, n, V("in.coord_eui")->data, V("in.joiner_eui")->data, &od) &&
+          coap_decode(od.payload, od.payload_len, &o));
+    CHECK(o.type == f.type && o.code == f.code && o.mid == f.mid && o.tkl == 0);
+    CHECK(o.n_options == f.n_options);
+    for (size_t i = 0; i < o.n_options && i < f.n_options; i++)
+        CHECK(o.options[i].number == f.options[i].number &&
+              o.options[i].len == f.options[i].len &&
+              memcmp(o.options[i].value, f.options[i].value, o.options[i].len) == 0);
+    CHECK_BYTES(o.payload, o.payload_len, f.payload, f.payload_len);
+    CHECK(od.src_port == fd.src_port && od.dst_port == fd.dst_port);
+}
+
 static void test_tado_zone_blocks_as_freedo_writes_them(void)
 {
     /* Away at an away temperature, away and off, and home again: target changes. */
@@ -627,6 +650,8 @@ int main(int argc, char **argv)
     test_tado_documents();
     test_tado_block_answers();
     test_tado_zone_blocks_as_freedo_writes_them();
+    check_lock_write("lock.on", true);
+    check_lock_write("lock.off", false);
     test_tado_documents_as_freedo_serves_them();
     test_tado_zone_documents_as_freedo_builds_them();
     test_tado_thermostat_module_ids();

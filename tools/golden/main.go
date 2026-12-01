@@ -100,6 +100,11 @@ func main() {
 	put("zone.boost_cancel", boost(tado.BoostCoAP{Enabled: false, Home: true, SchedC: 20, NewOverlay: true}))
 	put("zone.boost_away", boost(tado.BoostCoAP{Enabled: true, Home: false, SchedC: 20, NewOverlay: true}))
 
+	// The child lock write (PUT d/lock, 0290): the tests compare the message
+	// but the token, which freedo draws and the gateway leaves out.
+	put("lock.on", must(tado.BuildChildLockCoAP(true, 0x0808, []byte{0x08}, coordEUI, joinerEUI)))
+	put("lock.off", must(tado.BuildChildLockCoAP(false, 0x0809, []byte{0x09}, coordEUI, joinerEUI)))
+
 	thermostatDocuments()
 }
 

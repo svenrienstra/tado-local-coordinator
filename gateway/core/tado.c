@@ -426,6 +426,19 @@ size_t tado_changed_answer(uint8_t *out, size_t cap, const struct coap_msg *requ
     return answer(out, cap, request, COAP_CODE(2, 4), NULL, 0, from, coordinator, device);
 }
 
+size_t tado_lock_write(uint8_t *out, size_t cap, bool locked, uint16_t mid, const uint8_t coordinator[8],
+                       const uint8_t device[8])
+{
+    static const uint8_t port[2] = {0xff, 0xff}, cf = CONTENT_FORMAT_OCTETS;
+    uint8_t body[4];
+    size_t n = tado_device_lock(body, sizeof body, locked);
+    struct coap_msg m = {.type = COAP_CON, .code = COAP_PUT, .mid = mid, .payload = body, .payload_len = n};
+    coap_add_option(&m, COAP_OPT_URI_PORT, port, 2);
+    coap_add_path(&m, "d/lock");
+    coap_add_option(&m, COAP_OPT_CONTENT_FORMAT, &cf, 1);
+    return datagram(out, cap, &m, TADO_BRIDGE_PORT, LOWPAN_COAP_PORT, coordinator, device);
+}
+
 size_t tado_zone_state_write(uint8_t *out, size_t cap, uint8_t zone, const uint8_t *state, size_t state_len,
                              uint16_t mid, const uint8_t coordinator[8], const uint8_t device[8])
 {
