@@ -762,6 +762,109 @@ static void a_lock_write_without_an_ack_gives_up(void)
     CHECK(!session_write_lock(&s, other, now));
 }
 
+/* --- the zone plane ---------------------------------------------------------- */
+
+static const uint8_t PEER[8] = {0x87, 0x65, 0x43, 0x21, 0x07, 0xc5, 0x1b, 0x00};
+static const uint8_t OLD_BRIDGE[8] = {0x11, 0x22, 0x33, 0x44, 0x07, 0xc5, 0x1b, 0x00};
+
+/* Zone 11 owned by the joiner, zone 12 by PEER. */
+static void serving_two_zones(struct session *s)
+{
+    serving_zone11(s, SESSION_DEFAULT_OVERLAY_MS);
+    session_set_zone(s, 12, PEER);
+}
+
+/* What the joiner sends a peer, as the sensor did on 2026-11-17: IPHC 7e f5,
+ * context 0, the peer's interface id inline, the source from L2. */
+static size_t peer_datagram(uint8_t *out, const uint8_t to[8], const struct coap_msg *m)
+{
+    uint8_t a[16];
+    lowpan_link_local(to, a);
+    out[0] = 0x7e, out[1] = 0xf5, out[2] = 0x00;
+    memcpy(&out[3], &a[8], 8);
+    out[11] = 0xf0, out[12] = 0x16, out[13] = 0x33, out[14] = 0x16, out[15] = 0x33, out[16] = out[17] = 0;
+    return 18 + coap_encode(m, &out[18], 200);
+}
+
+static void to_peer(struct session *s, const uint8_t to[8], const struct coap_msg *m)
+{
+    uint8_t packet[256];
+    size_t n = peer_datagram(packet, to, m);
+    struct link_event ev = rx_event(false, false, joiner(), packet, n);
+    session_on_event(s, &ev, now);
+}
+
+static const uint8_t ZP[] = {0x40, 0x60, 0x02, 0x07, 0xd8, 0x40, 0xa0, 0x01, 0x00};
+
+/* Addressed to a peer we serve: forwarded unchanged on the peer's sample, the
+ * author's id its source; no answer, no report. Addressed to an address we
+ * do not serve (the bridge it knew): ours, as before. */
+static void forwards_a_zone_datagram_to_its_peer(void)
+{
+    static struct session s;
+    serving_two_zones(&s);
+    struct coap_msg m = msg(COAP_CON, COAP_PUT, 0x0901, "z/p");
+    m.payload = ZP;
+    m.payload_len = sizeof ZP;
+    int reports = reported.count;
+    to_peer(&s, PEER, &m);
+    CHECK(n_sent == 1 && sent[0].tx.unicast && memcmp(sent[0].tx.dst, PEER, 8) == 0);
+    CHECK(sent[0].tx.flags == LINK_TX_TRAIN_ANCHORED && reported.count == reports);
+    uint8_t coap[64], iid[16], want[128];
+    size_t cn = coap_encode(&m, coap, sizeof coap);
+    lowpan_link_local(joiner(), iid);
+    size_t wn = lowpan_zone_relay(want, sizeof want, &iid[8], PEER, 5683, 5683, coap, cn);
+    CHECK_BYTES(sent[0].packet, sent[0].tx.len, want, wn);
+
+    m.mid = 0x0902;
+    to_peer(&s, OLD_BRIDGE, &m);
+    CHECK(n_sent == 2 && memcmp(sent[1].tx.dst, joiner(), 8) == 0 && coap_of(1).code == COAP_CODE(2, 4));
+    CHECK(reported.count == reports + 1);
+}
+
+/* The forward queue: one hop per peer on the air; its author's repeat
+ * collapses; a newer value of the same resource replaces one not sent yet;
+ * an ACK goes ahead; a hop that waits too long is dropped. */
+static void the_forward_queue_keeps_the_newest_and_puts_acks_first(void)
+{
+    static struct session s;
+    serving_two_zones(&s);
+    struct coap_msg a = msg(COAP_CON, COAP_PUT, 0x0a01, "z/p");
+    a.payload = ZP;
+    a.payload_len = sizeof ZP;
+    to_peer(&s, PEER, &a);
+    CHECK(n_sent == 1);
+    to_peer(&s, PEER, &a); /* its retransmission */
+    struct coap_msg b = msg(COAP_CON, COAP_PUT, 0x0a02, "z/s");
+    to_peer(&s, PEER, &b);
+    struct coap_msg b2 = msg(COAP_CON, COAP_PUT, 0x0a03, "z/s"); /* newer state of z/s */
+    to_peer(&s, PEER, &b2);
+    struct coap_msg empty = ack(0x5555, 0); /* the joiner's ACK to something of PEER's */
+    to_peer(&s, PEER, &empty);
+    CHECK(n_sent == 1); /* PEER has one on the air */
+
+    tx_done(&s, 1, LINK_ACKED);
+    CHECK(n_sent == 2 && coap_of(1).type == COAP_ACK && coap_of(1).mid == 0x5555); /* the ACK first */
+    tx_done(&s, 2, LINK_ACKED);
+    CHECK(n_sent == 3 && coap_of(2).mid == 0x0a03); /* the newest z/s; 0x0a02 replaced */
+    tx_done(&s, 3, LINK_ACKED);
+    CHECK(n_sent == 3); /* nothing else: the repeat collapsed */
+
+    struct coap_msg c = msg(COAP_CON, COAP_PUT, 0x0a04, "z/p");
+    to_peer(&s, PEER, &c);
+    struct coap_msg d = msg(COAP_CON, COAP_PUT, 0x0a05, "z/s");
+    to_peer(&s, PEER, &d);
+    CHECK(n_sent == 4);
+    now += SESSION_TX_DONE_TIMEOUT_MS; /* its TX_DONE is lost: the next one goes */
+    session_tick(&s, now);
+    CHECK(n_sent == 5 && coap_of(4).mid == 0x0a05);
+    struct coap_msg e = msg(COAP_CON, COAP_PUT, 0x0a06, "z/cpe");
+    to_peer(&s, PEER, &e); /* waits behind 0x0a05, whose TX_DONE never comes either */
+    now += SESSION_HOP_LIFETIME_MS;
+    session_tick(&s, now);
+    CHECK(n_sent == 5); /* waited too long: dropped */
+}
+
 static void answers_a_fragmented_report_with_204(void)
 {
     static struct session s;
@@ -1343,6 +1446,8 @@ void run_session_tests(void)
     serves_a_valve_its_child_lock();
     writes_a_valves_child_lock();
     a_lock_write_without_an_ack_gives_up();
+    forwards_a_zone_datagram_to_its_peer();
+    the_forward_queue_keeps_the_newest_and_puts_acks_first();
     answers_a_fragmented_report_with_204();
     a_pair_window_does_not_interrupt_serving();
     keeps_a_setpoint_set_on_the_device_for_the_overlay_time_then_writes_the_zone_back();

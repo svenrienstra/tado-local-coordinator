@@ -47,6 +47,12 @@
 
 #define SESSION_MAX_ZONES   8
 #define SESSION_MAX_ANSWERS 16
+/* Zone-plane datagrams waiting to be forwarded to a peer, and how many may be
+ * on the CC1312 at once: its queue holds 4, shared with every other frame. */
+#define SESSION_MAX_HOPS 8
+#define SESSION_HOPS_IN_FLIGHT 2
+/* A hop not sent by then is dropped: zone state is a running value. */
+#define SESSION_HOP_LIFETIME_MS 30000u
 #define SESSION_MAX_DEVICE_WRITES 4 /* lock and config writes to devices at once */
 #define SESSION_MAX_PACKET  MAC_UNICAST_MAX_PACKET /* what one unicast frame carries */
 #define SESSION_MAX_DOCUMENT 256 /* the zone document, the largest, is about 230 bytes */
@@ -156,6 +162,22 @@ struct session {
     uint32_t overlay_ms;            /* 0: an overlay lasts until changed */
     struct session_zone zones[SESSION_MAX_ZONES];
     struct session_answer answers[SESSION_MAX_ANSWERS];
+    /* Zone-plane datagrams a device addressed to a peer, forwarded unchanged
+     * as the bridge does (freedo emu.go relayZone, queueZoneHop): once each,
+     * on the peer's sample; its author retries, not we. */
+    struct session_hop {
+        bool used, in_flight;
+        uint8_t dst[8], origin[8];
+        uint8_t type, code;
+        uint16_t mid;
+        uint32_t route;   /* what a newer datagram replaces it on, 0: none */
+        uint32_t order;   /* sending order; an ACK or RST goes first */
+        int handle;
+        uint32_t queued_ms, sent_ms;
+        uint8_t len;
+        uint8_t packet[SESSION_MAX_PACKET];
+    } hops[SESSION_MAX_HOPS];
+    uint32_t hop_order;
     /* PUT d/lock and d/config, one slot per device and kind; a slot is free
      * when it is not writing and has no frame on the CC1312. */
     struct session_device_write {

@@ -709,6 +709,137 @@ static void repeat_zone_writes(struct session *s, uint32_t now)
     }
 }
 
+/* --- the zone plane: forwarding between peers ------------------------------ */
+
+/* A device the session serves in a zone: the only peers it forwards to. */
+static bool is_member(const struct session *s, const uint8_t eui[8])
+{
+    for (size_t i = 0; i < SESSION_MAX_ZONES; i++)
+        if (s->zones[i].used && memcmp(s->zones[i].owner, eui, 8) == 0)
+            return true;
+    return false;
+}
+
+static uint32_t fnv32(uint32_t h, const void *data, size_t len)
+{
+    const uint8_t *p = data;
+    for (size_t i = 0; i < len; i++)
+        h = (h ^ p[i]) * 16777619u;
+    return h;
+}
+
+/* What a newer datagram on the same route makes stale: a request's resource,
+ * a NON notification's token (freedo zoneHopRoute); 0 for anything else. */
+static uint32_t hop_route(const uint8_t origin[8], const struct coap_msg *m, const char *path)
+{
+    uint32_t h = fnv32(2166136261u, origin, 8);
+    if (m->code != 0 && m->code >> 5 == 0)
+        return fnv32(fnv32(h, "r", 1), path, strlen(path)) | 1;
+    if (m->type == COAP_NON && m->tkl)
+        return fnv32(fnv32(h, "t", 1), m->token, m->tkl) | 1;
+    return 0;
+}
+
+static void pump_hops(struct session *s, uint32_t now)
+{
+    size_t flying = 0;
+    for (size_t i = 0; i < SESSION_MAX_HOPS; i++)
+        flying += s->hops[i].used && s->hops[i].in_flight;
+    while (flying < SESSION_HOPS_IN_FLIGHT) {
+        struct session_hop *next = NULL;
+        for (size_t i = 0; i < SESSION_MAX_HOPS; i++) {
+            struct session_hop *h = &s->hops[i];
+            if (!h->used || h->in_flight || (next && h->order >= next->order))
+                continue;
+            bool busy = false; /* one hop per peer on the air: it takes them in order */
+            for (size_t k = 0; k < SESSION_MAX_HOPS; k++)
+                busy |= s->hops[k].used && s->hops[k].in_flight && memcmp(s->hops[k].dst, h->dst, 8) == 0;
+            if (!busy)
+                next = h;
+        }
+        if (!next)
+            return;
+        next->handle = send(s, true, next->dst, LINK_TX_TRAIN_ANCHORED, next->packet, next->len);
+        if (next->handle < 0)
+            return; /* the CC1312 is full: again at the next tick */
+        next->in_flight = true;
+        next->sent_ms = now;
+        flying++;
+    }
+}
+
+/* Forwards a datagram src addressed to the peer to, unchanged; its author's
+ * interface id stays its source. Never answered, reported or cached here. */
+static void forward_hop(struct session *s, const uint8_t src[8], const uint8_t to[8], const struct lowpan_datagram *d,
+                        const struct coap_msg *m, uint32_t now)
+{
+    char e[17], t[17], path[64];
+    coap_path(m, path, sizeof path);
+    uint8_t iid[16];
+    if (d->has_src)
+        memcpy(iid, d->src, 16);
+    else
+        lowpan_link_local(src, iid);
+    struct session_hop *slot = NULL, *oldest = NULL;
+    uint32_t route = hop_route(src, m, path);
+    for (size_t i = 0; i < SESSION_MAX_HOPS; i++) {
+        struct session_hop *h = &s->hops[i];
+        if (!h->used) {
+            if (!slot)
+                slot = h;
+            continue;
+        }
+        if (memcmp(h->dst, to, 8) != 0)
+            continue;
+        if (memcmp(h->origin, src, 8) == 0 && h->type == m->type && h->code == m->code && h->mid == m->mid)
+            return; /* its author's retransmission, or a repeated answer: already on its way */
+        if (route && h->route == route && !h->in_flight) {
+            slot = h; /* a newer value of the same running state */
+            break;
+        }
+    }
+    if (!slot) {
+        for (size_t i = 0; i < SESSION_MAX_HOPS; i++)
+            if (!s->hops[i].in_flight && (!oldest || s->hops[i].order < oldest->order))
+                oldest = &s->hops[i];
+        if (!oldest) {
+            say(s, "zone plane: %s from %s to %s dropped, the forward queue is full", path, eui_str(src, e),
+                eui_str(to, t));
+            return;
+        }
+        slot = oldest;
+    }
+    uint8_t packet[SESSION_MAX_PACKET];
+    size_t n = lowpan_zone_relay(packet, sizeof packet, &iid[8], to, d->src_port, d->dst_port, d->payload,
+                                 d->payload_len);
+    if (!n) {
+        say(s, "zone plane: %s from %s to %s too large for one frame, dropped", path, eui_str(src, e),
+            eui_str(to, t));
+        return;
+    }
+    *slot = (struct session_hop){.used = true, .type = m->type, .code = m->code, .mid = m->mid, .route = route,
+                                 .handle = -1, .queued_ms = now, .len = (uint8_t)n};
+    memcpy(slot->packet, packet, n);
+    memcpy(slot->dst, to, 8);
+    memcpy(slot->origin, src, 8);
+    /* Until an ACK or RST lands, its target retransmits its CON. */
+    slot->order = m->type == COAP_ACK || m->type == COAP_RST ? 0 : ++s->hop_order;
+    say(s, "zone plane: forwarding %u.%02u %s from %s to %s", m->code >> 5, m->code & 0x1f, path, eui_str(src, e),
+        eui_str(to, t));
+    pump_hops(s, now);
+}
+
+static void tick_hops(struct session *s, uint32_t now)
+{
+    for (size_t i = 0; i < SESSION_MAX_HOPS; i++) {
+        struct session_hop *h = &s->hops[i];
+        if (h->used && (h->in_flight ? elapsed(now, h->sent_ms, SESSION_TX_DONE_TIMEOUT_MS)
+                                     : elapsed(now, h->queued_ms, SESSION_HOP_LIFETIME_MS)))
+            h->used = false; /* its TX_DONE was lost, or it waited too long */
+    }
+    pump_hops(s, now);
+}
+
 /* --- CoAP ------------------------------------------------------------------- */
 
 static void requested(struct session *s, const uint8_t device[8], const struct coap_msg *m, const char *path,
@@ -728,14 +859,14 @@ static void on_coap(struct session *s, const struct link_event *ev, const struct
         say(s, "bad CoAP from %s", eui_str(src, e));
         return;
     }
-    /* A zone-plane datagram addressed past us, to a peer of its author: logged
-     * for now (forwarding comes next), and handled as before. */
+    /* A zone-plane datagram addressed to a peer we serve is forwarded, not
+     * ours. One to any other address stays ours: the devices send the copy
+     * meant for the cloud to the commercial bridge they knew (2026-12-01). */
     uint8_t to[8];
-    if (d->has_dst && lowpan_eui_of(d->dst, to) && memcmp(to, s->coordinator, 8) != 0) {
-        char t[17], up[64];
-        coap_path(&m, up, sizeof up);
-        say(s, "zone plane: %u.%02u %s from %s to %s%s", m.code >> 5, m.code & 0x1f, up, eui_str(src, e),
-            eui_str(to, t), memcmp(to, src, 8) == 0 ? " (itself)" : "");
+    if (d->has_dst && lowpan_eui_of(d->dst, to) && memcmp(to, s->coordinator, 8) != 0 &&
+        memcmp(to, src, 8) != 0 && is_member(s, to)) {
+        forward_hop(s, src, to, d, &m, now);
+        return;
     }
     bool from_joiner = s->has_joiner && memcmp(s->joiner, src, 8) == 0;
     if (from_joiner && s->pair == SESSION_PAIR_PAIRING && is_pair_answer(s, &m)) {
@@ -894,6 +1025,10 @@ static void on_tx_done(struct session *s, const struct link_event *ev, uint32_t 
     for (size_t i = 0; i < SESSION_MAX_ZONES; i++)
         if (s->zones[i].used)
             write_tx_done(s, &s->zones[i].write, handle, now);
+    for (size_t i = 0; i < SESSION_MAX_HOPS; i++)
+        if (s->hops[i].used && s->hops[i].in_flight && s->hops[i].handle == handle)
+            s->hops[i].used = false; /* forwarded once: its author retries, not we */
+    pump_hops(s, now);
     for (size_t i = 0; i < SESSION_MAX_DEVICE_WRITES; i++)
         write_tx_done(s, &s->device_writes[i].w, handle, now);
     if (handle == s->ra_handle) {
@@ -943,6 +1078,7 @@ void session_tick(struct session *s, uint32_t now)
             s->answers[i].used = false;
     end_overlays(s, now);
     repeat_zone_writes(s, now);
+    tick_hops(s, now);
     if (s->ra_handle < 0 && (int32_t)(now - s->next_ra_ms) >= 0 && ra_allowed(s, now))
         send_router_advert(s, now);
     if (s->pair == SESSION_PAIR_PAIRING && s->pair_deadline_set && (int32_t)(now - s->pair_deadline_ms) >= 0) {
