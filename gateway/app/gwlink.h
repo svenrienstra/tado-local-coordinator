@@ -66,6 +66,9 @@ int gwlink_ping(struct gwlink *l, uint16_t *fw_version);
 int gwlink_config(struct gwlink *l, const uint8_t coordinator[8], const uint8_t network_key[16],
                   uint32_t counter_floor, uint32_t channel_khz);
 int gwlink_pair_window(struct gwlink *l, uint16_t seconds);
+/* The CC1312's STATS counters (docs/HOSTLINK.md); how many it gave, at most
+ * max, 0 when it did not answer. */
+size_t gwlink_stats(struct gwlink *l, uint32_t *counters, size_t max);
 
 /* Queues a frame: the CC1312's handle (0-255) and the frame counter it gave
  * the frame, or -1 when it was refused; status (may be NULL) gets the last

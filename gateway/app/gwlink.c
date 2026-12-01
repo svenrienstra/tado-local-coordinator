@@ -115,6 +115,15 @@ int gwlink_pair_window(struct gwlink *l, uint16_t seconds)
     return wait_reply(l, hlc_pair_window(&l->hlc, seconds, now(l)));
 }
 
+size_t gwlink_stats(struct gwlink *l, uint32_t *counters, size_t max)
+{
+    l->reply.got = false;
+    if (wait_reply(l, hlc_stats(&l->hlc, now(l))) != HL_OK)
+        return 0;
+    struct hlc_reply r = last_reply(l);
+    return hlc_stats_reply(&r, counters, max);
+}
+
 int gwlink_tx(struct gwlink *l, const struct link_tx *tx, uint32_t *counter, int *status_out)
 {
     uint32_t first = now(l);

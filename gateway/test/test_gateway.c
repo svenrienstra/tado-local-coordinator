@@ -546,6 +546,7 @@ static void a_paired_device_waits_for_a_room_then_takes_it(void)
     CHECK(!pair_open_now() && !fw.pair_open && gw.pair == GATEWAY_PAIR_JOINED);
     CHECK(saved.n_devices == 1 && memcmp(saved.devices[0].eui, device(), 8) == 0 && saved.devices[0].zone == 0);
     CHECK(logged("joined: put it in a room"));
+    CHECK(logged("cc1312 while pairing: rx ") && logged(", beacons 1, ")); /* the joiner's beacon, counted */
 
     size_t queued = fw.queue_len;
     device_asks_config(0x3101, 0x60);

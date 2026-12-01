@@ -814,9 +814,36 @@ static bool pair_running(const struct gateway *g)
     return g->pair == GATEWAY_PAIR_OPEN || g->pair == GATEWAY_PAIR_JOINING;
 }
 
+/* STATS counter numbers (docs/HOSTLINK.md). */
+enum { ST_RX_OK, ST_RX_CRC_FAIL, ST_RX_UNVERIFIED, ST_BEACONS, ST_ACKS, ST_REFUSED, ST_JOBS_OK, ST_JOBS_FAILED,
+       ST_JOBS_TIMED_OUT, ST_RADIO_ERRORS, ST_LINK_CRC, ST_LINK_RESYNCS, ST_ACKS_LATE, ST_ANCHORED, ST_DUPLICATES };
+
+/* What the CC1312 counted while the window was open: where a joiner's frame
+ * may have gone when the session never saw it (a d/pair 2.04, 2026-12-01). */
+static void log_pair_stats(struct gateway *g)
+{
+    uint32_t now_c[GATEWAY_STATS];
+    bool whole = g->pair_stats_n == GATEWAY_STATS && gwlink_stats(&g->link, now_c, GATEWAY_STATS) == GATEWAY_STATS;
+    g->pair_stats_n = 0;
+    if (!whole)
+        return; /* no answer, or a firmware without all of them */
+    uint32_t d[GATEWAY_STATS];
+    for (size_t i = 0; i < GATEWAY_STATS; i++)
+        d[i] = now_c[i] - g->pair_stats[i]; /* wrapping counters */
+    notice(g, "cc1312 while pairing: rx %lu (crc fail %lu, unverified %lu, duplicates %lu), acks %lu (late %lu), "
+              "refused %lu, beacons %lu, jobs ok %lu failed %lu timed out %lu, radio errors %lu, link errors %lu",
+           (unsigned long)d[ST_RX_OK], (unsigned long)d[ST_RX_CRC_FAIL], (unsigned long)d[ST_RX_UNVERIFIED],
+           (unsigned long)d[ST_DUPLICATES], (unsigned long)d[ST_ACKS], (unsigned long)d[ST_ACKS_LATE],
+           (unsigned long)d[ST_REFUSED], (unsigned long)d[ST_BEACONS], (unsigned long)d[ST_JOBS_OK],
+           (unsigned long)d[ST_JOBS_FAILED], (unsigned long)d[ST_JOBS_TIMED_OUT], (unsigned long)d[ST_RADIO_ERRORS],
+           (unsigned long)(d[ST_LINK_CRC] + d[ST_LINK_RESYNCS]));
+}
+
 static void close_pair_window(struct gateway *g, enum gateway_pair_state end)
 {
     g->pair = end;
+    if (g->configured)
+        log_pair_stats(g);
     if (g->configured && gwlink_pair_window(&g->link, 0) != HL_OK)
         notice(g, "could not close the pair window; the CC1312 closes it at its deadline");
     if (end != GATEWAY_PAIR_JOINED)
@@ -843,6 +870,7 @@ bool gateway_pair(struct gateway *g, uint16_t seconds)
         return false;
     }
     session_open_pair_window(&g->session);
+    g->pair_stats_n = gwlink_stats(&g->link, g->pair_stats, GATEWAY_STATS);
     g->pair = GATEWAY_PAIR_OPEN;
     g->pair_until_ms = now(g) + seconds * 1000u;
     notice(g, "pair window open for %u s: long-press the device's button", seconds);

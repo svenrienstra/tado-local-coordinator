@@ -25,6 +25,8 @@
 
 /* Frame counters reserved at a time. The floor in flash stays a block ahead
  * of the CC1312, so a restart never reuses a counter. */
+/* The STATS counters the gateway reads (docs/HOSTLINK.md), up to rx_duplicates. */
+#define GATEWAY_STATS 15
 #define GATEWAY_COUNTER_BLOCK   65536u
 /* How far a kept carrier may sit from GATEWAY_CHANNEL_KHZ (the firmware's
  * TUNE_MAX_HZ), as the Java host keeps it. */
@@ -90,6 +92,8 @@ struct gateway {
     enum gateway_pair_state pair;
     uint32_t pair_until_ms;
     uint8_t pair_joined[8];
+    uint32_t pair_stats[GATEWAY_STATS]; /* the CC1312's counters as the window opened */
+    size_t pair_stats_n;      /* 0: none taken */
     uint8_t refused[8];       /* the last device the full table turned away */
     uint8_t next_zone;        /* where a new room's number is looked for */
     bool away;                /* the whole home */
