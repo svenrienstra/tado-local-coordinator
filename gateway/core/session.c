@@ -390,6 +390,9 @@ static size_t document_for(struct session *s, const uint8_t device[8], const str
                 roles[n++] = (struct tado_zone_role){TADO_ROLE_OWNER, s->zones[i].zone};
         return n ? tado_device_config(s->doc, sizeof s->doc, s->home_id, roles, n) : 0;
     }
+    /* A valve reads its child lock after its config (freedo PROTOCOL.md). */
+    if (p->n == 3 && seg_is(p->seg[0], "d") && seg_is(p->seg[2], "lock"))
+        return tado_device_lock(s->doc, sizeof s->doc, s->ops.locked && s->ops.locked(s->ops.ctx, device));
     const struct coap_option *leaf;
     struct session_zone *z = zone_path(s, p, &leaf);
     if (z && seg_is(leaf, "config"))

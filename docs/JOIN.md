@@ -123,7 +123,16 @@ came about 1 s after `d/pair`'s TX_DONE (piggybacked ACK, Content-Format 42).
 Re-paired to the ESP gateway (2026-12-01) no `2.04` reached the gateway (lost
 on air or on the way to it: not known yet), but 53 ms
 after the second `d/pair` its Router Solicitation came under our key, followed
-by `auth/token`.
+by `auth/token`. A valve (VA02) the same day did the same: `d/pair` attempt 2
+ACKed, 32 ms later its Router Solicitation under our key, `auth/token` 6 s
+later, and no `2.04` at all; the CC1312 counted no duplicate, late or refused
+frame while the window was open. freedo's own valve test saw four attempts
+without a `2.04` (`OPERATION.md`). So the `2.04` is not to be waited for: the
+first frame under our key is the join.
+
+A valve that held a key before entered pairing only after its batteries were
+out and back in; holding the pairing button (above the batteries, 3 s, three
+lines on the display) did nothing until then.
 
 A `d/pair` to a valve that already talks the network key goes under the network
 key and gets `2.03` instead — a useful negative check.

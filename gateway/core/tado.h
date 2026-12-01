@@ -33,6 +33,9 @@ struct tado_zone_role {
     uint8_t zone;
 };
 
+/* A valve's child lock (d/<serial>/lock): 0290, 1 locked, 0 not. */
+size_t tado_device_lock(uint8_t *out, size_t cap, bool locked);
+
 /* A device's configuration: trace off, home_id (1..2^32-1), no offline
  * schedule, its zone roles, notification on remote overlay changes. */
 size_t tado_device_config(uint8_t *out, size_t cap, uint32_t home_id, const struct tado_zone_role *roles,

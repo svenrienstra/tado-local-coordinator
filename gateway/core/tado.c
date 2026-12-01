@@ -74,6 +74,14 @@ size_t tado_device_document(uint8_t *out, size_t cap, const struct tado_device_d
     return done(&o);
 }
 
+size_t tado_device_lock(uint8_t *out, size_t cap, bool locked)
+{
+    if (cap < 4)
+        return 0;
+    out[0] = 0x02, out[1] = 0x90, out[2] = 1, out[3] = locked;
+    return 4;
+}
+
 size_t tado_device_config(uint8_t *out, size_t cap, uint32_t home_id, const struct tado_zone_role *roles,
                           size_t n_roles)
 {

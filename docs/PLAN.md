@@ -1,7 +1,7 @@
 # Build plan — clean-room tado coordinator on CC1312 + ESP32
 
 Status: **M0 works on air, M1 done, M2 passed on the ESP32-S3 (2026-12-01)
-with the sensor, M3 setpoint and off/on on hardware**. This document is the agreed design and
+with the sensor and a valve, M3 setpoint and off/on on hardware**. This document is the agreed design and
 sequencing. It supersedes ad-hoc notes; update it as decisions firm
 up.
 
@@ -420,9 +420,12 @@ Assistant.
 **Gate:** a valve joins the gateway and its temperature shows up in Home
 Assistant.
 
-**Passed on hardware (2026-12-01), with the sensor, not yet a valve:** the
-sensor, factory-reset, paired to the ESP's own key, took a room on the setup
-page, and its temperature, humidity and battery show in Home Assistant. Its
+**Passed on hardware (2026-12-01):** the sensor, factory-reset, paired to the
+ESP's own key, took a room on the setup page, and its temperature, humidity
+and battery show in Home Assistant. A valve (VA2677554432) did the same the
+same day; it read its child lock (`d/<serial>/lock`) after its config and went
+no further until the gateway served it (`0290=00`), then read its zone and
+confirmed 18 C. Its
 `2.04` to `d/pair` never reached the gateway, while it went on under our key:
 the gateway now counts any frame from the joiner under our key as the join
 (`JOIN.md` step 7).

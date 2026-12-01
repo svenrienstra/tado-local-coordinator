@@ -648,6 +648,23 @@ static void serves_the_installations_devices_their_config_and_zone_document(void
     CHECK(n_sent == 3); /* no zone 12, no home 1: not ours to answer */
 }
 
+/* A valve reads its child lock after its config, as Block2 0/0/128; with no
+ * lock setting it reads unlocked, as every captured valve's 0290=00. */
+static void serves_a_valve_its_child_lock(void)
+{
+    static struct session s;
+    serving_zone11(&s, SESSION_DEFAULT_OVERLAY_MS);
+    struct coap_msg m = get(0x0301, "d/VA2677554432/lock");
+    static const uint8_t block0_128 = 0x03;
+    coap_add_option(&m, COAP_OPT_BLOCK2, &block0_128, 1);
+    from_joiner(&s, false, &m);
+    struct coap_msg c = coap_of(0);
+    static const uint8_t unlocked[] = {0x02, 0x90, 0x01, 0x00};
+    CHECK(n_sent == 1 && c.code == COAP_CODE(2, 5) && c.mid == 0x0301);
+    CHECK_BYTES(c.payload, c.payload_len, unlocked, sizeof unlocked);
+    CHECK(coap_find(&c, COAP_OPT_ETAG) != NULL && coap_find(&c, COAP_OPT_BLOCK2) != NULL);
+}
+
 static void answers_a_fragmented_report_with_204(void)
 {
     static struct session s;
@@ -1151,6 +1168,7 @@ void run_session_tests(void)
     answers_a_repeat_again_when_the_tx_done_of_the_first_answer_was_lost();
     answers_a_repeated_request_once_while_its_answer_is_on_its_way();
     serves_the_installations_devices_their_config_and_zone_document();
+    serves_a_valve_its_child_lock();
     answers_a_fragmented_report_with_204();
     a_pair_window_does_not_interrupt_serving();
     keeps_a_setpoint_set_on_the_device_for_the_overlay_time_then_writes_the_zone_back();

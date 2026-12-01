@@ -85,6 +85,8 @@ struct session_ops {
      * place it is set and saved): at home its setpoint, in away its away
      * temperature, or off. */
     void (*program)(void *ctx, uint8_t zone, struct session_program *out);
+    /* Optional. Whether the device's child lock is on; NULL: never. */
+    bool (*locked)(void *ctx, const uint8_t device[8]);
     /* Optional. A report a device PUT or POSTed (d/<serial>/sen,
      * h/<home>/z/<n>/act, ...) that decoded, with its Uri-Path. Called before
      * its 2.04 goes out; it must not call back into the session. */
