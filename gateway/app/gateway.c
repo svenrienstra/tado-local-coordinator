@@ -114,6 +114,18 @@ static void configure(struct gateway *g)
     g->counter_next = floor;
     notice(g, "cc1312 firmware v%u configured: carrier %lu kHz, counter floor %lu", fw,
            (unsigned long)g->id.channel_khz, (unsigned long)floor);
+    /* After our own restart nothing says a device still has its room's state:
+     * the reports we had are gone, so each room would read unconfirmed until
+     * its device happens to report. Restate each room once, as at an away
+     * switch: the device ACKs and echoes it, a real confirmation, and one that
+     * stays silent goes stale as it should. An overlay set on the device ends
+     * here, as it would at its next read of the state the gateway serves. */
+    if (!g->restated) {
+        g->restated = true;
+        for (size_t i = 0; i < SESSION_MAX_ZONES; i++)
+            if (g->session.zones[i].used)
+                session_restate_zone(&g->session, g->session.zones[i].zone, false, now(g));
+    }
     /* It rebooted with the window open: open it again for the time left. */
     uint32_t left = gateway_pair_left(g);
     if (left && gwlink_pair_window(&g->link, (uint16_t)left) != HL_OK)

@@ -199,6 +199,11 @@ static void start(const struct gateway_identity *id)
     gateway_init(&gw, id, &inst, &OPS, &LINK);
 }
 
+/* Runs until the radio sends the room write the gateway restates after its
+ * start, and the device ACKs it: the tests that start from flash and then
+ * count jobs begin after it. */
+static void device_takes_restate(uint8_t seq, uint32_t counter);
+
 static bool pair_open_now(void) { return gw.pair == GATEWAY_PAIR_OPEN || gw.pair == GATEWAY_PAIR_JOINING; }
 
 static void run(int times)
@@ -454,7 +459,7 @@ static void publishes_a_report_for_home_assistant(void)
     CHECK(last_on("homeassistant/sensor/tado_zone_11/demand/config") == NULL); /* no demand yet */
     const char *zone = last_on("tado/zone/11/state");
     CHECK(zone && strcmp(zone, "{\"temperature\":18.66,\"mode\":\"heat\",\"target\":18.00,\"confirmed\":false}") == 0);
-    CHECK(fw.queue_len == 1); /* and its 2.04 */
+    CHECK(fw.queue_len == 2); /* its 2.04, and the room restated after the start */
 
     /* The demand follows; discovery goes once per sensor, state every time. */
     size_t before = n_published;
@@ -760,6 +765,7 @@ static void the_same_setpoint_again_only_ends_an_overlay(void)
     struct gateway_identity id = identity_with_room(5000); /* 18 C */
     start(&id);
     run(3);
+    device_takes_restate(0x70, 0x3050);
     int jobs_before = jobs, saves = install_saves;
     gateway_command(&gw, "tado/zone/11/setpoint/set", "18", 2, false);
     CHECK(!a_job_within(jobs_before));
@@ -817,6 +823,16 @@ static void the_home_goes_away_and_comes_back(void)
     CHECK(web("POST", "/api/home", "away=0", out, sizeof out) == 200 && !gw.away);
     CHECK(web("POST", "/api/home", "away=maybe", out, sizeof out) == 400);
     CHECK(web("GET", "/api/state", "", out, sizeof out) == 200 && strstr(out, "\"away\":false"));
+}
+
+static void device_takes_restate(uint8_t seq, uint32_t counter)
+{
+    CHECK(a_job_within(0)); /* start() counts jobs from 0 */
+    struct coap_msg write;
+    CHECK(radio_job_coap(network_key(), &write) && coap_path_is(&write, "z/s"));
+    struct coap_msg ack = {.type = COAP_ACK, .code = COAP_CODE(2, 4), .mid = write.mid};
+    device_sends_coap(&ack, seq, counter);
+    run(1);
 }
 
 /* The zone write the radio sent last, compared with want; the device ACKs it. */
@@ -966,6 +982,50 @@ static void no_child_lock_on_a_sensor(void)
     gateway_command(&gw, "tado/device/SU2922080256/lock/set", "ON", 2, false);
     CHECK(logged("lock/set refused") && !gateway_device(&gw, device())->d.locked);
     CHECK(last_on("homeassistant/switch/tado_SU2922080256/child_lock/config") == NULL);
+}
+
+/* After the gateway's own start each room is written once to its device, so
+ * a real ACK and echo confirm it rather than whenever the device next
+ * reports; a CC1312 reboot alone does not repeat it, and a device that stays
+ * silent stays unconfirmed. */
+static void each_room_is_restated_once_after_a_start(void)
+{
+    struct gateway_identity id = identity_with_room(5000); /* 18 C */
+    start(&id);
+    run(3);
+    CHECK(strstr(last_on("tado/zone/11/state"), "\"confirmed\":false"));
+    CHECK(a_job_within(0));
+    struct coap_msg write;
+    uint8_t want[64];
+    size_t wn = tado_zone_block(want, sizeof want, &(struct tado_zone_block){.on = true, .setpoint = 1800});
+    CHECK(radio_job_coap(network_key(), &write) && coap_path_is(&write, "z/s"));
+    CHECK_BYTES(write.payload, write.payload_len, want, wn); /* the room's own state, no 6440 */
+    struct coap_msg ack = {.type = COAP_ACK, .code = COAP_CODE(2, 4), .mid = write.mid};
+    device_sends_coap(&ack, 0x60, 0x6000);
+    struct coap_msg put = {.type = COAP_CON, .code = COAP_PUT, .mid = 0x3801, .payload = want, .payload_len = wn};
+    coap_add_path(&put, "z/s");
+    device_sends_coap(&put, 0x61, 0x6001);
+    run(1);
+    CHECK(strstr(last_on("tado/zone/11/state"), "\"target\":18.00,\"confirmed\":true"));
+
+    /* The CC1312 reboots: configured again, nothing restated. */
+    CHECK(a_job_within(jobs)); /* the 2.04 to the echo */
+    coord_init(&fw);
+    coord_boot(&fw, "watchdog");
+    run(3);
+    int jobs_before = jobs;
+    CHECK(fw.configured && !a_job_within(jobs_before));
+
+    /* Started again with a device that never answers: unconfirmed, and the
+     * write repeated, then given up. */
+    id = identity_with_room(6000);
+    start(&id);
+    run(3);
+    CHECK(a_job_within(0));
+    for (int i = 0; i < 400 * SESSION_WRITE_ATTEMPTS; i++)
+        run(10);
+    CHECK(jobs == SESSION_WRITE_ATTEMPTS);
+    CHECK(strstr(last_on("tado/zone/11/state"), "\"confirmed\":false"));
 }
 
 /* Boost from Home Assistant's preset, and its end: no device, no boost. */
@@ -1223,6 +1283,7 @@ void run_gateway_tests(void)
     the_home_goes_away_and_comes_back();
     a_room_switched_off_and_on();
     a_valves_child_lock();
+    each_room_is_restated_once_after_a_start();
     no_child_lock_on_a_sensor();
     a_boost_from_home_assistant();
     a_room_whose_device_does_not_confirm_goes_unavailable();

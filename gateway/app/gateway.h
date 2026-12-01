@@ -86,6 +86,7 @@ struct gateway {
     uint32_t config_floor;    /* reserved for a CONFIG not yet taken, or 0 */
     uint32_t counter_next;    /* the next frame counter the CC1312 gives out */
     uint32_t next_config_ms;  /* when to try again after a failed CONFIG */
+    bool restated;            /* each room was written once since our boot */
     struct gwlink_event ev;   /* the event being handled */
     uint32_t events_dropped;  /* gwlink's count, as last logged */
 
