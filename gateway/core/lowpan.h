@@ -9,8 +9,10 @@
  *
  * The coordinator's own requests and answers use one form: link-local
  * addresses elided from the L2 addresses, hop limit 64, UDP ports and checksum
- * inline (7e 33 f0). Inbound datagrams are parsed for any stateless form;
- * addresses compressed against a context (zone plane) are not reconstructed.
+ * inline (7e 33 f0). Inbound datagrams are parsed for any stateless form and
+ * for context 0, the zone plane's aaaa::/64 (freedo coap.go Context0Prefix):
+ * a device addresses a peer in its zone as aaaa::<peer's interface id>, and
+ * the coordinator forwards it (lowpan_zone_relay).
  * EUIs are 8 bytes in wire (little-endian) order, as in MAC headers. */
 
 #define LOWPAN_NH_UDP    17
@@ -21,6 +23,18 @@
 
 /* fe80::/64 with the interface id from the big-endian EUI, U/L bit flipped. */
 void lowpan_link_local(const uint8_t eui[8], uint8_t out[16]);
+
+/* The EUI behind an address of fe80::/64 or aaaa::/64 (the interface id,
+ * U/L bit back, in wire order); false for any other address. */
+bool lowpan_eui_of(const uint8_t a[16], uint8_t eui[8]);
+
+/* The zone plane's form of one forwarded datagram, as the bridge relays it
+ * (freedo BuildZoneRelay): IPHC 7c d7 with context 0 for both addresses, hop
+ * limit 63 inline, the author's interface id inline, the destination from the
+ * L2 address of dst, UDP ports and checksum inline, then msg unchanged.
+ * Returns its length, or 0 when it does not fit cap. */
+size_t lowpan_zone_relay(uint8_t *out, size_t cap, const uint8_t src_iid[8], const uint8_t dst[8],
+                         uint16_t src_port, uint16_t dst_port, const uint8_t *msg, size_t len);
 
 /* A link-local UDP datagram from src to dst, as the bridge builds it. Returns
  * its length, or 0 when it does not fit cap. */

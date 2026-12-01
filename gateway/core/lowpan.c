@@ -18,6 +18,19 @@ void lowpan_link_local(const uint8_t eui[8], uint8_t out[16])
     out[8] ^= 0x02;
 }
 
+static const uint8_t CONTEXT0[8] = {0xaa, 0xaa, 0, 0, 0, 0, 0, 0};
+
+bool lowpan_eui_of(const uint8_t a[16], uint8_t eui[8])
+{
+    static const uint8_t LINK_LOCAL[8] = {0xfe, 0x80, 0, 0, 0, 0, 0, 0};
+    if (memcmp(a, LINK_LOCAL, 8) != 0 && memcmp(a, CONTEXT0, 8) != 0)
+        return false;
+    for (int i = 0; i < 8; i++)
+        eui[i] = a[15 - i];
+    eui[7] ^= 0x02;
+    return true;
+}
+
 static void link_scope_multicast(uint8_t group, uint8_t out[16])
 {
     memset(out, 0, 16);
@@ -83,6 +96,48 @@ size_t lowpan_udp(uint8_t *out, size_t cap, const uint8_t src[8], const uint8_t 
     return total;
 }
 
+#define IPHC_RELAY_0      0x7c /* TF elided, NH compressed, hop limit inline */
+#define IPHC_RELAY_1      0xd7 /* CID; SAC, SAM=1 (64 bits inline); DAC, DAM=3 (from L2) */
+#define CONTEXTS_0        0x00 /* SCI=0, DCI=0 */
+#define RELAY_HOP_LIMIT   0x3f
+
+size_t lowpan_zone_relay(uint8_t *out, size_t cap, const uint8_t src_iid[8], const uint8_t dst[8],
+                         uint16_t src_port, uint16_t dst_port, const uint8_t *msg, size_t len)
+{
+    size_t head = 4 + 8 + 1 + 4 + 2, total = head + len;
+    if (total > cap || 8 + len > 0xffff)
+        return 0;
+    uint8_t s[16], d[16];
+    memcpy(s, CONTEXT0, 8);
+    memcpy(&s[8], src_iid, 8);
+    lowpan_link_local(dst, d);
+    memcpy(d, CONTEXT0, 8);
+    /* The UDP header with a zero checksum, summed where it will sit. */
+    memmove(&out[head], msg, len);
+    uint8_t *udp = &out[head - 8];
+    udp[0] = (uint8_t)(src_port >> 8);
+    udp[1] = (uint8_t)src_port;
+    udp[2] = (uint8_t)(dst_port >> 8);
+    udp[3] = (uint8_t)dst_port;
+    udp[4] = (uint8_t)((8 + len) >> 8);
+    udp[5] = (uint8_t)(8 + len);
+    udp[6] = udp[7] = 0;
+    uint16_t ck = lowpan_checksum(s, d, LOWPAN_NH_UDP, udp, 8 + len);
+    out[0] = IPHC_RELAY_0;
+    out[1] = IPHC_RELAY_1;
+    out[2] = CONTEXTS_0;
+    out[3] = RELAY_HOP_LIMIT;
+    memcpy(&out[4], src_iid, 8);
+    out[12] = NHC_UDP_PORTS_INLINE;
+    out[13] = (uint8_t)(src_port >> 8);
+    out[14] = (uint8_t)src_port;
+    out[15] = (uint8_t)(dst_port >> 8);
+    out[16] = (uint8_t)dst_port;
+    out[17] = (uint8_t)(ck >> 8);
+    out[18] = (uint8_t)ck;
+    return total;
+}
+
 size_t lowpan_icmpv6_to_link_multicast(uint8_t *out, size_t cap, const uint8_t src[8],
                                        uint8_t group, const uint8_t *msg, size_t len)
 {
@@ -136,9 +191,9 @@ static void take(struct reader *r, uint8_t *to, size_t n)
     r->i += n;
 }
 
-/* One address of the IPHC header; false when it is not reconstructed
- * (context-based) or the mode is reserved (sets r->bad). */
-static bool address(struct reader *r, bool stateful, bool multicast, unsigned mode,
+/* One address of the IPHC header; false when it is not reconstructed (a
+ * context other than 0) or the mode is reserved (sets r->bad). */
+static bool address(struct reader *r, bool stateful, unsigned context, bool multicast, unsigned mode,
                     const uint8_t *l2, uint8_t a[16])
 {
     memset(a, 0, 16);
@@ -160,9 +215,23 @@ static bool address(struct reader *r, bool stateful, bool multicast, unsigned mo
         return true;
     }
     if (stateful) {
-        /* Context-based: the prefix lives in a context we do not track. */
-        take(r, NULL, mode == 1 ? 8 : mode == 2 ? 2 : 0);
-        return false;
+        /* Context 0 is the zone plane's aaaa::/64; others we do not track.
+         * Mode 0 (stateful) is the unspecified address. */
+        if (context != 0 || mode == 0) {
+            take(r, NULL, mode == 1 ? 8 : mode == 2 ? 2 : 0);
+            return false;
+        }
+        switch (mode) {
+        case 1: take(r, &a[8], 8); break;
+        case 2: a[11] = 0xff; a[12] = 0xfe; take(r, &a[14], 2); break;
+        default:
+            if (!l2)
+                return false;
+            lowpan_link_local(l2, a);
+            break;
+        }
+        memcpy(a, CONTEXT0, 8);
+        return true;
     }
     a[0] = 0xfe;
     a[1] = 0x80;
@@ -186,8 +255,7 @@ bool lowpan_parse(const uint8_t *p, size_t len, const uint8_t l2_src[8], const u
     unsigned b0 = u8(&r), b1 = u8(&r);
     if (r.bad || (b0 & 0xe0) != 0x60)
         return false;
-    if (b1 & 0x80)
-        take(&r, NULL, 1); /* context identifier extension */
+    unsigned contexts = b1 & 0x80 ? u8(&r) : 0; /* context identifier extension: SCI, DCI */
     unsigned tf = (b0 >> 3) & 3;
     take(&r, NULL, tf == 0 ? 4 : tf == 1 ? 3 : tf == 2 ? 1 : 0);
     bool nh_compressed = b0 & 0x04;
@@ -195,8 +263,8 @@ bool lowpan_parse(const uint8_t *p, size_t len, const uint8_t l2_src[8], const u
     if ((b0 & 3) == 0)
         take(&r, NULL, 1); /* inline hop limit */
 
-    out->has_src = address(&r, b1 & 0x40, false, (b1 >> 4) & 3, l2_src, out->src);
-    out->has_dst = address(&r, b1 & 0x04, b1 & 0x08, b1 & 3, l2_dst, out->dst);
+    out->has_src = address(&r, b1 & 0x40, contexts >> 4, false, (b1 >> 4) & 3, l2_src, out->src);
+    out->has_dst = address(&r, b1 & 0x04, contexts & 0xf, b1 & 0x08, b1 & 3, l2_dst, out->dst);
 
     if (nh_compressed) {
         unsigned nhc = u8(&r);

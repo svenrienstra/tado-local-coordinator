@@ -585,7 +585,7 @@ static void test_replays_freedos_captures(void)
         return;
     static struct reasm r;
     uint8_t frame[256], scratch[MAC_MAX_FRAME];
-    size_t n, frames = 0, opened = 0, coap = 0, icmp = 0, pending = 0;
+    size_t n, frames = 0, opened = 0, coap = 0, icmp = 0, pending = 0, relayed = 0, to_peer = 0;
     while ((n = next_frame(f, frame, sizeof frame)) > 0) {
         frames++;
         struct mac_data md;
@@ -604,14 +604,28 @@ static void test_replays_freedos_captures(void)
         if (res == REASM_WHOLE && lowpan_parse(out, len, md.src, md.broadcast ? NULL : md.dst, &d)) {
             if (d.next_header == LOWPAN_NH_UDP && coap_decode(d.payload, d.payload_len, &m))
                 coap++;
+            /* A hop the bridge forwarded (7c d7): rebuilt from its parts, byte
+             * for byte; its destination is the frame's own. */
+            uint8_t eui[8];
+            if (len > 2 && out[0] == 0x7c && out[1] == 0xd7) {
+                relayed++;
+                uint8_t again[MAC_MAX_FRAME];
+                size_t an = lowpan_zone_relay(again, sizeof again, &d.src[8], md.dst, d.src_port, d.dst_port,
+                                              d.payload, d.payload_len);
+                CHECK_BYTES(again, an, out, len);
+                CHECK(d.has_dst && lowpan_eui_of(d.dst, eui) && memcmp(eui, md.dst, 8) == 0);
+            } else if (!md.broadcast && d.has_dst && lowpan_eui_of(d.dst, eui) && memcmp(eui, md.dst, 8) != 0) {
+                to_peer++; /* addressed past the frame's receiver: a zone-plane datagram to a peer */
+            }
             else if (lowpan_icmp_type(&d) >= 0)
                 icmp++;
         }
     }
     fclose(f);
-    printf("frames_69ec: %zu frames, %zu opened, %zu CoAP, %zu ICMPv6, %zu fragments pending\n", frames,
-           opened, coap, icmp, pending);
+    printf("frames_69ec: %zu frames, %zu opened, %zu CoAP, %zu ICMPv6, %zu fragments pending, %zu relayed, "
+           "%zu to a peer\n", frames, opened, coap, icmp, pending, relayed, to_peer);
     CHECK(frames == 370 && opened == frames);
+    CHECK(relayed == 64 && to_peer == 77);
     CHECK(coap + icmp + pending == opened);
 
     /* Fragmented downlink and uplink: two frames each, one CoAP message with the
