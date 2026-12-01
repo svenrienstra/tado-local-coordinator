@@ -158,6 +158,7 @@ struct session {
     uint32_t pair_sent_ms;
     uint16_t pair_mids[SESSION_PAIR_ATTEMPTS];
     int pair_attempts;
+    bool pair_separate_due;   /* d/pair got an empty ACK: its 2.04 comes separately */
     bool pair_deadline_set;
     uint32_t pair_deadline_ms;
 };

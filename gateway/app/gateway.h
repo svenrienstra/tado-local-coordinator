@@ -85,6 +85,7 @@ struct gateway {
     uint32_t counter_next;    /* the next frame counter the CC1312 gives out */
     uint32_t next_config_ms;  /* when to try again after a failed CONFIG */
     struct gwlink_event ev;   /* the event being handled */
+    uint32_t events_dropped;  /* gwlink's count, as last logged */
 
     enum gateway_pair_state pair;
     uint32_t pair_until_ms;

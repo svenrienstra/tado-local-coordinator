@@ -422,15 +422,17 @@ static void an_empty_ack_then_a_separate_204_joins(void)
     tx_done(&s, 2, LINK_SENT);
     uint16_t mid = coap_of(2).mid;
 
+    int joined_before = joined_count;
     struct coap_msg empty = ack(mid, 0);
     from_joiner(&s, false, &empty);
-    CHECK(session_pair_state(&s) == SESSION_PAIR_PAIRING);
+    CHECK(session_pair_state(&s) == SESSION_PAIR_PAIRING); /* the join stays open for the 2.04 */
 
     struct coap_msg separate = msg(COAP_CON, COAP_CODE(2, 4), 0x7777, NULL);
     from_joiner(&s, false, &separate);
     CHECK(session_pair_state(&s) == SESSION_PAIR_JOINED);
     struct coap_msg confirm = coap_of(3);
-    CHECK(confirm.type == COAP_ACK && confirm.code == 0 && confirm.mid == 0x7777);
+    CHECK(confirm.type == COAP_ACK && confirm.code == 0 && confirm.mid == 0x7777); /* or it repeats it */
+    CHECK(joined_count == joined_before + 1);
 }
 
 static void a_joiner_learned_within_the_advertisement_gap_still_gets_d_pair(void)
@@ -444,6 +446,46 @@ static void a_joiner_learned_within_the_advertisement_gap_still_gets_d_pair(void
 
     router_solicitation(&s); /* the joiner, under the pairing key, 1 s after the RA */
     CHECK(n_sent == 3 && path_of(2, "d/pair"));
+}
+
+/* As the sensor did on the ESP (2026-12-01): its 2.04 never arrived, but 53 ms
+ * after d/pair it sent a Router Solicitation under our network key. That frame
+ * proves the key as well as the 2.04, so the join ends there and d/pair does
+ * not go out again under the pairing key. */
+static void a_frame_under_our_network_key_joins_when_the_204_is_lost(void)
+{
+    static struct session s;
+    fresh(&s, true);
+    beacon_answered(&s);
+    router_solicitation(&s);
+    tx_done(&s, 2, LINK_SENT);
+    tx_done(&s, 3, LINK_ACKED); /* d/pair reached it; its 2.04 is lost */
+
+    int joined_before = joined_count;
+    struct link_event rs = rx_event(false, true, joiner(), RS, sizeof RS);
+    session_on_event(&s, &rs, now);
+    CHECK(session_pair_state(&s) == SESSION_PAIR_JOINED);
+    CHECK(joined_count == joined_before + 1);
+
+    size_t sent_after = n_sent;
+    now += SESSION_PAIR_ANSWER_TIMEOUT_MS;
+    session_tick(&s, now);
+    for (size_t i = sent_after; i < n_sent; i++)
+        CHECK(!path_of(i, "d/pair"));
+}
+
+/* A frame from another device under the network key proves nothing about the
+ * joiner. */
+static void another_devices_frame_does_not_end_the_join(void)
+{
+    static struct session s;
+    fresh(&s, true);
+    beacon_answered(&s);
+    router_solicitation(&s);
+    tx_done(&s, 2, LINK_SENT);
+    struct link_event rs = rx_event(false, true, coordinator(), RS, sizeof RS);
+    session_on_event(&s, &rs, now);
+    CHECK(session_pair_state(&s) == SESSION_PAIR_PAIRING);
 }
 
 static void an_answer_under_the_pairing_key_means_the_valve_did_not_adopt_our_key(void)
@@ -669,7 +711,8 @@ static void a_pair_window_does_not_interrupt_serving(void)
     CHECK(n_sent == 4 && sent[3].tx.flags == LINK_TX_TRAIN_ANCHORED && coap_of(3).code == COAP_CODE(2, 5));
 
     /* A report from the newcomer under the network key while d/pair waits: a
-     * request with a token, not a pair answer. It gets its 2.04. */
+     * request with a token, not a pair answer. It gets its 2.04, and as a
+     * frame under our key it ends the join. */
     static const uint8_t body[] = {0x40, 0x60, 0x02, 0x07, 0x08};
     struct coap_msg report = msg(COAP_CON, COAP_PUT, 0x0402, "z/p");
     report.tkl = 1;
@@ -678,7 +721,7 @@ static void a_pair_window_does_not_interrupt_serving(void)
     report.payload_len = sizeof body;
     from_device(&s, newcomer, false, &report);
     CHECK(n_sent == 5 && coap_of(4).code == COAP_CODE(2, 4) && coap_of(4).mid == 0x0402);
-    CHECK(session_pair_state(&s) == SESSION_PAIR_PAIRING);
+    CHECK(session_pair_state(&s) == SESSION_PAIR_JOINED);
 }
 
 /* --- device overlays -------------------------------------------------------- */
@@ -1098,6 +1141,8 @@ void run_session_tests(void)
     a_refused_advertisement_still_leads_to_d_pair();
     an_empty_ack_then_a_separate_204_joins();
     a_joiner_learned_within_the_advertisement_gap_still_gets_d_pair();
+    a_frame_under_our_network_key_joins_when_the_204_is_lost();
+    another_devices_frame_does_not_end_the_join();
     an_answer_under_the_pairing_key_means_the_valve_did_not_adopt_our_key();
     ignores_requests_under_the_pairing_key();
     serves_a_session_and_the_time_after_the_join();

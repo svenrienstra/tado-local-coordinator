@@ -853,6 +853,11 @@ void gateway_run(struct gateway *g, uint32_t timeout_ms)
             on_rx(g, &g->ev.ev);
         session_on_event(&g->session, &g->ev.ev, now(g));
     }
+    if (g->link.events_dropped != g->events_dropped) {
+        notice(g, "cc1312: %lu events lost while waiting on a reply (queue full)",
+               (unsigned long)(g->link.events_dropped - g->events_dropped));
+        g->events_dropped = g->link.events_dropped;
+    }
     session_tick(&g->session, now(g));
     watch_pairing(g);
     publish_dirty(g);

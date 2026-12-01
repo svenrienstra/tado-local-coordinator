@@ -156,6 +156,7 @@ static void send_pair(struct session *s, uint32_t now)
     s->ops.rng(s->ops.ctx, session, sizeof session);
     uint16_t mid = s->next_mid++;
     s->pair_mids[s->pair_attempts % SESSION_PAIR_ATTEMPTS] = mid;
+    s->pair_separate_due = false;
     s->pair_attempts++;
     s->pair = SESSION_PAIR_PAIRING;
     size_t n = tado_pair_request(packet, sizeof packet, s->network_key, mid, session, s->coordinator, s->joiner);
@@ -180,18 +181,24 @@ static bool is_pair_answer(const struct session *s, const struct coap_msg *m)
     return m->code >> 5 >= 2 && m->tkl == 0 && (m->type == COAP_CON || m->type == COAP_NON);
 }
 
+static void pair_joined(struct session *s, const uint8_t src[8], const char *proof)
+{
+    char e[17];
+    say(s, "%s under our network key: %s JOINED", proof, eui_str(src, e));
+    s->pair_deadline_set = false;
+    s->pair = SESSION_PAIR_JOINED;
+    if (s->ops.on_joined)
+        s->ops.on_joined(s->ops.ctx, src);
+}
+
 static void on_pair_answer(struct session *s, bool pairing_key, const struct coap_msg *m, const uint8_t src[8])
 {
     s->pair_deadline_set = false;
-    char e[17];
     if (pairing_key) {
         say(s, "d/pair answered under the pairing key: device did not adopt our key");
         s->pair = SESSION_PAIR_FAILED;
     } else if (m->code == COAP_CODE(2, 4)) {
-        say(s, "2.04 under our network key: %s JOINED", eui_str(src, e));
-        s->pair = SESSION_PAIR_JOINED;
-        if (s->ops.on_joined)
-            s->ops.on_joined(s->ops.ctx, src);
+        pair_joined(s, src, "2.04");
     } else {
         say(s, "d/pair answered %u.%02u", m->code >> 5, m->code & 0x1f);
         s->pair = SESSION_PAIR_FAILED;
@@ -586,6 +593,7 @@ static void on_coap(struct session *s, const struct link_event *ev, const struct
         if (m.type == COAP_ACK && m.code == 0) {
             /* Empty ACK: the 2.04 follows as a separate response (RFC 7252 5.2.2). */
             say(s, "d/pair acknowledged, waiting for the separate answer");
+            s->pair_separate_due = true;
             s->pair_deadline_set = true;
             s->pair_deadline_ms = now + SESSION_PAIR_ANSWER_TIMEOUT_MS;
             return;
@@ -674,7 +682,7 @@ static void on_coap(struct session *s, const struct link_event *ev, const struct
 
 /* --- events ----------------------------------------------------------------- */
 
-static void on_rx(struct session *s, const struct link_event *ev, uint32_t now)
+static void dispatch_rx(struct session *s, const struct link_event *ev, uint32_t now)
 {
     const uint8_t *whole;
     size_t len;
@@ -692,6 +700,20 @@ static void on_rx(struct session *s, const struct link_event *ev, uint32_t now)
         on_router_solicitation(s, ev, now);
     else if (d.next_header == LOWPAN_NH_UDP && !ev->rx.broadcast)
         on_coap(s, ev, &d, now);
+}
+
+static void on_rx(struct session *s, const struct link_event *ev, uint32_t now)
+{
+    dispatch_rx(s, ev, now);
+    /* Any frame from the joiner that verifies under our network key proves it
+     * holds the key, as its 2.04 would. The sensor's 2.04 can go missing on
+     * air while the sensor goes on under our key (2026-12-01): without this
+     * the join ran into "pairing failed" and d/pair kept going out. Not while
+     * a separate 2.04 is due: ending the join closes the window, and that
+     * 2.04 must find it open to get its ACK. */
+    if (s->pair == SESSION_PAIR_PAIRING && !s->pair_separate_due && s->has_joiner && !ev->rx.pairing_key &&
+        memcmp(ev->rx.src, s->joiner, 8) == 0)
+        pair_joined(s, ev->rx.src, "a frame");
 }
 
 static void on_tx_done(struct session *s, const struct link_event *ev, uint32_t now)
