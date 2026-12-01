@@ -542,8 +542,13 @@ A device keeps a list of targets for its zone-plane pushes (`z/s?lid=N`,
   valve by its button), config writes and new zone documents. Its origin is
   not known. The copy reaches the gateway anyway (the frame is addressed to us
   at the MAC level), which answers it as the bridge did; so it stays the
-  coordinator's and is never forwarded or dropped. Untried: answering it with
-  an error or RST (the room temperature is read from it, `4060`).
+  coordinator's and is never forwarded or dropped. Refusing it changes
+  nothing (2026-12-01, sensor and valve, one build each, values still taken):
+  answered `4.04` for 30 minutes, then a CoAP RST for 7 minutes and across a
+  remote restart, both devices kept pushing `z/p` and `z/s` to it at their
+  usual pace, with no retransmissions, and went on after the restart. So the
+  gateway answers it `2.04`, as the bridge did. The room temperature does not
+  depend on it: the owner also sends it in `d/<serial>/sen`.
 
 The gateway also answers a device's Echo Request and its Neighbor Solicitation
 for our address, as the bridge does (freedo `icmp.go`); after a restart the
