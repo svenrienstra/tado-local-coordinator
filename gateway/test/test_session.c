@@ -874,6 +874,25 @@ static void a_device_ends_its_overlay_with_delete_and_reports_an_open_window(voi
     CHECK(coap_of(n_sent - 1).code == COAP_CODE(2, 4));
 }
 
+/* Turned to off on the valve: VA2677554432's PUT of 2026-12-01 (6280=20.00
+ * still in it, 6240=2, 6260=0). Served as off: 6260=0 and no 6280. */
+static void an_overlay_turned_off_on_the_device_is_served_as_off(void)
+{
+    static struct session s;
+    serving_zone11(&s, 3600000u);
+    static const uint8_t off[] = {0x62, 0x80, 0x02, 0x07, 0xd0, 0x62, 0x40, 0x01, 0x02, 0x62, 0x60, 0x01, 0x00};
+    struct coap_msg m = overlay_put(0x0321, "h/4242/z/11/overlay", off, sizeof off);
+    from_joiner(&s, false, &m);
+    struct tado_zone_block b;
+    CHECK(session_zone_block(&s, 11, now, &b) && b.overlay == TADO_OVERLAY_MANUAL && !b.overlay_on);
+    uint8_t doc[64], want[64];
+    size_t n = tado_zone_block(doc, sizeof doc, &b);
+    size_t wn = tado_zone_block(want, sizeof want, &(struct tado_zone_block){
+        .on = true, .setpoint = SESSION_DEFAULT_SETPOINT, .overlay = TADO_OVERLAY_MANUAL, .overlay_on = false});
+    CHECK_BYTES(doc, n, want, wn);
+    CHECK(!memmem(doc, n, "\x62\x80", 2)); /* no 6280 */
+}
+
 static void keeps_a_setpoint_set_on_the_device_for_the_overlay_time_then_writes_the_zone_back(void)
 {
     static struct session s;
@@ -1317,6 +1336,7 @@ void run_session_tests(void)
     a_pair_window_does_not_interrupt_serving();
     keeps_a_setpoint_set_on_the_device_for_the_overlay_time_then_writes_the_zone_back();
     a_device_ends_its_overlay_with_delete_and_reports_an_open_window();
+    an_overlay_turned_off_on_the_device_is_served_as_off();
     repeats_an_unacknowledged_zone_write_under_its_mid_then_gives_up();
     an_overlay_the_device_ends_or_that_is_not_its_zone_leaves_nothing_to_write();
     an_overlay_time_of_zero_keeps_the_devices_setpoint_until_changed();

@@ -335,8 +335,11 @@ static struct ha_target target_of(struct gateway *g, struct gateway_room *r)
     t.setpoint = b.overlay ? b.overlay_setpoint : b.setpoint;
     uint16_t reported;
     const struct session_zone *z = session_zone(&g->session, r->zone);
-    /* Off is confirmed by a report that says off (61e0=0, no overlay on). */
-    bool reported_off = (r->r.fields & TADO_ON) && !r->r.on && !(r->r.overlay && r->r.overlay_on);
+    /* Off is confirmed by a report that says off: an overlay turned off on
+     * the device (6260=0), or no overlay and the program off (61e0=0). */
+    bool overlaid = (r->r.fields & TADO_OVERLAY) && r->r.overlay;
+    bool reported_off = overlaid ? (r->r.fields & TADO_OVERLAY_ON) && !r->r.overlay_on
+                                 : (r->r.fields & TADO_ON) && !r->r.on;
     t.confirmed = !z->write.writing && (t.on ? ha_reported_setpoint(&r->r, &reported) && reported == t.setpoint : reported_off);
     if (t.confirmed) {
         r->unconfirmed = false;

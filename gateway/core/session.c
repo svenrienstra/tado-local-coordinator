@@ -354,12 +354,13 @@ static bool overlay_over(const struct session_zone *z, uint32_t now)
 
 static bool overlay_running(const struct session_zone *z, uint32_t now) { return z->overlay && !overlay_over(z, now); }
 
-static void start_overlay(struct session_zone *z, uint8_t kind, bool ours, uint16_t setpoint, uint32_t now,
+static void start_overlay(struct session_zone *z, uint8_t kind, bool ours, bool on, uint16_t setpoint, uint32_t now,
                           uint32_t for_ms)
 {
     z->overlay = true;
     z->overlay_kind = kind;
     z->overlay_ours = ours;
+    z->overlay_on = on;
     z->overlay_setpoint = setpoint;
     z->overlay_start_ms = now;
     z->overlay_for_ms = for_ms;
@@ -373,7 +374,7 @@ static struct tado_zone_block block_of(struct session *s, const struct session_z
     struct tado_zone_block b = {.away = p.away, .on = p.on, .setpoint = p.setpoint};
     if (overlay_running(z, now)) {
         b.overlay = z->overlay_kind;
-        b.overlay_on = true;
+        b.overlay_on = z->overlay_on;
         b.overlay_setpoint = z->overlay_setpoint;
     }
     return b;
@@ -452,17 +453,23 @@ static void on_device_overlay(struct session *s, const uint8_t device[8], const 
     if ((r.fields & TADO_OVERLAY) && r.overlay == 0) {
         z->overlay = false;
         say(s, "zone %u: the device ended its overlay", zone);
-    } else if (r.fields & TADO_OVERLAY_SETPOINT) {
+    } else if ((r.fields & TADO_OVERLAY_SETPOINT) || ((r.fields & TADO_OVERLAY_ON) && !r.overlay_on)) {
+        /* Turned to off on the device: 6260=0, with or without a 6280 (freedo
+         * PROTOCOL.md "A room off overlay"; VA2677554432 sent its last 6280). */
+        bool on = !(r.fields & TADO_OVERLAY_ON) || r.overlay_on;
         uint32_t c = r.overlay_setpoint;
         /* As the device reports it (a manual change is 2); its end is ours. */
         start_overlay(z, (r.fields & TADO_OVERLAY) && r.overlay >= 1 && r.overlay <= 3 ? r.overlay : TADO_OVERLAY_MANUAL,
-                      false, (uint16_t)c, now, s->overlay_ms);
-        if (z->overlay_for_ms)
-            say(s, "zone %u: %lu.%02lu C set on the device, for %lu min", zone, (unsigned long)c / 100,
-                (unsigned long)c % 100, (unsigned long)s->overlay_ms / 60000u);
+                      false, on, (uint16_t)c, now, s->overlay_ms);
+        char what[16];
+        if (on)
+            snprintf(what, sizeof what, "%lu.%02lu C", (unsigned long)c / 100, (unsigned long)c % 100);
         else
-            say(s, "zone %u: %lu.%02lu C set on the device, until changed", zone, (unsigned long)c / 100,
-                (unsigned long)c % 100);
+            snprintf(what, sizeof what, "off");
+        if (z->overlay_for_ms)
+            say(s, "zone %u: %s set on the device, for %lu min", zone, what, (unsigned long)s->overlay_ms / 60000u);
+        else
+            say(s, "zone %u: %s set on the device, until changed", zone, what);
     }
 }
 
@@ -603,7 +610,7 @@ bool session_boost(struct session *s, uint8_t zone, uint16_t setpoint, uint32_t 
     struct session_zone *z = zone_find(s, zone);
     if (!z)
         return false;
-    start_overlay(z, TADO_OVERLAY_TIMER, true, setpoint, now, for_ms);
+    start_overlay(z, TADO_OVERLAY_TIMER, true, true, setpoint, now, for_ms);
     write_zone(s, z, now, "boost", false, true);
     return true;
 }
@@ -613,7 +620,7 @@ bool session_hold(struct session *s, uint8_t zone, uint16_t setpoint, uint32_t n
     struct session_zone *z = zone_find(s, zone);
     if (!z)
         return false;
-    start_overlay(z, TADO_OVERLAY_MANUAL, true, setpoint, now, 0);
+    start_overlay(z, TADO_OVERLAY_MANUAL, true, true, setpoint, now, 0);
     write_zone(s, z, now, "manual setpoint", false, true);
     return true;
 }

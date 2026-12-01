@@ -137,6 +137,7 @@ struct session_zone {
     bool overlay;
     uint8_t overlay_kind;
     bool overlay_ours;              /* started by the session (boost, hold), not by the device */
+    bool overlay_on;                /* false: the device was turned to off (6260=0) */
     uint16_t overlay_setpoint;
     /* Compared as elapsed time: any length < 2^32 ms; 0 lasts until changed. */
     uint32_t overlay_start_ms, overlay_for_ms;
