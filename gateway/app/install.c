@@ -76,6 +76,7 @@ size_t install_encode(const struct install *in, uint8_t *out, size_t cap)
         w_u16(&w, room->away_setpoint);
         w_byte(&w, (uint8_t)len);
         w_bytes(&w, room->name, len);
+        w_byte(&w, room->off ? INSTALL_ROOM_OFF : 0);
         record_end(&w, r);
     }
     for (size_t i = 0; i < in->n_devices; i++) {
@@ -140,6 +141,7 @@ static bool decode(const uint8_t *blob, size_t len, struct install *in)
             if (r->zone == 0 || !take_string(v, n, &k, r->name, INSTALL_NAME_MAX) ||
                 !install_name_ok(r->name, strlen(r->name)))
                 return false;
+            r->off = k < n && (v[k] & INSTALL_ROOM_OFF); /* other bits: a later version's */
             break;
         }
         case INSTALL_TAG_DEVICE: {

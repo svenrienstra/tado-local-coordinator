@@ -113,6 +113,7 @@ struct gateway {
         uint8_t zone;
         uint16_t setpoint;    /* centi-degrees C, at home */
         uint16_t away_setpoint; /* in away; 0: off */
+        bool off;             /* switched off: no heating, home or away */
         char name[INSTALL_NAME_MAX + 1];
         struct tado_report r; /* its owner's reports */
         struct ha_target target; /* as last published */
@@ -162,6 +163,12 @@ bool gateway_delete_room(struct gateway *g, uint8_t zone);
  * a setpoint out of range. */
 bool gateway_set_setpoint(struct gateway *g, uint8_t zone, uint16_t centi);
 
+/* Switches the room off (61e0=0, no 6200, home or away) or back on, saved
+ * like a setpoint and written to its device; off ends a boost. While off a
+ * setpoint is kept for when it is on, and a boost is refused. False for no
+ * such room. */
+bool gateway_set_off(struct gateway *g, uint8_t zone, bool off);
+
 /* Home or away, for the whole home: each room follows its away temperature
  * in away (or is off), and an overlay running in a room is kept. */
 void gateway_set_away(struct gateway *g, bool away);
@@ -193,7 +200,8 @@ struct gateway_room *gateway_room(struct gateway *g, uint8_t zone);
 
 /* An MQTT message for the gateway: tado/gateway/pair/set opens a pair window,
  * tado/home/set takes home or away, tado/zone/<n>/setpoint/set a room's
- * setpoint (degrees C) and tado/zone/<n>/preset/set boost or none. Empty and
+ * setpoint (degrees C), tado/zone/<n>/mode/set heat or off and
+ * tado/zone/<n>/preset/set boost or none. Empty and
  * retained messages are ignored: an old command, or its clearing. */
 void gateway_command(struct gateway *g, const char *topic, const char *payload, size_t len, bool retained);
 

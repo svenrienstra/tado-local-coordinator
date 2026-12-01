@@ -1,7 +1,7 @@
 # Build plan — clean-room tado coordinator on CC1312 + ESP32
 
-Status: **M0 works on air, M1 done, M2 built and tested on the Mac and
-waiting for the ESP32-S3 board**. This document is the agreed design and
+Status: **M0 works on air, M1 done, M2 passed on the ESP32-S3 (2026-12-01)
+with the sensor, M3 setpoint and off/on on hardware**. This document is the agreed design and
 sequencing. It supersedes ad-hoc notes; update it as decisions firm
 up.
 
@@ -166,13 +166,14 @@ not single valves.
 As built in M2 and M3 (`gateway/app/ha.c`): sensors, each published
 (discovery, retained) once it has a value: per device temperature, humidity,
 battery (V), signal and last seen; per zone temperature, setpoint and heating
-demand, named after the room. Each room is also a climate entity (heat only,
-5-25 C in 0.1 steps): its target, current temperature and action (heating or
+demand, named after the room. Each room is also a climate entity (heat or
+off, 5-25 C in 0.1 steps): its target, current temperature and action (heating or
 idle) come from `tado/zone/<n>/state`, so what the device reported; a new
 target goes to `tado/zone/<n>/setpoint/set`. `tado/gateway/pair/set` opens a
 pair window, `tado/home/set` takes `home` or `away` (an Away switch on the
-gateway's device), and `tado/zone/<n>/preset/set` takes `boost` or `none`
-(the climate entity's preset). Empty and retained commands are ignored: an
+gateway's device), `tado/zone/<n>/mode/set` takes `heat` or `off`, and
+`tado/zone/<n>/preset/set` takes `boost` or `none` (the climate entity's
+preset). Empty and retained commands are ignored: an
 old command again at every reconnect, or its clearing.
 
 - **Discovery:** for each zone, a retained config message on
@@ -419,7 +420,14 @@ Assistant.
 **Gate:** a valve joins the gateway and its temperature shows up in Home
 Assistant.
 
-**Built (2026-11-18), not yet on hardware:** the gateway application in
+**Passed on hardware (2026-12-01), with the sensor, not yet a valve:** the
+sensor, factory-reset, paired to the ESP's own key, took a room on the setup
+page, and its temperature, humidity and battery show in Home Assistant. Its
+`2.04` to `d/pair` never reached the gateway, while it went on under our key:
+the gateway now counts any frame from the joiner under our key as the join
+(`JOIN.md` step 7).
+
+**Built (2026-11-18):** the gateway application in
 [`gateway/app`](../gateway/README.md) and its ESP-IDF build for the ESP32-S3 in
 `gateway/esp` (builds with ESP-IDF v6.1.1). On the Mac, against the CC1312
 firmware itself: configuring the CC1312 and configuring it again after it
@@ -443,7 +451,19 @@ a burst of changes (a slider, an automation) costs the device one wake-up,
 with the newest value; the same value again wakes it only to end an overlay.
 A setpoint is saved to flash 30 s after the last change. The device's echo of the zone state is what Home
 Assistant shows. Tested on the Mac through the CC1312 firmware; the sensor
-took the same write on air (`SENSOR.md`).
+took the same write on air (`SENSOR.md`). **On the ESP (2026-12-01):** 18 to
+19 C from Home Assistant, ACKed about 1.2 s later, echoed with `6200=1900`,
+shown as confirmed.
+
+**Off (2026-12-01), on hardware:** the room's own setting, kept in flash
+(a flags byte after the room's name, so older saves still read): the device
+gets `61e0=0` and no `6200`, home or away, the shape freedo writes for a
+program block that is off (`tools/golden` `zone.home_off`). No capture holds
+it at home; the sensor took it and echoed `61e0=0`, still listing its last
+`6200`. Off ends a boost (the write carries `6440` as a cancel), refuses a
+new one, and keeps a setpoint set meanwhile for when it is on again; on is a
+plain program write, as a setpoint change is. Home Assistant's climate
+entity has the modes `off` and `heat`.
 
 **Boost and home/away built (2026-11-18), not yet on hardware**, in the
 shapes freedo writes (`tools/golden` checks our blocks against freedo's

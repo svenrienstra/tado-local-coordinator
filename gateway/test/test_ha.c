@@ -94,8 +94,9 @@ static void a_room_is_a_climate_entity(void)
     CHECK(ha_zone_discovery(topic, sizeof topic, payload, sizeof payload, 11, "Living", HA_ZONE_CLIMATE));
     CHECK(strcmp(topic, "homeassistant/climate/tado_zone_11/config") == 0);
     CHECK(strcmp(payload,
-                 "{\"~\":\"tado/zone/11\",\"name\":null,\"unique_id\":\"tado_zone_11_climate\",\"modes\":[\"heat\"],"
-                 "\"mode_state_topic\":\"~/state\",\"mode_state_template\":\"heat\","
+                 "{\"~\":\"tado/zone/11\",\"name\":null,\"unique_id\":\"tado_zone_11_climate\",\"modes\":[\"off\",\"heat\"],"
+                 "\"mode_command_topic\":\"~/mode/set\",\"mode_state_topic\":\"~/state\","
+                 "\"mode_state_template\":\"{{ value_json.mode | default('heat') }}\","
                  "\"temperature_command_topic\":\"~/setpoint/set\","
                  "\"temperature_command_template\":\"{{ '%.1f' | format(value) }}\","
                  "\"temperature_state_topic\":\"~/state\","
@@ -106,7 +107,8 @@ static void a_room_is_a_climate_entity(void)
                  "\"current_temperature_topic\":\"~/state\","
                  "\"current_temperature_template\":\"{{ value_json.temperature | default('None') }}\","
                  "\"action_topic\":\"~/state\","
-                 "\"action_template\":\"{{ 'heating' if value_json.demand | default(0) > 0 else 'idle' }}\","
+                 "\"action_template\":\"{{ 'off' if value_json.mode | default('heat') == 'off' "
+                 "else 'heating' if value_json.demand | default(0) > 0 else 'idle' }}\","
                  "\"preset_modes\":[\"boost\"],\"preset_mode_command_topic\":\"~/preset/set\","
                  "\"preset_mode_state_topic\":\"~/state\","
                  "\"preset_mode_value_template\":\"{{ 'boost' if value_json.boost | default(false) else 'none' }}\","
@@ -147,6 +149,7 @@ static void reads_a_zone_command_topic(void)
     unsigned zone;
     CHECK(ha_zone_command("tado/zone/11/setpoint/set", &zone) == HA_ZONE_SETPOINT_SET && zone == 11);
     CHECK(ha_zone_command("tado/zone/3/preset/set", &zone) == HA_ZONE_PRESET_SET && zone == 3);
+    CHECK(ha_zone_command("tado/zone/7/mode/set", &zone) == HA_ZONE_MODE_SET && zone == 7);
     CHECK(ha_zone_command("tado/zone/11/setpoint/set/x", &zone) == HA_ZONE_NO_COMMAND);
     CHECK(ha_zone_command("tado/zone/11/state", &zone) == HA_ZONE_NO_COMMAND);
     CHECK(ha_zone_command("tado/zone/0/setpoint/set", &zone) == HA_ZONE_NO_COMMAND);
@@ -178,13 +181,17 @@ static void away_and_boost(void)
      * until they agree; a room off in away has no target. */
     struct ha_target t = {.known = true, .on = true, .setpoint = 2150};
     CHECK(ha_zone_state(out, sizeof out, &z, &t) &&
-          strcmp(out, "{\"setpoint\":25.00,\"target\":21.50,\"confirmed\":false}") == 0);
+          strcmp(out, "{\"setpoint\":25.00,\"mode\":\"heat\",\"target\":21.50,\"confirmed\":false}") == 0);
     t = (struct ha_target){.known = true, .on = false, .confirmed = true};
     struct tado_report empty = {0};
-    CHECK(ha_zone_state(out, sizeof out, &empty, &t) && strcmp(out, "{\"confirmed\":true}") == 0);
+    CHECK(ha_zone_state(out, sizeof out, &empty, &t) && strcmp(out, "{\"mode\":\"heat\",\"confirmed\":true}") == 0);
+    /* Switched off: mode off, and the setpoint it heats to once on again. */
+    t = (struct ha_target){.known = true, .off = true, .setpoint = 1800, .confirmed = true};
+    CHECK(ha_zone_state(out, sizeof out, &empty, &t) &&
+          strcmp(out, "{\"mode\":\"off\",\"target\":18.00,\"confirmed\":true}") == 0);
     t = (struct ha_target){.known = true, .on = true, .setpoint = 2000, .stale = true};
     CHECK(ha_zone_state(out, sizeof out, &empty, &t) &&
-          strcmp(out, "{\"target\":20.00,\"confirmed\":false,\"stale\":true}") == 0);
+          strcmp(out, "{\"mode\":\"heat\",\"target\":20.00,\"confirmed\":false,\"stale\":true}") == 0);
 }
 
 void run_ha_tests(void)

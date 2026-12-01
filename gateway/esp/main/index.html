@@ -122,6 +122,7 @@
   <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
   <symbol id="i-bolt" viewBox="0 0 24 24"><path d="M13 2L4 14h7l-1 8 9-12h-7z"/></symbol>
   <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z"/></symbol>
+  <symbol id="i-power" viewBox="0 0 24 24"><path d="M12 3v9"/><path d="M6.3 6.3a8 8 0 1 0 11.4 0"/></symbol>
   <symbol id="i-out" viewBox="0 0 24 24"><path d="M9 21H5V3h4M16 17l5-5-5-5M21 12H9"/></symbol>
 </svg>
 <main>
@@ -170,7 +171,7 @@ let state = null;
 const pending = {}, timers = {}; /* setpoints clicked but not sent yet, by zone */
 /* What the room's control starts from: at home its setpoint; away what it
  * heats to now (a setpoint set while away is held until changed). */
-const base = (r) => state.away && r.state && r.state.target != null ? Math.round(r.state.target * 100) : r.setpoint;
+const base = (r) => !r.off && state.away && r.state && r.state.target != null ? Math.round(r.state.target * 100) : r.setpoint;
 const setpoint = (r) => pending[r.zone] ?? base(r);
 
 function el(tag, props, ...children) {
@@ -239,7 +240,7 @@ function roomTile(r) {
   const d = state.devices.find((x) => x.zone === r.zone);
   const ds = (d && d.state) || {};
   const heating = s.demand > 0;
-  const tile = el("div", { className: `tile ${!d ? "" : heating ? "heat" : s.temperature != null ? "idle" : ""}` });
+  const tile = el("div", { className: `tile ${!d || r.off ? "" : heating ? "heat" : s.temperature != null ? "idle" : ""}` });
 
   const chips = el("div", { className: "chips" });
   if (ds.humidity != null) chips.append(chip("drop", `${ds.humidity.toFixed(0)}%`));
@@ -248,7 +249,7 @@ function roomTile(r) {
   if (r.boost_left > 0) chips.append(chip("bolt", `boost ${Math.ceil(r.boost_left / 60)} min`));
   if (d && s.stale) chips.append(chip("clock", `unconfirmed ${state.stale_minutes}+ min`));
   else if (d && s.confirmed === false) chips.append(chip("clock", "device not confirmed yet"));
-  if (state.away) chips.append(chip("moon", r.away_setpoint ? `away ${deg(r.away_setpoint / 100)}` : "off while away"));
+  if (state.away && !r.off) chips.append(chip("moon", r.away_setpoint ? `away ${deg(r.away_setpoint / 100)}` : "off while away"));
 
   const rename = el("button", { title: "Rename" }, icon("edit"));
   rename.onclick = () => {
@@ -259,18 +260,21 @@ function roomTile(r) {
   del.onclick = () => { if (confirm(`Delete ${r.name}?${d ? " Its device goes to No room." : ""}`)) act(`/api/rooms/${r.zone}/delete`); };
   const boosting = r.boost_left > 0;
   const boost = el("button", { title: boosting ? "End boost" : `Boost: ${deg(state.boost_setpoint / 100)} for ${state.boost_minutes} min`, className: boosting ? "on" : "" }, icon("bolt"));
-  boost.disabled = !d;
+  boost.disabled = !d || r.off;
   boost.onclick = () => act(`/api/rooms/${r.zone}`, { boost: boosting ? "0" : "1" });
+  const power = el("button", { title: r.off ? "Switch on" : "Switch off", className: r.off ? "on" : "" }, icon("power"));
+  power.onclick = () => act(`/api/rooms/${r.zone}`, { off: r.off ? "0" : "1" });
   const awayTemp = el("button", { title: `While away: ${r.away_setpoint ? deg(r.away_setpoint / 100) : "off"}` }, icon("moon"));
   awayTemp.onclick = () => {
     const v = prompt("Temperature while away, in °C (empty: off)", r.away_setpoint ? String(r.away_setpoint / 100) : "");
     if (v !== null) act(`/api/rooms/${r.zone}`, { away_setpoint: v.trim() === "" ? "off" : v.trim().replace(",", ".") });
   };
-  tile.append(el("div", { className: "tools" }, boost, awayTemp, rename, del));
+  tile.append(el("div", { className: "tools" }, power, boost, awayTemp, rename, del));
 
   tile.append(bigTemp(d ? s.temperature : null));
   tile.append(el("div", { className: "room", textContent: r.name }));
-  const line = !d ? [icon("plus"), "No device yet"]
+  const line = !d ? [icon("plus"), r.off ? "Off · no device yet" : "No device yet"]
+    : r.off ? [icon("power"), s.confirmed === false ? "Switching off" : "Off"]
     : heating ? [icon("flame"), s.setpoint != null ? `Heating to ${deg(s.setpoint)}` : "Heating"]
     : s.temperature != null ? [icon("check"), s.setpoint != null ? `Idle · ${deg(s.setpoint)}` : "Idle"]
     : [icon("clock"), "Waiting for its first report"];
@@ -281,7 +285,8 @@ function roomTile(r) {
    * in its next report (the status line). Clicks add up on the page and go
    * out once they stop, on the 0.5 grid. */
   const shown = el("span");
-  const show = () => { shown.textContent = `${state.away ? "Hold" : "Set"} ${deg(setpoint(r) / 100)}`; };
+  /* Off, the setpoint is kept for when the room is on again. */
+  const show = () => { shown.textContent = `${r.off ? "On at" : state.away ? "Hold" : "Set"} ${deg(setpoint(r) / 100)}`; };
   const step = (dir) => {
     const c = setpoint(r); /* whole centi-degrees */
     const next = (dir > 0 ? Math.floor(c / 50) + 1 : Math.ceil(c / 50) - 1) * 50;

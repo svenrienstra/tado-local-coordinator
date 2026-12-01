@@ -88,6 +88,9 @@ func main() {
 	put("zone.away_warm", sp(tado.SetpointCoAP{Home: false, SchedC: 20, AwayC: 15, NewOverlay: true}))
 	put("zone.away_off", sp(tado.SetpointCoAP{Home: false, SchedC: 20, NewOverlay: true}))
 	put("zone.home_again", sp(tado.SetpointCoAP{Home: true, SchedC: 20, NewOverlay: true}))
+	// Off at home: the program block off, as freedo writes a schedule block
+	// that is off (61e0=0, no 6200).
+	put("zone.home_off", sp(tado.SetpointCoAP{Home: true, ProgramOff: true, SchedC: 20, NewOverlay: true}))
 	put("zone.away_manual", sp(tado.SetpointCoAP{Home: false, SchedC: 20, AwayC: 15, Overlay: 2, Setpoint: 21}))
 	boost := func(c tado.BoostCoAP) []byte {
 		c.ID, c.MID, c.Token, c.SrcEUI, c.DstEUI = 11, 0x0707, []byte{0x07}, coordEUI, joinerEUI

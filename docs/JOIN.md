@@ -120,7 +120,8 @@ stands.
 Any other frame from the joiner that verifies under our network key proves the
 same, and the gateway counts it as the join. On the bench the sensor's `2.04`
 came about 1 s after `d/pair`'s TX_DONE (piggybacked ACK, Content-Format 42).
-Re-paired to the ESP gateway (2026-12-01) no `2.04` arrived at all, but 53 ms
+Re-paired to the ESP gateway (2026-12-01) no `2.04` reached the gateway (lost
+on air or on the way to it: not known yet), but 53 ms
 after the second `d/pair` its Router Solicitation came under our key, followed
 by `auth/token`.
 

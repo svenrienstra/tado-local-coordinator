@@ -8,7 +8,7 @@ static void the_installation_survives_its_encoding(void)
 {
     struct install in = {.away = true, .next_zone = 12, .stale_minutes = 45, .n_rooms = 2, .n_devices = 2}, out;
     in.rooms[0] = (struct install_room){.zone = 1, .setpoint = 1800, .away_setpoint = 1500, .name = "Living room"};
-    in.rooms[1] = (struct install_room){.zone = 11, .setpoint = 2150, .name = "Bad\xc3\xa4kamer"}; /* UTF-8 */
+    in.rooms[1] = (struct install_room){.zone = 11, .setpoint = 2150, .name = "Bad\xc3\xa4kamer", .off = true}; /* UTF-8 */
     in.devices[0] = (struct install_device){.eui = {1, 2, 3, 4, 5, 0xc5, 0x1b, 0}, .zone = 1, .serial = "VA1234567890"};
     in.devices[1] = (struct install_device){.eui = {6, 7, 8, 9, 10, 0xc5, 0x1b, 0}, .zone = 0, .serial = ""};
     uint8_t blob[INSTALL_MAX_BLOB];
@@ -16,6 +16,7 @@ static void the_installation_survives_its_encoding(void)
     CHECK(n > 0 && install_decode(blob, n, &out));
     CHECK(out.away && out.next_zone == 12 && out.n_rooms == 2 && out.rooms[1].zone == 11 && out.rooms[1].setpoint == 2150);
     CHECK(out.rooms[0].away_setpoint == 1500 && out.rooms[1].away_setpoint == 0 && out.stale_minutes == 45);
+    CHECK(!out.rooms[0].off && out.rooms[1].off);
     CHECK(strcmp(out.rooms[0].name, "Living room") == 0 && strcmp(out.rooms[1].name, "Bad\xc3\xa4kamer") == 0);
     CHECK(out.n_devices == 2 && memcmp(out.devices[1].eui, in.devices[1].eui, 8) == 0);
     CHECK(out.devices[0].zone == 1 && strcmp(out.devices[0].serial, "VA1234567890") == 0 && !out.devices[1].serial[0]);
@@ -73,6 +74,24 @@ static void a_later_versions_installation_still_reads(void)
     CHECK(in.n_devices == 1 && in.devices[0].zone == 4 && strcmp(in.devices[0].serial, "SU12") == 0);
 }
 
+/* The blob a gateway saved before rooms could be off: a room record ends at
+ * its name. It reads, and the room is on. */
+static void a_room_saved_before_off_existed_reads_as_on(void)
+{
+    static const uint8_t blob[] = {
+        INSTALL_VERSION,
+        INSTALL_TAG_SETTINGS, 4, 0, 2, 30, 0,
+        INSTALL_TAG_ROOM, 15, 1, 0x08, 0x07, 0, 0, 9, 'B', 'a', 'b', 'y', ' ', 'r', 'o', 'o', 'm',
+        INSTALL_TAG_DEVICE, 22, 0x5b, 0x4b, 0x71, 0x31, 0x07, 0xc5, 0x1b, 0, 1, 12,
+        'S', 'U', '2', '9', '2', '2', '0', '8', '0', '2', '5', '6',
+        INSTALL_TAG_END, 0,
+    };
+    struct install in;
+    CHECK(install_decode(blob, sizeof blob, &in));
+    CHECK(in.n_rooms == 1 && strcmp(in.rooms[0].name, "Baby room") == 0 && in.rooms[0].setpoint == 1800);
+    CHECK(!in.rooms[0].off && in.n_devices == 1 && in.devices[0].zone == 1);
+}
+
 /* Names go into JSON and MQTT as they are. */
 static void a_room_name_needs_no_escaping(void)
 {
@@ -113,6 +132,7 @@ void run_web_tests(void)
 {
     the_installation_survives_its_encoding();
     a_later_versions_installation_still_reads();
+    a_room_saved_before_off_existed_reads_as_on();
     a_room_name_needs_no_escaping();
     reads_a_form_body();
     checks_basic_authorization();

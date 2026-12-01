@@ -19,6 +19,7 @@
  *   POST /api/rooms/<zone>            name=<name>: renames it;
  *                                     setpoint=<C>: sets its setpoint;
  *                                     away_setpoint=<C>|off: in away;
+ *                                     off=1|0: switches it off or on;
  *                                     boost=1|0: starts or ends its boost
  *   POST /api/rooms/<zone>/delete     its devices go to no room
  *   POST /api/devices/<eui>           zone=<zone>: puts it in a room, 0: none

@@ -69,8 +69,9 @@ static void put_state(struct gateway *g, struct out *o)
         const struct gateway_room *r = &g->rooms[i];
         if (!r->used)
             continue;
-        put(o, "%s{\"zone\":%u,\"name\":\"%s\",\"setpoint\":%u,\"away_setpoint\":%u,\"boost_left\":%lu,\"state\":",
-            first ? "" : ",", r->zone, r->name, r->setpoint, r->away_setpoint,
+        put(o, "%s{\"zone\":%u,\"name\":\"%s\",\"setpoint\":%u,\"away_setpoint\":%u,\"off\":%s,\"boost_left\":%lu,"
+               "\"state\":",
+            first ? "" : ",", r->zone, r->name, r->setpoint, r->away_setpoint, r->off ? "true" : "false",
             (unsigned long)gateway_boost_left(g, r->zone));
         if (!o->full)
             wrote(o, ha_zone_state(o->buf + o->len, o->cap - o->len, &r->r, &r->target));
@@ -191,15 +192,16 @@ static int rooms(struct gateway *g, const char *rest, const char *body, size_t l
     } else if (*rest == '\0') {
         /* All checked before any changes anything. */
         int32_t c = 0, a = 0;
-        bool boost = false;
+        bool boost = false, off = false;
         enum web_field setpoint = form_centi(body, len, "setpoint", false, &c);
         enum web_field away = form_centi(body, len, "away_setpoint", true, &a);
         enum web_field boosting = form_flag(body, len, "boost", &boost);
+        enum web_field switching = form_flag(body, len, "off", &off);
         if (named == WEB_FIELD_OK && !install_name_ok(name, strlen(name)))
             named = WEB_FIELD_BAD;
         if (named == WEB_FIELD_MISSING && setpoint == WEB_FIELD_MISSING && away == WEB_FIELD_MISSING &&
-            boosting == WEB_FIELD_MISSING)
-            return answer(o, 400, "name, setpoint, away_setpoint or boost required");
+            boosting == WEB_FIELD_MISSING && switching == WEB_FIELD_MISSING)
+            return answer(o, 400, "name, setpoint, away_setpoint, off or boost required");
         if (named == WEB_FIELD_BAD)
             return answer(o, 400, "bad name");
         if (setpoint == WEB_FIELD_BAD)
@@ -208,10 +210,16 @@ static int rooms(struct gateway *g, const char *rest, const char *body, size_t l
             return range_error(o, "away_setpoint");
         if (boosting == WEB_FIELD_BAD)
             return answer(o, 400, "boost: 1 or 0");
+        if (switching == WEB_FIELD_BAD)
+            return answer(o, 400, "off: 1 or 0");
+        if (boosting == WEB_FIELD_OK && switching == WEB_FIELD_OK)
+            return answer(o, 400, "boost and off: one at a time");
         /* A setpoint ends a boost: the two together would contradict. */
         if (boosting == WEB_FIELD_OK && setpoint == WEB_FIELD_OK)
             return answer(o, 400, "boost and setpoint: one at a time");
         /* The boost first: the only change that can still be refused. */
+        if (boosting == WEB_FIELD_OK && boost && gateway_room(g, (uint8_t)zone)->off)
+            return answer(o, 409, "boost: the room is off");
         if (boosting == WEB_FIELD_OK && !gateway_boost(g, (uint8_t)zone, boost))
             return answer(o, 409, boost ? "boost: the room has no device" : "boost: none runs");
         if (named == WEB_FIELD_OK)
@@ -220,6 +228,8 @@ static int rooms(struct gateway *g, const char *rest, const char *body, size_t l
             gateway_set_setpoint(g, (uint8_t)zone, (uint16_t)c);
         if (away == WEB_FIELD_OK)
             gateway_set_away_setpoint(g, (uint8_t)zone, (uint16_t)a);
+        if (switching == WEB_FIELD_OK)
+            gateway_set_off(g, (uint8_t)zone, off);
     } else {
         return answer(o, 404, "not found");
     }

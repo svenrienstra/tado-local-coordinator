@@ -207,6 +207,7 @@ static void save_install(struct gateway *g)
         o->zone = r->zone;
         o->setpoint = r->setpoint;
         o->away_setpoint = r->away_setpoint;
+        o->off = r->off;
         memcpy(o->name, r->name, sizeof o->name);
     }
     for (size_t i = 0; i < INSTALL_MAX_DEVICES; i++) {
@@ -273,11 +274,20 @@ static void publish_device(struct gateway *g, struct gateway_device *dev)
 }
 
 /* What the room follows: the session serves and writes what this says. */
-static struct session_program program_of(const struct gateway *g, const struct gateway_room *r)
+static struct session_program program_of(const struct gateway_room *r, bool away)
 {
-    if (!g->away)
+    if (r->off)
+        return (struct session_program){.away = away};
+    if (!away)
         return (struct session_program){.on = true, .setpoint = r->setpoint};
     return (struct session_program){.away = true, .on = r->away_setpoint != 0, .setpoint = r->away_setpoint};
+}
+
+/* Whether the room heats to something else under b than under a: its power
+ * (61e0) or its temperature (6200), what 6440 marks (freedo PROTOCOL.md). */
+static bool target_moved(struct session_program a, struct session_program b)
+{
+    return a.on != b.on || (a.on && a.setpoint != b.setpoint);
 }
 
 /* What the room heats to now, by the gateway's word, and whether its device
@@ -287,9 +297,10 @@ static struct ha_target target_of(struct gateway *g, struct gateway_room *r)
 {
     struct tado_zone_block b;
     if (!session_zone_block(&g->session, r->zone, now(g), &b)) {
-        struct session_program p = program_of(g, r); /* no device: nothing to confirm */
+        struct session_program p = program_of(r, g->away); /* no device: nothing to confirm */
         r->unconfirmed = false;
-        return (struct ha_target){.known = true, .on = p.on, .setpoint = p.setpoint};
+        return (struct ha_target){.known = true, .on = p.on, .off = r->off,
+                                  .setpoint = r->off ? r->setpoint : p.setpoint};
     }
     struct ha_target t = {.known = true};
     t.on = b.overlay ? b.overlay_on : b.on;
@@ -307,6 +318,10 @@ static struct ha_target target_of(struct gateway *g, struct gateway_room *r)
     }
     t.stale = r->unconfirmed && g->stale_minutes && now(g) - r->unconfirmed_ms >= g->stale_minutes * 60000u;
     t.boost = session_boost_left_ms(&g->session, r->zone, now(g)) > 0;
+    /* Off, the target shown is the setpoint it heats to once on again. */
+    t.off = r->off;
+    if (r->off && !t.on)
+        t.setpoint = r->setpoint;
     return t;
 }
 
@@ -471,7 +486,7 @@ static void session_program(void *ctx, uint8_t zone, struct session_program *out
 {
     struct gateway *g = ctx;
     const struct gateway_room *r = gateway_room(g, zone);
-    *out = r ? program_of(g, r) : (struct session_program){.on = true, .setpoint = SESSION_DEFAULT_SETPOINT};
+    *out = r ? program_of(r, g->away) : (struct session_program){.on = true, .setpoint = SESSION_DEFAULT_SETPOINT};
 }
 
 /* Learns the device's serial from its requests, and whether it waits for a
@@ -560,6 +575,7 @@ void gateway_init(struct gateway *g, const struct gateway_identity *id, const st
         r->zone = in->rooms[i].zone;
         r->setpoint = in->rooms[i].setpoint;
         r->away_setpoint = in->rooms[i].away_setpoint;
+        r->off = in->rooms[i].off;
         memcpy(r->name, in->rooms[i].name, sizeof r->name);
     }
     for (size_t i = 0; i < in->n_devices && i < INSTALL_MAX_DEVICES; i++) {
@@ -646,6 +662,16 @@ bool gateway_set_setpoint(struct gateway *g, uint8_t zone, uint16_t centi)
     if (!r || !ha_setpoint_ok(centi))
         return false;
     const struct session_zone *z = session_zone(&g->session, zone);
+    if (r->off) {
+        /* Kept for when it is on: an off room has nothing to write. */
+        if (r->setpoint != centi) {
+            r->setpoint = centi;
+            r->dirty = true;
+            save_soon(g);
+        }
+        notice(g, "room %s: setpoint %u.%02u C, for when it is on again", r->name, centi / 100u, centi % 100u);
+        return true;
+    }
     if (g->away && z) {
         /* Away, the room follows its away temperature: a setpoint is held over
          * it until changed, as the tado app does; the home setpoint stays. */
@@ -680,13 +706,12 @@ void gateway_set_away(struct gateway *g, bool away)
     save_soon(g);
     notice(g, "the home is %s", away ? "away" : "home");
     publish_home(g);
-    /* Every room, as the bridge writes them all at the switch; its target
-     * moved unless its away temperature is its setpoint (a setpoint is never
-     * 0, so off in away always moves it). */
+    /* Every room, as the bridge writes them all at the switch. */
     for (size_t i = 0; i < INSTALL_MAX_ROOMS; i++) {
         const struct gateway_room *r = &g->rooms[i];
         if (r->used)
-            session_restate_zone(&g->session, r->zone, r->away_setpoint != r->setpoint, now(g));
+            session_restate_zone(&g->session, r->zone,
+                                 target_moved(program_of(r, !away), program_of(r, away)), now(g));
     }
 }
 
@@ -699,8 +724,26 @@ bool gateway_set_away_setpoint(struct gateway *g, uint8_t zone, uint16_t centi)
         return true;
     r->away_setpoint = centi;
     save_soon(g);
-    if (g->away)
+    if (g->away && !r->off)
         session_restate_zone(&g->session, zone, true, now(g));
+    return true;
+}
+
+bool gateway_set_off(struct gateway *g, uint8_t zone, bool off)
+{
+    struct gateway_room *r = gateway_room(g, zone);
+    if (!r)
+        return false;
+    if (r->off == off)
+        return true;
+    r->off = off;
+    r->dirty = true;
+    save_soon(g);
+    /* Its own state, which also ends an overlay (a boost); the device's next
+     * report confirms it. */
+    bool written = session_write_zone(&g->session, zone, now(g));
+    notice(g, "room %s: %s%s", r->name, off ? "off" : "on",
+           written ? "" : " (no device yet: it gets it when it joins the room)");
     return true;
 }
 
@@ -710,6 +753,10 @@ bool gateway_boost(struct gateway *g, uint8_t zone, bool on)
     if (!r)
         return false;
     if (on) {
+        if (r->off) {
+            notice(g, "room %s is off: no boost", r->name);
+            return false;
+        }
         if (!session_boost(&g->session, zone, GATEWAY_BOOST_SETPOINT, GATEWAY_BOOST_MS, now(g)))
             return false;
         notice(g, "room %s: boost to %u C for %u min", r->name, GATEWAY_BOOST_SETPOINT / 100u, GATEWAY_BOOST_MS / 60000u);
@@ -892,6 +939,11 @@ void gateway_command(struct gateway *g, const char *topic, const char *payload, 
         case HA_ZONE_SETPOINT_SET: {
             int32_t c = ha_parse_centi(payload, len);
             ok = c >= 0 && gateway_set_setpoint(g, (uint8_t)zone, (uint16_t)c);
+            break;
+        }
+        case HA_ZONE_MODE_SET: {
+            bool off = payload_is(payload, len, "off");
+            ok = (off || payload_is(payload, len, "heat")) && gateway_set_off(g, (uint8_t)zone, off);
             break;
         }
         case HA_ZONE_PRESET_SET: {

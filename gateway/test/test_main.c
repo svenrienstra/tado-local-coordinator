@@ -341,6 +341,8 @@ static void test_tado_zone_blocks_as_freedo_writes_them(void)
     check_block("zone.away_warm", &(struct tado_zone_block){.away = true, .on = true, .setpoint = 1500, .marker = true});
     check_block("zone.away_off", &(struct tado_zone_block){.away = true, .marker = true});
     check_block("zone.home_again", &(struct tado_zone_block){.on = true, .setpoint = 2000, .marker = true});
+    /* A room switched off at home: off as in away, under the home state. */
+    check_block("zone.home_off", &(struct tado_zone_block){.marker = true});
     /* A manual overlay restated at the switch: no marker. */
     check_block("zone.away_manual", &(struct tado_zone_block){.away = true, .on = true, .setpoint = 1500,
                                                               .overlay = TADO_OVERLAY_MANUAL, .overlay_on = true,

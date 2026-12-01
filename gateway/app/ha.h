@@ -44,7 +44,7 @@ enum ha_entity {
  * e.g. "21.5") and tado/zone/<n>/preset/set ("boost" or "none"). The
  * subscription for all, and what a topic is, with its zone. */
 #define HA_ZONE_COMMANDS "tado/zone/+/+/set"
-enum ha_zone_command { HA_ZONE_NO_COMMAND, HA_ZONE_SETPOINT_SET, HA_ZONE_PRESET_SET };
+enum ha_zone_command { HA_ZONE_NO_COMMAND, HA_ZONE_SETPOINT_SET, HA_ZONE_MODE_SET, HA_ZONE_PRESET_SET };
 enum ha_zone_command ha_zone_command(const char *topic, unsigned *zone);
 /* What tado's own app offers. */
 #define HA_SETPOINT_MIN 500  /* centi-degrees C */
@@ -87,7 +87,8 @@ size_t ha_zone_state_topic(char *out, size_t cap, unsigned zone);
 struct ha_target {
     bool known;
     bool on;
-    uint16_t setpoint; /* centi-degrees C, when on */
+    bool off;          /* the room is switched off (its mode, not only 61e0=0) */
+    uint16_t setpoint; /* centi-degrees C, when on; when off, the one for on again */
     bool confirmed;
     bool stale; /* unconfirmed for longer than the gateway's stale time */
     bool boost; /* a boost the gateway started runs */

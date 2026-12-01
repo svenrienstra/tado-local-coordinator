@@ -453,7 +453,7 @@ static void publishes_a_report_for_home_assistant(void)
     CHECK(zone_config && strstr(zone_config, "\"name\":\"Living\"")); /* the room's name */
     CHECK(last_on("homeassistant/sensor/tado_zone_11/demand/config") == NULL); /* no demand yet */
     const char *zone = last_on("tado/zone/11/state");
-    CHECK(zone && strcmp(zone, "{\"temperature\":18.66,\"target\":18.00,\"confirmed\":false}") == 0);
+    CHECK(zone && strcmp(zone, "{\"temperature\":18.66,\"mode\":\"heat\",\"target\":18.00,\"confirmed\":false}") == 0);
     CHECK(fw.queue_len == 1); /* and its 2.04 */
 
     /* The demand follows; discovery goes once per sensor, state every time. */
@@ -465,7 +465,7 @@ static void publishes_a_report_for_home_assistant(void)
     device_sends_coap(&put, 0x31, 0x901);
     run(1);
     CHECK(strcmp(last_on("tado/zone/11/state"),
-                 "{\"temperature\":18.66,\"demand\":35,\"target\":18.00,\"confirmed\":false}") == 0);
+                 "{\"temperature\":18.66,\"demand\":35,\"mode\":\"heat\",\"target\":18.00,\"confirmed\":false}") == 0);
     CHECK(last_on("homeassistant/sensor/tado_zone_11/demand/config") != NULL);
     size_t discovery = 0;
     for (size_t i = before; i < n_published; i++)
@@ -574,7 +574,7 @@ static void a_paired_device_waits_for_a_room_then_takes_it(void)
 
     CHECK(web("GET", "/api/state", "", out, sizeof out) == 200);
     CHECK(strstr(out, "\"rooms\":[{\"zone\":1,\"name\":\"Living room\",\"setpoint\":1800,\"away_setpoint\":0,"
-                     "\"boost_left\":0,\"state\":{\"target\":18.00,\"confirmed\":false}}]"));
+                     "\"off\":false,\"boost_left\":0,\"state\":{\"mode\":\"heat\",\"target\":18.00,\"confirmed\":false}}]"));
     CHECK(strstr(out, "{\"eui\":\"0bb1cefa07c51b00\",\"serial\":\"SU2922080256\",\"zone\":1,\"waiting\":false,"));
     CHECK(strstr(out, "\"pair\":{\"state\":\"joined\",\"left\":0,\"joined\":\"0bb1cefa07c51b00\"}"));
 
@@ -617,11 +617,11 @@ static void rooms_and_devices_on_the_setup_page(void)
     coap_add_path(&report, "d/SU2922080256/sen");
     device_sends_coap(&report, 0x6f, 0x1fff);
     run(1);
-    CHECK(strcmp(last_on("tado/zone/11/state"), "{\"temperature\":18.66,\"target\":18.00,\"confirmed\":false}") == 0);
+    CHECK(strcmp(last_on("tado/zone/11/state"), "{\"temperature\":18.66,\"mode\":\"heat\",\"target\":18.00,\"confirmed\":false}") == 0);
     CHECK(gateway_assign(&gw, device(), 0));
     CHECK(!gw.session.zones[0].used);
     run(1);
-    CHECK(strcmp(last_on("tado/zone/11/state"), "{\"target\":18.00,\"confirmed\":false}") == 0);
+    CHECK(strcmp(last_on("tado/zone/11/state"), "{\"mode\":\"heat\",\"target\":18.00,\"confirmed\":false}") == 0);
     CHECK(gateway_assign(&gw, other, 11) && gw.session.zones[0].used &&
           memcmp(gw.session.zones[0].owner, other, 8) == 0);
 
@@ -816,6 +816,89 @@ static void the_home_goes_away_and_comes_back(void)
     CHECK(web("POST", "/api/home", "away=0", out, sizeof out) == 200 && !gw.away);
     CHECK(web("POST", "/api/home", "away=maybe", out, sizeof out) == 400);
     CHECK(web("GET", "/api/state", "", out, sizeof out) == 200 && strstr(out, "\"away\":false"));
+}
+
+/* The zone write the radio sent last, compared with want; the device ACKs it. */
+static void device_takes_write(const struct tado_zone_block *want, uint8_t seq, uint32_t counter)
+{
+    struct coap_msg write;
+    uint8_t block[64];
+    size_t n = tado_zone_block(block, sizeof block, want);
+    CHECK(radio_job_coap(network_key(), &write) && coap_path_is(&write, "z/s"));
+    CHECK_BYTES(write.payload, write.payload_len, block, n);
+    struct coap_msg ack = {.type = COAP_ACK, .code = COAP_CODE(2, 4), .mid = write.mid};
+    device_sends_coap(&ack, seq, counter);
+    run(1);
+}
+
+/* Off from Home Assistant's climate mode: 61e0=0 and no 6200, as freedo
+ * writes a program block that is off. It ends a boost, refuses a new one,
+ * keeps a setpoint for later, stays off through away and a restart, and heat
+ * brings the setpoint back. */
+static void a_room_switched_off_and_on(void)
+{
+    struct gateway_identity id = identity_with_room(5000); /* 18 C */
+    start(&id);
+    run(3);
+    int jobs_before = jobs;
+    gateway_command(&gw, "tado/zone/11/preset/set", "boost", 5, false);
+    CHECK(a_job_within(jobs_before) && gateway_boost_left(&gw, 11) > 0);
+    device_takes_write(&(struct tado_zone_block){.on = true, .setpoint = 1800, .overlay = TADO_OVERLAY_TIMER,
+                                                 .overlay_on = true, .overlay_setpoint = 2500, .marker = true},
+                       0x80, 0x4000);
+
+    gateway_command(&gw, "tado/zone/11/mode/set", "cool", 4, false);
+    CHECK(!gateway_room(&gw, 11)->off && logged("tado/zone/11/mode/set refused"));
+    jobs_before = jobs;
+    gateway_command(&gw, "tado/zone/11/mode/set", "off", 3, false);
+    CHECK(gateway_room(&gw, 11)->off && gateway_boost_left(&gw, 11) == 0);
+    CHECK(a_job_within(jobs_before));
+    CHECK(strstr(last_on("tado/zone/11/state"), "\"mode\":\"off\",\"target\":18.00,\"confirmed\":false"));
+    device_takes_write(&(struct tado_zone_block){.marker = true}, 0x81, 0x4001);
+    /* Its echo says off: confirmed. */
+    static const uint8_t off_echo[] = {0x61, 0x60, 0x01, 0x01, 0x61, 0xe0, 0x01, 0x00, 0x62, 0x40, 0x01, 0x00};
+    struct coap_msg put = {.type = COAP_CON, .code = COAP_PUT, .mid = 0x3601, .payload = off_echo,
+                           .payload_len = sizeof off_echo};
+    coap_add_path(&put, "z/s");
+    device_sends_coap(&put, 0x82, 0x4002);
+    CHECK(a_job_within(jobs)); /* its 2.04 */
+    CHECK(strstr(last_on("tado/zone/11/state"), "\"mode\":\"off\",\"target\":18.00,\"confirmed\":true"));
+
+    /* Off: a boost is refused, a setpoint kept for later without a write. */
+    jobs_before = jobs;
+    gateway_command(&gw, "tado/zone/11/preset/set", "boost", 5, false);
+    static char out[4096];
+    CHECK(web("POST", "/api/rooms/11", "boost=1", out, sizeof out) == 409 && strstr(out, "off"));
+    gateway_command(&gw, "tado/zone/11/setpoint/set", "21", 2, false);
+    CHECK(!a_job_within(jobs_before) && gateway_boost_left(&gw, 11) == 0);
+    CHECK(gateway_room(&gw, 11)->setpoint == 2100);
+    CHECK(strstr(last_on("tado/zone/11/state"), "\"mode\":\"off\",\"target\":21.00"));
+
+    /* Away and back keep it off; the target does not move, so no 6440. */
+    gateway_set_away(&gw, true);
+    CHECK(a_job_within(jobs_before));
+    device_takes_write(&(struct tado_zone_block){.away = true}, 0x83, 0x4003);
+    jobs_before = jobs;
+    gateway_set_away(&gw, false);
+    CHECK(a_job_within(jobs_before));
+    device_takes_write(&(struct tado_zone_block){0}, 0x84, 0x4004);
+
+    run_past_save();
+    CHECK(saved.rooms[0].off);
+    restart_from_flash();
+    CHECK(gateway_room(&gw, 11)->off);
+    CHECK(web("GET", "/api/state", "", out, sizeof out) == 200 && strstr(out, "\"off\":true"));
+
+    /* The page switches it on: the kept setpoint. A program change with no
+     * overlay to end, like a setpoint change: no 6440 (the off above ended
+     * the boost, a cancel, so it carried one). */
+    CHECK(web("POST", "/api/rooms/11", "off=2", out, sizeof out) == 400);
+    CHECK(web("POST", "/api/rooms/11", "off=1&boost=1", out, sizeof out) == 400);
+    jobs_before = jobs;
+    CHECK(web("POST", "/api/rooms/11", "off=0", out, sizeof out) == 200 && !gateway_room(&gw, 11)->off);
+    CHECK(a_job_within(jobs_before));
+    device_takes_write(&(struct tado_zone_block){.on = true, .setpoint = 2100}, 0x85, 0x4005);
+    CHECK(strstr(last_on("tado/zone/11/state"), "\"mode\":\"heat\",\"target\":21.00"));
 }
 
 /* Boost from Home Assistant's preset, and its end: no device, no boost. */
@@ -1071,6 +1154,7 @@ void run_gateway_tests(void)
     a_setpoint_from_home_assistant_reaches_the_device();
     the_same_setpoint_again_only_ends_an_overlay();
     the_home_goes_away_and_comes_back();
+    a_room_switched_off_and_on();
     a_boost_from_home_assistant();
     a_room_whose_device_does_not_confirm_goes_unavailable();
     away_off_is_confirmed_by_the_device_and_setpoints_wait_for_home();

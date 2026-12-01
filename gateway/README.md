@@ -11,13 +11,15 @@ putting them in rooms (setpoints: M3).
 **M1 done (2026-11-18):** the protocol core in `core/`, plain C11 with static
 tables, built and tested on the Mac.
 
-**M2 built (2026-11-18), not yet run on hardware:** the application in `app/`,
-also plain C and tested on the Mac against the CC1312 firmware, and its
-ESP-IDF build for the ESP32-S3 in `esp/`. OTA (M3.5) and the setup page (M4)
-are not in it yet.
+**M2 built (2026-11-18), on hardware (2026-12-01):** the application in
+`app/`, also plain C and tested on the Mac against the CC1312 firmware, and
+its ESP-IDF build for the ESP32-S3 in `esp/`. On the ESP the sensor paired to
+the gateway's own key, took a room on the setup page and reports to Home
+Assistant; a setpoint and off/on from Home Assistant reached it and were
+confirmed. OTA (M3.5) is not in it yet.
 
 ```
-make test     # 400+ checks; needs ../reference/freedo (git submodule) for the replay tests
+make test     # 900+ checks; needs ../reference/freedo (git submodule) for the replay tests
 ```
 
 ## core/
@@ -122,6 +124,11 @@ the whole home: in away each room follows its away temperature (the moon
 button; empty means off in away). The bolt button boosts a room to 25 °C
 for 30 minutes, as the climate entity's boost preset does. A setpoint set while away is held
 over the away temperature until changed (the tile says "Hold").
+
+The power button switches a room off, home and away, as the climate entity's
+off mode does (`tado/zone/<n>/mode/set`, `off` or `heat`): the device gets
+`61e0=0` and no `6200`. Off ends a boost and refuses a new one; a setpoint set
+while off is kept for when the room is on again (the tile says "On at").
 
 Moving a device that already took a room's config reaches it only at its
 next config read: forcing that (a config write or `d/reboot`) is M4. Progress

@@ -13,11 +13,12 @@
  * Encoded as version 3: the version byte, then records of tag, length and
  * value (little-endian), ending with an empty end record:
  *   settings: flags (bit 0 away), next_zone, stale_minutes u16
- *   room:     zone, setpoint u16, away_setpoint u16, name_len, name
+ *   room:     zone, setpoint u16, away_setpoint u16, name_len, name[, flags]
  *   device:   eui[8], zone, serial_len, serial
  * A later version may append fields to a record or add records: a decoder
  * skips what it does not know, so rooms and devices survive an update.
- * A room's zone is 1-255, a device's 0 when it is in no room. */
+ * A room's zone is 1-255, a device's 0 when it is in no room. A room's flags
+ * (bit 0: off) came after its name later; a room without them is on. */
 
 #define INSTALL_MAX_ROOMS   SESSION_MAX_ZONES
 #define INSTALL_MAX_DEVICES 16
@@ -29,17 +30,19 @@
 #define INSTALL_TAG_ROOM     2
 #define INSTALL_TAG_DEVICE   3
 #define INSTALL_FLAG_AWAY    0x01
+#define INSTALL_ROOM_OFF     0x01
 /* After how long unconfirmed a room shows as unavailable (gateway.h). */
 #define INSTALL_STALE_MINUTES_DEFAULT 30
 #define INSTALL_STALE_MINUTES_MAX     1440
 #define INSTALL_MAX_BLOB \
-    (1 + 6 + INSTALL_MAX_ROOMS * (8 + INSTALL_NAME_MAX) + INSTALL_MAX_DEVICES * (12 + INSTALL_SERIAL_MAX) + 2)
+    (1 + 6 + INSTALL_MAX_ROOMS * (9 + INSTALL_NAME_MAX) + INSTALL_MAX_DEVICES * (12 + INSTALL_SERIAL_MAX) + 2)
 
 struct install_room {
     uint8_t zone;
     uint16_t setpoint;      /* centi-degrees C, at home */
     uint16_t away_setpoint; /* in away; 0: off */
     char name[INSTALL_NAME_MAX + 1];
+    bool off;               /* switched off: no heating, home or away */
 };
 
 struct install_device {

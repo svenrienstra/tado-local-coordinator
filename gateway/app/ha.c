@@ -129,6 +129,8 @@ enum ha_zone_command ha_zone_command(const char *topic, unsigned *zone)
         return HA_ZONE_NO_COMMAND;
     if (strcmp(topic + end, "setpoint/set") == 0)
         return HA_ZONE_SETPOINT_SET;
+    if (strcmp(topic + end, "mode/set") == 0)
+        return HA_ZONE_MODE_SET;
     if (strcmp(topic + end, "preset/set") == 0)
         return HA_ZONE_PRESET_SET;
     return HA_ZONE_NO_COMMAND;
@@ -210,7 +212,8 @@ size_t ha_zone_state(char *out, size_t cap, const struct tado_report *z, const s
     if (target->boost)
         put_bool(&o, "boost", true);
     if (target->known) {
-        if (target->on)
+        put(&o, "%s\"mode\":\"%s\"", o.len > 1 ? "," : "", target->off ? "off" : "heat");
+        if (target->on || target->off)
             put_fixed(&o, "target", target->setpoint, 2);
         put_bool(&o, "confirmed", target->confirmed);
         if (target->stale)
@@ -252,9 +255,9 @@ static const struct entity ENTITIES[] = {
 static void put_climate(struct out *o, unsigned zone, const char *uid, const char *device)
 {
     /* ~ is the zone's base topic in each of the topics below. */
-    put(o, "{\"~\":\"tado/zone/%u\",\"name\":null,\"unique_id\":\"%s_climate\",\"modes\":[\"heat\"],", zone, uid);
-    /* Its only mode, or Home Assistant shows it as off. */
-    put(o, "\"mode_state_topic\":\"~/state\",\"mode_state_template\":\"heat\",");
+    put(o, "{\"~\":\"tado/zone/%u\",\"name\":null,\"unique_id\":\"%s_climate\",\"modes\":[\"off\",\"heat\"],", zone, uid);
+    put(o, "\"mode_command_topic\":\"~/mode/set\",\"mode_state_topic\":\"~/state\","
+           "\"mode_state_template\":\"{{ value_json.mode | default('heat') }}\",");
     /* One decimal, not a float as Python prints it (20.200000000000003). */
     put(o, "\"temperature_command_topic\":\"~/setpoint/set\",\"temperature_command_template\":\"{{ '%%.1f' | format(value) }}\",");
     /* The target is the gateway's word; whether the device took it, and what it
@@ -265,8 +268,8 @@ static void put_climate(struct out *o, unsigned zone, const char *uid, const cha
            "'reported_setpoint': value_json.setpoint | default(none)} | tojson }}\",");
     put(o, "\"current_temperature_topic\":\"~/state\",\"current_temperature_template\":"
            "\"{{ value_json.temperature | default('None') }}\",");
-    put(o, "\"action_topic\":\"~/state\",\"action_template\":"
-           "\"{{ 'heating' if value_json.demand | default(0) > 0 else 'idle' }}\",");
+    put(o, "\"action_topic\":\"~/state\",\"action_template\":\"{{ 'off' if value_json.mode | default('heat') == 'off' "
+           "else 'heating' if value_json.demand | default(0) > 0 else 'idle' }}\",");
     /* Boost: 25 C for 30 minutes, as the device reported it (6240=3). */
     put(o, "\"preset_modes\":[\"boost\"],\"preset_mode_command_topic\":\"~/preset/set\","
            "\"preset_mode_state_topic\":\"~/state\",\"preset_mode_value_template\":"
