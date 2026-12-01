@@ -141,6 +141,8 @@ struct session_zone {
     /* Compared as elapsed time: any length < 2^32 ms; 0 lasts until changed. */
     uint32_t overlay_start_ms, overlay_for_ms;
     struct session_write write;     /* the zone state, to its owner */
+    uint8_t state[64];              /* the z/s block that write carries */
+    uint8_t state_len;
 };
 
 struct session {

@@ -1072,6 +1072,28 @@ static void leaves_time_unanswered_until_the_clock_is_set(void)
 /* A setpoint from Home Assistant: the zone state goes to the owner on its
  * sample, ends an overlay set on the device, and is what the zone serves
  * from then on; a 2.05 ACK (a VA01 answers so, freedo) ends it as a 2.04. */
+/* A 2.xx to a zone write is the device's word that it holds that state, so
+ * the gateway hears it as a z/s report; a refusal is not. */
+static void an_acked_zone_write_is_reported_as_the_devices_state(void)
+{
+    static struct session s;
+    serving_zone11(&s, SESSION_DEFAULT_OVERLAY_MS);
+    setpoints[11] = 2150;
+    CHECK(session_write_zone(&s, 11, now));
+    int before = reported.count;
+    struct coap_msg refused = ack(coap_of(0).mid, COAP_CODE(4, 0));
+    from_joiner(&s, false, &refused);
+    CHECK(reported.count == before);
+
+    CHECK(session_write_zone(&s, 11, now));
+    tx_done(&s, 1, LINK_ACKED);
+    struct coap_msg taken = ack(coap_of(n_sent - 1).mid, COAP_CODE(2, 4));
+    from_joiner(&s, false, &taken);
+    CHECK(reported.count == before + 1 && strcmp(reported.path, "z/s") == 0);
+    CHECK((reported.r.fields & TADO_SETPOINT) && reported.r.setpoint == 2150 && reported.r.on);
+    CHECK(memcmp(reported.device, joiner(), 8) == 0);
+}
+
 static void writes_a_new_setpoint_to_the_owner(void)
 {
     static struct session s;
@@ -1271,6 +1293,7 @@ void run_session_tests(void)
     hands_a_decoded_report_to_the_gateway();
     leaves_time_unanswered_until_the_clock_is_set();
     writes_a_new_setpoint_to_the_owner();
+    an_acked_zone_write_is_reported_as_the_devices_state();
     a_boost_runs_its_time_or_until_cancelled();
     the_switch_to_away_restates_each_zone();
     keeps_the_kind_of_overlay_the_device_reports();

@@ -1011,16 +1011,15 @@ static void each_room_is_restated_once_after_a_start(void)
     size_t wn = tado_zone_block(want, sizeof want, &(struct tado_zone_block){.on = true, .setpoint = 1800});
     CHECK(radio_job_coap(network_key(), &write) && coap_path_is(&write, "z/s"));
     CHECK_BYTES(write.payload, write.payload_len, want, wn); /* the room's own state, no 6440 */
+    /* Its 2.04 is the confirmation: a device echoes a state only when it
+     * changed, as the sensor showed on 2026-12-01. */
     struct coap_msg ack = {.type = COAP_ACK, .code = COAP_CODE(2, 4), .mid = write.mid};
     device_sends_coap(&ack, 0x60, 0x6000);
-    struct coap_msg put = {.type = COAP_CON, .code = COAP_PUT, .mid = 0x3801, .payload = want, .payload_len = wn};
-    coap_add_path(&put, "z/s");
-    device_sends_coap(&put, 0x61, 0x6001);
     run(1);
+    CHECK(strstr(last_on("tado/zone/11/state"), "\"setpoint\":18.00"));
     CHECK(strstr(last_on("tado/zone/11/state"), "\"target\":18.00,\"confirmed\":true"));
 
     /* The CC1312 reboots: configured again, nothing restated. */
-    CHECK(a_job_within(jobs)); /* the 2.04 to the echo */
     coord_init(&fw);
     coord_boot(&fw, "watchdog");
     run(3);
@@ -1120,7 +1119,8 @@ static void a_room_whose_device_does_not_confirm_goes_unavailable(void)
     CHECK(web("GET", "/api/state", "", out, sizeof out) == 200 && strstr(out, "\"stale_minutes\":0"));
 }
 
-/* Away with a room off: confirmed only once the device reports off. A
+/* Away with a room off: confirmed once the device ACKs off, and its report
+ * agrees. A
  * setpoint set while away is the home one: nothing goes to the device. */
 static void away_off_is_confirmed_by_the_device_and_setpoints_wait_for_home(void)
 {
@@ -1135,7 +1135,7 @@ static void away_off_is_confirmed_by_the_device_and_setpoints_wait_for_home(void
     struct coap_msg ack = {.type = COAP_ACK, .code = COAP_CODE(2, 4), .mid = write.mid};
     device_sends_coap(&ack, 0x75, 0x3300);
     run(1);
-    CHECK(strstr(last_on("tado/zone/11/state"), "\"confirmed\":false")); /* ACKed, not yet reported */
+    CHECK(strstr(last_on("tado/zone/11/state"), "\"confirmed\":true")); /* ACKed: the device holds off */
     uint8_t off[64];
     size_t on = tado_zone_block(off, sizeof off, &(struct tado_zone_block){.away = true});
     struct coap_msg put = {.type = COAP_CON, .code = COAP_PUT, .mid = 0x3701, .payload = off, .payload_len = on};

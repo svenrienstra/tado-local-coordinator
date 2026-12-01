@@ -541,13 +541,12 @@ static void write_zone(struct session *s, struct session_zone *z, uint32_t now, 
         say(s, "zone %u: %s, writing %u.%02u C to its owner", z->zone, why, c / 100u, c % 100u);
     else
         say(s, "zone %u: %s, writing off to its owner", z->zone, why);
-    uint8_t state[64];
-    size_t sn = tado_zone_block(state, sizeof state, &b);
+    z->state_len = (uint8_t)tado_zone_block(z->state, sizeof z->state, &b);
     struct session_write *w = &z->write;
     memcpy(w->dst, z->owner, 8);
     w->mid = s->next_mid++;
-    w->len = (uint8_t)tado_zone_state_write(w->packet, sizeof w->packet, z->zone, state, sn, w->mid, s->coordinator,
-                                            z->owner);
+    w->len = (uint8_t)tado_zone_state_write(w->packet, sizeof w->packet, z->zone, z->state, z->state_len, w->mid,
+                                            s->coordinator, z->owner);
     write_start(s, w, now);
 }
 
@@ -681,6 +680,12 @@ static void on_coap(struct session *s, const struct link_event *ev, const struct
         struct session_zone *z = &s->zones[i];
         if (z->used && write_acked(&z->write, src, &m)) {
             say(s, "zone %u state write: %u.%02u from %s", z->zone, m.code >> 5, m.code & 0x1f, eui_str(src, e));
+            /* A 2.xx to a PUT of the state is the device saying it holds that
+             * state: reported as such. A device echoes it only when it changed
+             * (the sensor ACKed an unchanged restate and sent nothing more). */
+            struct tado_report r;
+            if (m.code >> 5 == 2 && s->ops.on_report && tado_report_decode(z->state, z->state_len, &r))
+                s->ops.on_report(s->ops.ctx, src, "z/s", &r);
             return;
         }
     }

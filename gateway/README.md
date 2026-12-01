@@ -146,8 +146,9 @@ as freedo names it: `ok`, `notMounted`, `lowVoltage`, …), its
 change, so after a gateway restart they show again at its next change.
 
 After the gateway starts, each room is written to its device once, so the
-room is confirmed by the device's own ACK and echo rather than whenever it
-next reports. That also ends an overlay set on the device, as the device's
+room is confirmed by the device's own ACK (a 2.04 to a state write means the
+device holds that state; it echoes the state only when it changed) rather
+than whenever it next reports. That also ends an overlay set on the device, as the device's
 next read of its state would.
 
 Moving a device that already took a room's config reaches it only at its
