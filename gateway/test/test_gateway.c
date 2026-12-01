@@ -563,9 +563,15 @@ static void a_paired_device_waits_for_a_room_then_takes_it(void)
 
     static char out[4096];
     CHECK(web("POST", "/api/rooms", "name=Living+room", out, sizeof out) == 200 && strcmp(out, "{\"zone\":1}") == 0);
+    int before_assign = jobs;
     CHECK(web("POST", "/api/devices/0bb1cefa07c51b00", "zone=1", out, sizeof out) == 200);
     CHECK(saved.n_rooms == 1 && strcmp(saved.rooms[0].name, "Living room") == 0 && saved.devices[0].zone == 1);
-    CHECK(logged("put in room Living room, which it measures") && !logged("its config written")); /* a sensor: no write */
+    CHECK(logged("put in room Living room, which it measures") && logged("SU2922080256: its config written to it"));
+    struct coap_msg cw;
+    CHECK(a_job_within(before_assign) && radio_job_coap(network_key(), &cw) && coap_path_is(&cw, "d/config"));
+    struct coap_msg cw_ack = {.type = COAP_ACK, .code = COAP_CODE(2, 4), .mid = cw.mid};
+    device_sends_coap(&cw_ack, 0x5f, 0x0fff);
+    run(1);
 
     int jobs_before = jobs;
     device_asks_config(0x3102, 0x61);
@@ -1085,12 +1091,15 @@ static void no_child_lock_on_a_sensor(void)
     run(3);
     static char out[256];
     CHECK(web("POST", "/api/devices/0bb1cefa07c51b00", "lock=1", out, sizeof out) == 409);
-    CHECK(web("POST", "/api/devices/0bb1cefa07c51b00", "config=1", out, sizeof out) == 409); /* not a valve */
-    /* A restart, by hand: POST d/reboot?id=11 on its sample. */
     int jobs_before = jobs;
+    CHECK(web("POST", "/api/devices/0bb1cefa07c51b00", "config=1", out, sizeof out) == 200); /* a sensor's too */
+    struct coap_msg r;
+    CHECK(a_job_within(jobs_before) && radio_job_coap(network_key(), &r) && coap_path_is(&r, "d/config"));
+    CHECK(logged("SU2922080256: config written to it") && !logged("SU2922080256: config written to it (it homes"));
+    /* A restart, by hand: POST d/reboot?id=11 on its sample. */
+    jobs_before = jobs;
     CHECK(web("POST", "/api/devices/0bb1cefa07c51b00", "reboot=1", out, sizeof out) == 200);
     CHECK(a_job_within(jobs_before) && logged("SU2922080256: asked to restart"));
-    struct coap_msg r;
     CHECK(radio_job_coap(network_key(), &r) && r.code == COAP_POST && coap_path_is(&r, "d/reboot"));
     gateway_command(&gw, "tado/device/SU2922080256/lock/set", "ON", 2, false);
     CHECK(logged("lock/set refused") && !gateway_device(&gw, device())->d.locked);

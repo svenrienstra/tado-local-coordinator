@@ -900,9 +900,10 @@ bool gateway_reboot(struct gateway *g, const uint8_t eui[8])
 bool gateway_write_config(struct gateway *g, const uint8_t eui[8])
 {
     struct gateway_device *d = gateway_device(g, eui);
-    if (!d || !d->d.lockable || !session_write_config(&g->session, eui, true, now(g)))
+    bool sensor = strncmp(d ? d->d.serial : "", "SU", 2) == 0;
+    if (!d || (!d->d.lockable && !sensor) || !session_write_config(&g->session, eui, d->d.lockable, now(g)))
         return false;
-    notice(g, "%s: config written to it (it homes its motor)", d->d.serial);
+    notice(g, "%s: config written to it%s", d->d.serial, d->d.lockable ? " (it homes its motor)" : "");
     return true;
 }
 
@@ -926,17 +927,20 @@ bool gateway_assign(struct gateway *g, const uint8_t eui[8], uint8_t zone)
                owner_of(g, zone) == d ? "which it measures" : "following its owner");
     else
         notice(g, "%s %s taken out of its room", d->d.serial, eui_str(eui, e));
-    /* Each valve whose rooms changed gets its config written at once, as the
-     * bridge writes a valve that joined: its role and zone, and it homes its
-     * motor and calibrates on it (without it a valve kept its wrench lit,
-     * VA2677554432, 2026-12-01). Once per change: each write moves the motor.
-     * Others take theirs at their next config read. */
+    /* Each valve and sensor in the rooms that changed gets its config written
+     * at once, as the bridge writes a valve that joined. A device reloads its
+     * zone peers only on that (or a changed d/config): a sensor whose own
+     * config stayed the same went on sending to a valve that had left
+     * (2026-12-01). A valve also homes its motor and calibrates on it, so once
+     * per change. A wall thermostat takes no write; it rereads on its own. */
     uint8_t rooms[2] = {old, zone};
     for (size_t k = 0; k < 2; k++) {
         size_t n = rooms[k] ? members_of(g, rooms[k], m) : 0;
-        for (size_t i = 0; i < n; i++)
-            if (m[i]->d.lockable && session_write_config(&g->session, m[i]->eui, true, now(g)))
+        for (size_t i = 0; i < n; i++) {
+            bool valve = m[i]->d.lockable, sensor = strncmp(m[i]->d.serial, "SU", 2) == 0;
+            if ((valve || sensor) && session_write_config(&g->session, m[i]->eui, valve, now(g)))
                 notice(g, "%s: its config written to it", m[i]->d.serial);
+        }
     }
     return true;
 }
