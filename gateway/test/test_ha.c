@@ -184,6 +184,51 @@ static void a_valves_child_lock_switch(void)
     CHECK(!ha_lock_command("tado/device/VA2677554432/lock/set", serial, 8)); /* does not fit */
 }
 
+/* A valve's health as its own reports carry it: VA2677554432's err and mnt
+ * from 2026-12-01, and freedo's codes for the rest. */
+static void a_valves_status_and_calibration(void)
+{
+    static const uint8_t err_ok[] = {0x01, 0xa3, 0x04, 0x00, 0x00, 0x00, 0x00};
+    static const uint8_t mnt_started[] = {0x01, 0xfa, 0x01, 0x01, 0x01, 0xfb, 0x01, 0x00, 0x01, 0xb8, 0x01, 0x01};
+    struct ha_device d = {.serial = "VA2677554432", .lockable = true};
+    struct tado_report r;
+    CHECK(tado_report_decode(err_ok, sizeof err_ok, &r) && r.fields == TADO_FAULT && r.fault == 0);
+    ha_merge(&d.r, &r);
+    CHECK(tado_report_decode(mnt_started, sizeof mnt_started, &r) && r.calibration == TADO_CALIB_STARTED);
+    ha_merge(&d.r, &r);
+    char out[256];
+    CHECK(ha_device_state(out, sizeof out, &d) &&
+          strcmp(out, "{\"child_lock\":false,\"status\":\"ok\",\"problem\":false,\"calibration\":\"started\"}") == 0);
+    CHECK(ha_device_entities(&d) == (1u << HA_CHILD_LOCK | 1u << HA_STATUS | 1u << HA_PROBLEM | 1u << HA_CALIBRATION));
+
+    /* Off its radiator (code 8), as freedo measured; a failed calibration. */
+    static const uint8_t err_unmounted[] = {0x01, 0xa3, 0x04, 0x00, 0x00, 0x40, 0x00};
+    static const uint8_t mnt_failed[] = {0x01, 0xfa, 0x01, 0x03, 0x01, 0xfb, 0x01, 0x06};
+    CHECK(tado_report_decode(err_unmounted, sizeof err_unmounted, &r) && r.fault == 0x4000);
+    ha_merge(&d.r, &r);
+    CHECK(tado_report_decode(mnt_failed, sizeof mnt_failed, &r));
+    ha_merge(&d.r, &r);
+    CHECK(ha_device_state(out, sizeof out, &d) &&
+          strstr(out, "\"status\":\"notMounted\",\"problem\":true,\"calibration\":\"failed (lowVoltage)\""));
+
+    /* The names and ratings of the word. */
+    CHECK(strcmp(ha_fault_name(0), "ok") == 0 && !ha_fault_problem(0));
+    CHECK(strcmp(ha_fault_name(13u << 11), "lowVoltage") == 0 && ha_fault_problem(13u << 11));
+    CHECK(strcmp(ha_fault_name(TADO_FAULT_NO_CONFIG), "noConfigAnswer") == 0 && !ha_fault_problem(TADO_FAULT_NO_CONFIG));
+    CHECK(strcmp(ha_fault_name(TADO_FAULT_NO_NEIGHBOUR | TADO_FAULT_STORE_WRITE), "storeWrite") == 0 &&
+          ha_fault_problem(TADO_FAULT_STORE_WRITE));
+    CHECK(strcmp(ha_fault_name(TADO_FAULT_IGNORED), "ok") == 0 && !ha_fault_problem(TADO_FAULT_IGNORED));
+    CHECK(strcmp(ha_fault_name(0x400000), "unknown") == 0 && ha_fault_problem(0x400000));
+
+    char topic[96], payload[1536];
+    CHECK(ha_device_discovery(topic, sizeof topic, payload, sizeof payload, d.serial, HA_PROBLEM));
+    CHECK(strcmp(topic, "homeassistant/binary_sensor/tado_VA2677554432/problem/config") == 0);
+    CHECK(strstr(payload, "\"device_class\":\"problem\"") && strstr(payload, "value_json.problem"));
+    CHECK(ha_device_discovery(topic, sizeof topic, payload, sizeof payload, d.serial, HA_STATUS));
+    CHECK(strcmp(topic, "homeassistant/sensor/tado_VA2677554432/status/config") == 0 &&
+          strstr(payload, "\"entity_category\":\"diagnostic\"") && !strstr(payload, "state_class"));
+}
+
 /* The whole home's Away switch, and a boost as the device reports it. */
 static void away_and_boost(void)
 {
@@ -226,6 +271,7 @@ void run_ha_tests(void)
     away_and_boost();
     a_room_is_a_climate_entity();
     a_valves_child_lock_switch();
+    a_valves_status_and_calibration();
     reads_a_setpoint();
     a_discovery_config_byte_for_byte();
     only_letters_and_digits_go_into_a_topic();

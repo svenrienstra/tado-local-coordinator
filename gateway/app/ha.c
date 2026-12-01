@@ -64,6 +64,12 @@ void ha_merge(struct tado_report *into, const struct tado_report *from)
         into->overlay_setpoint = from->overlay_setpoint;
     if (f & TADO_ON)
         into->on = from->on;
+    if (f & TADO_FAULT)
+        into->fault = from->fault;
+    if (f & TADO_CALIBRATION) {
+        into->calibration = from->calibration;
+        into->calibration_error = from->calibration_error;
+    }
     into->fields |= f;
 }
 
@@ -82,6 +88,10 @@ uint32_t ha_device_entities(const struct ha_device *d)
         e |= 1u << HA_LAST_SEEN;
     if (d->lockable)
         e |= 1u << HA_CHILD_LOCK;
+    if (d->r.fields & TADO_FAULT)
+        e |= 1u << HA_STATUS | 1u << HA_PROBLEM;
+    if (d->r.fields & TADO_CALIBRATION)
+        e |= 1u << HA_CALIBRATION;
     return e;
 }
 
@@ -136,6 +146,60 @@ enum ha_zone_command ha_zone_command(const char *topic, unsigned *zone)
     if (strcmp(topic + end, "preset/set") == 0)
         return HA_ZONE_PRESET_SET;
     return HA_ZONE_NO_COMMAND;
+}
+
+/* freedo's names of the valve's state codes (PROTOCOL.md, d/<serial>/err). */
+static const char *const FAULT_CODES[32] = {
+    [1] = "calibrationNoPinContact", [2] = "calibrationNoEndStop", [3] = "calibrationTravel",
+    [4] = "shortTravel", [5] = "lowVoltage", [6] = "calibrationPower", [7] = "lowVoltage",
+    [8] = "notMounted", [9] = "stall", [10] = "recalibrating", [11] = "unknownResult",
+    [12] = "state12", [13] = "lowVoltage", [14] = "earlyStall", [15] = "state15",
+};
+
+#define FAULT_KNOWN (TADO_FAULT_NO_NEIGHBOUR | TADO_FAULT_STORE_WRITE | TADO_FAULT_CONFIG_WRITE | \
+                     TADO_FAULT_NO_CONFIG | 0xf800u | TADO_FAULT_STACK_LOW | TADO_FAULT_IGNORED)
+
+const char *ha_fault_name(uint32_t word)
+{
+    word &= ~TADO_FAULT_IGNORED;
+    uint32_t code = TADO_FAULT_CODE(word);
+    if (code)
+        return FAULT_CODES[code] ? FAULT_CODES[code] : "unknown";
+    if (word & TADO_FAULT_STORE_WRITE)
+        return "storeWrite";
+    if (word & TADO_FAULT_CONFIG_WRITE)
+        return "configWrite";
+    if (word & TADO_FAULT_STACK_LOW)
+        return "stackLow";
+    if (word & ~FAULT_KNOWN)
+        return "unknown";
+    if (word & TADO_FAULT_NO_NEIGHBOUR)
+        return "noNeighbour";
+    if (word & TADO_FAULT_NO_CONFIG)
+        return "noConfigAnswer";
+    return "ok";
+}
+
+bool ha_fault_problem(uint32_t word)
+{
+    return TADO_FAULT_CODE(word) != 0 ||
+           (word & (TADO_FAULT_STORE_WRITE | TADO_FAULT_CONFIG_WRITE | TADO_FAULT_STACK_LOW)) ||
+           (word & ~FAULT_KNOWN);
+}
+
+/* 01fa, with 01fb's reason when it failed (freedo PROTOCOL.md, d/<serial>/mnt). */
+static void put_calibration(struct out *o, const struct tado_report *r)
+{
+    static const char *const STATES[] = {"idle", "started", "done", "failed"};
+    static const char *const ERRORS[8] = {[1] = "noPinContact", [2] = "noEndStop", [3] = "shortTravel",
+                                           [6] = "lowVoltage"};
+    const char *sep = o->len > 1 ? "," : "";
+    if (r->calibration != TADO_CALIB_FAILED || r->calibration_error == 0)
+        put(o, "%s\"calibration\":\"%s\"", sep, r->calibration < 4 ? STATES[r->calibration] : "unknown");
+    else if (r->calibration_error < 8 && ERRORS[r->calibration_error])
+        put(o, "%s\"calibration\":\"failed (%s)\"", sep, ERRORS[r->calibration_error]);
+    else
+        put(o, "%s\"calibration\":\"failed (error %u)\"", sep, r->calibration_error);
 }
 
 bool ha_lock_command(const char *topic, char *serial, size_t cap)
@@ -204,6 +268,12 @@ size_t ha_device_state(char *out, size_t cap, const struct ha_device *d)
     }
     if (d->lockable)
         put_bool(&o, "child_lock", d->locked);
+    if (d->r.fields & TADO_FAULT) {
+        put(&o, "%s\"status\":\"%s\"", o.len > 1 ? "," : "", ha_fault_name(d->r.fault));
+        put_bool(&o, "problem", ha_fault_problem(d->r.fault));
+    }
+    if (d->r.fields & TADO_CALIBRATION)
+        put_calibration(&o, &d->r);
     put(&o, "}");
     return done(&o);
 }
@@ -261,6 +331,8 @@ static const struct entity ENTITIES[] = {
     [HA_BATTERY] = {"battery", "Battery", "voltage", "V", true, true, NULL},
     [HA_SIGNAL] = {"rssi", "Signal", "signal_strength", "dBm", true, true, NULL},
     [HA_LAST_SEEN] = {"last_seen", "Last seen", "timestamp", NULL, false, true, NULL},
+    [HA_STATUS] = {"status", "Status", NULL, NULL, false, true, "mdi:alert-circle-outline"},
+    [HA_CALIBRATION] = {"calibration", "Calibration", NULL, NULL, false, true, "mdi:tune-vertical"},
     [HA_ZONE_TEMPERATURE] = {"temperature", "Temperature", "temperature", DEGREES_C, true, false, NULL},
     [HA_ZONE_SETPOINT] = {"setpoint", "Setpoint", "temperature", DEGREES_C, true, false, NULL},
     [HA_ZONE_DEMAND] = {"demand", "Heating demand", NULL, "%", true, false, "mdi:radiator"},
@@ -349,7 +421,7 @@ static const char *model_of(const char *serial)
 bool ha_device_discovery(char *topic, size_t tcap, char *payload, size_t pcap, const char *serial,
                          enum ha_entity e)
 {
-    if (e > HA_CHILD_LOCK || !ha_serial_ok(serial, strlen(serial)))
+    if (e > HA_DEVICE_LAST || !ha_serial_ok(serial, strlen(serial)))
         return false;
     char uid[32], state[48], device[256];
     snprintf(uid, sizeof uid, "tado_%s", serial);
@@ -369,6 +441,13 @@ bool ha_device_discovery(char *topic, size_t tcap, char *payload, size_t pcap, c
                 "\"command_topic\":\"tado/device/%s/lock/set\",\"availability_topic\":\"" HA_STATUS_TOPIC "\","
                 "\"device\":%s}",
             uid, state, serial, device);
+    } else if (e == HA_PROBLEM) {
+        put(&t, "homeassistant/binary_sensor/%s/problem/config", uid);
+        put(&p, "{\"name\":\"Problem\",\"unique_id\":\"%s_problem\",\"device_class\":\"problem\","
+                "\"entity_category\":\"diagnostic\",\"state_topic\":\"%s\","
+                "\"value_template\":\"{{ 'ON' if value_json.problem | default(false) else 'OFF' }}\","
+                "\"availability_topic\":\"" HA_STATUS_TOPIC "\",\"device\":%s}",
+            uid, state, device);
     } else {
         put(&t, "homeassistant/sensor/%s/%s/config", uid, ENTITIES[e].key);
         put_sensor(&p, &ENTITIES[e], uid, state, device);

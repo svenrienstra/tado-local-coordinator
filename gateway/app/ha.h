@@ -33,11 +33,15 @@ enum ha_entity {
     HA_SIGNAL,
     HA_LAST_SEEN,
     HA_CHILD_LOCK, /* a valve's child lock: a switch */
+    HA_STATUS,      /* its fault word, named: "ok", "notMounted", "lowVoltage", ... */
+    HA_CALIBRATION, /* "idle", "started", "done", "failed (<why>)" */
+    HA_PROBLEM,     /* a binary sensor: a fault or a device warning in the fault word */
     HA_ZONE_TEMPERATURE,
     HA_ZONE_SETPOINT,
     HA_ZONE_DEMAND,
     HA_ZONE_CLIMATE, /* the room's thermostat: set its setpoint from Home Assistant */
 };
+#define HA_DEVICE_LAST HA_PROBLEM
 #define HA_ZONE_FIRST HA_ZONE_TEMPERATURE
 #define HA_ZONE_LAST  HA_ZONE_CLIMATE
 
@@ -75,6 +79,15 @@ int32_t ha_parse_centi(const char *s, size_t len);
 
 /* A serial as it may go into a topic: 4-15 letters and digits. */
 bool ha_serial_ok(const char *serial, size_t len);
+
+/* The fault word as freedo names it: "ok", the valve's state code when it
+ * has one ("notMounted", "lowVoltage", ...), else the first flag
+ * ("noNeighbour", "storeWrite", ...), else "unknown". */
+const char *ha_fault_name(uint32_t word);
+/* Whether the word holds a fault or a device warning: a state code, a store
+ * or stack flag, or a bit freedo does not know. The radio link warnings
+ * (noNeighbour, noConfigAnswer) are not problems, as freedo rates them. */
+bool ha_fault_problem(uint32_t word);
 
 /* Copies the fields present in from into into. */
 void ha_merge(struct tado_report *into, const struct tado_report *from);

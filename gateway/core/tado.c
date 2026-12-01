@@ -230,8 +230,13 @@ bool tado_report_decode(const uint8_t *body, size_t len, struct tado_report *r)
         const uint8_t *v = &body[i + 3];
         uint32_t u = get_be(v, n);
         i += 3 + n;
+        if (tag == 0x01a3 && n == 4) {
+            r->fault = u;
+            r->fields |= TADO_FAULT;
+            continue;
+        }
         if (n == 0 || n > 2)
-            continue; /* every known tag is 1 or 2 bytes */
+            continue; /* every other known tag is 1 or 2 bytes */
         switch (tag) {
         case 0x012d: r->temperature = (int16_t)u; r->fields |= TADO_TEMPERATURE; break;
         case 0x012e: r->temperature_raw = (int16_t)u; r->fields |= TADO_TEMPERATURE_RAW; break;
@@ -245,6 +250,8 @@ bool tado_report_decode(const uint8_t *body, size_t len, struct tado_report *r)
         case 0x6260: r->overlay_on = u != 0; r->fields |= TADO_OVERLAY_ON; break;
         case 0x6280: r->overlay_setpoint = (uint16_t)u; r->fields |= TADO_OVERLAY_SETPOINT; break;
         case 0x61e0: r->on = u != 0; r->fields |= TADO_ON; break;
+        case 0x01fa: r->calibration = (uint8_t)u; r->fields |= TADO_CALIBRATION; break;
+        case 0x01fb: r->calibration_error = (uint8_t)u; break; /* comes with 01fa */
         default: break;
         }
     }

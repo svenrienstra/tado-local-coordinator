@@ -136,7 +136,21 @@ enum tado_report_field {
     TADO_OVERLAY_ON = 1u << 9,       /* 6260 */
     TADO_OVERLAY_SETPOINT = 1u << 10, /* 6280, centi-C */
     TADO_ON = 1u << 11,              /* 61e0: the zone's own program is on */
+    TADO_FAULT = 1u << 12,           /* 01a3 of d/<serial>/err: the fault word, 0 none */
+    TADO_CALIBRATION = 1u << 13,     /* 01fa (state) with 01fb (error) of d/<serial>/mnt */
 };
+
+/* The fault word (freedo PROTOCOL.md, d/<serial>/err): flags, and in bits 11-15 the
+ * state code of the valve's motor (8 not mounted, 5/7/13 low voltage, ...). */
+#define TADO_FAULT_NO_NEIGHBOUR   0x02u
+#define TADO_FAULT_STORE_WRITE    0x04u
+#define TADO_FAULT_CONFIG_WRITE   0x08u
+#define TADO_FAULT_NO_CONFIG      0x80u
+#define TADO_FAULT_STACK_LOW      0x100000u
+#define TADO_FAULT_IGNORED        0x200000u
+#define TADO_FAULT_CODE(word)     (((word) >> 11) & 0x1fu)
+/* 01fa: 0 idle (waiting to be mounted), 1 started, 2 done, 3 failed. */
+enum tado_calibration { TADO_CALIB_IDLE, TADO_CALIB_STARTED, TADO_CALIB_DONE, TADO_CALIB_FAILED };
 
 struct tado_report {
     uint32_t fields; /* enum tado_report_field bits present */
@@ -146,6 +160,8 @@ struct tado_report {
     uint16_t setpoint, overlay_setpoint;
     uint8_t overlay;
     bool overlay_on, on;
+    uint32_t fault;
+    uint8_t calibration, calibration_error; /* 01fa, 01fb */
 };
 
 /* Decodes the known tags of a report body; others are skipped. False for a

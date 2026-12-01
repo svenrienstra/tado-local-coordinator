@@ -935,6 +935,17 @@ static void a_valves_child_lock(void)
     CHECK(last_on("homeassistant/switch/tado_VA2677554432/child_lock/config") != NULL);
     CHECK(strstr(last_on("tado/device/VA2677554432/state"), "\"child_lock\":false"));
 
+    /* Its fault word: off its radiator, as a valve reports after a reset. */
+    static const uint8_t err[] = {0x01, 0xa3, 0x04, 0x00, 0x00, 0x40, 0x00};
+    struct coap_msg report = {.type = COAP_CON, .code = COAP_PUT, .mid = 0x3703, .payload = err,
+                              .payload_len = sizeof err};
+    coap_add_path(&report, "d/VA2677554432/err");
+    device_sends_coap(&report, 0x8f, 0x4fff);
+    CHECK(a_job_within(jobs)); /* its 2.04 */
+    CHECK(strstr(last_on("tado/device/VA2677554432/state"), "\"status\":\"notMounted\",\"problem\":true"));
+    CHECK(last_on("homeassistant/binary_sensor/tado_VA2677554432/problem/config") != NULL);
+    CHECK(last_on("homeassistant/sensor/tado_VA2677554432/status/config") != NULL);
+
     gateway_command(&gw, "tado/device/VA2677554432/lock/set", "MAYBE", 5, false);
     gateway_command(&gw, "tado/device/VA9999999999/lock/set", "ON", 2, false);
     CHECK(!d->d.locked && logged("tado/device/VA9999999999/lock/set refused"));

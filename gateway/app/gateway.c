@@ -291,7 +291,7 @@ static void publish_device(struct gateway *g, struct gateway_device *dev)
     if (!d->serial[0])
         return;
     uint32_t fresh = ha_device_entities(d) & ~dev->discovered;
-    for (int e = 0; e <= HA_CHILD_LOCK; e++)
+    for (int e = 0; e <= HA_DEVICE_LAST; e++)
         if ((fresh & 1u << e) &&
             ha_device_discovery(g->topic, sizeof g->topic, g->payload, sizeof g->payload, d->serial, e))
             publish(g);
