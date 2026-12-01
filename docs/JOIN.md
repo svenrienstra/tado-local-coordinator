@@ -188,11 +188,16 @@ heat source of circuit 1, every room's zone names it, it gets its document in
 no room too (it reports nothing before that), and the boiler shows on its
 device in Home Assistant.
 
-1. **Read its Config Menu ID first**, before any reset: the button for 3 s and
-   release, wait for the installer menu, step to the Config Menu ID and note
-   it (Vaillant on eBUS: `D07` in tado's installer tables). Leave without
-   saving. A factory reset sets the boiler interface back to the relay
-   (`R01`), and the boiler then gets no demand.
+1. **Read its Config Menu ID first**, before any reset. tado's installer
+   manual (Wired Smart Thermostat V3+, version 3.2, step 5): the button for
+   3 s and release, three times; wait while the installer menu loads; the
+   next screen selects the Config Menu ID (E), then `HC01`, hot water
+   control, `EK`, and "Save configuration" (F-J). Vaillant eBUS is `D07`, or
+   `D05` with a VRC 430/470; the factory default is Relay (`R01`). Note the ID
+   shown at E and go no further: the manual does not say how to leave
+   without saving (untested: wait for the menu to time out). A factory reset
+   puts the boiler interface back to Relay, and the boiler then gets no
+   demand.
 2. **Open the gateway's pair window**, then reset the thermostat's pairing as
    tado describes it: the button for 3 s (two chain links), release, the
    button for 3 s again (spanner and screwdriver), step to the joined links

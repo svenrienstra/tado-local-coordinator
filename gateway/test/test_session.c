@@ -772,6 +772,25 @@ static void a_thermostat_gets_a_document_with_a_valid_module_only(void)
     CHECK(n_sent == before);
 }
 
+/* The largest zone document there is, four valves and the heat source
+ * outside them, every EUI byte non-zero (the URIs at their longest), fits the
+ * session's buffer. */
+static void the_largest_zone_document_fits(void)
+{
+    struct tado_zone_member m[SESSION_MAX_MEMBERS];
+    for (size_t i = 0; i < SESSION_MAX_MEMBERS; i++) {
+        m[i].valve = true;
+        for (size_t k = 0; k < 8; k++)
+            m[i].eui[k] = (uint8_t)(0xa1 + 0x11 * i + k);
+    }
+    static const uint8_t source[8] = {0xfe, 0xdc, 0xba, 0x98, 0x76, 0xc5, 0x1b, 0x99};
+    static uint8_t doc[SESSION_MAX_DOCUMENT];
+    size_t n = tado_zone_document(doc, sizeof doc, &(struct tado_zone_doc){.members = m, .n_members = SESSION_MAX_MEMBERS,
+                                                                          .heat_source = source, .circuit = TADO_CIRCUIT});
+    CHECK(n > 0 && n <= SESSION_MAX_DOCUMENT);
+    printf("largest zone document: %zu of %d bytes\n", n, SESSION_MAX_DOCUMENT);
+}
+
 /* With no thermostat the zone documents stay as they were: no circuit, no
  * heat source (the documents that ran on the bench). */
 static void without_a_thermostat_a_zone_has_no_circuit(void)
@@ -1853,6 +1872,7 @@ void run_session_tests(void)
     serves_a_thermostat_installation_as_freedo_does();
     a_thermostat_gets_a_document_with_a_valid_module_only();
     without_a_thermostat_a_zone_has_no_circuit();
+    the_largest_zone_document_fits();
     a_thermostat_gets_its_circuit_schedule_and_reread();
     forwards_a_zones_traffic_to_and_from_the_heat_source();
     writes_a_valves_child_lock();
