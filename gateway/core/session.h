@@ -37,10 +37,10 @@
 #define SESSION_TX_DONE_TIMEOUT_MS   5000u
 /* How long an answer is kept for a repeated request (same device and MID). */
 #define SESSION_ANSWER_LIFETIME_MS   60000u
-/* How long a zone state write waits for the device's ACK before going again. */
-#define SESSION_ZONE_WRITE_TIMEOUT_MS 10000u
+/* How long a write to a device waits for its ACK before going again. */
+#define SESSION_WRITE_TIMEOUT_MS     10000u
 /* RFC 7252 MAX_RETRANSMIT: the first write and up to four repeats. */
-#define SESSION_ZONE_WRITE_ATTEMPTS  5
+#define SESSION_WRITE_ATTEMPTS       5
 /* An hour, as the tado app offers for a manual change. */
 #define SESSION_DEFAULT_OVERLAY_MS   3600000u
 #define SESSION_DEFAULT_SETPOINT     1800 /* centi-degrees C */
@@ -111,6 +111,22 @@ struct session_answer {
     uint8_t packet[SESSION_MAX_PACKET];
 };
 
+/* A CON write to a sleeping device, on its channel sample, repeated until it
+ * ACKs. While its frame still waits on the CC1312, a newer packet is not
+ * queued as well: it goes when that frame left, so a burst of changes costs
+ * the device one wake-up, with the newest. */
+struct session_write {
+    bool writing;                   /* waiting for the device's ACK */
+    uint8_t dst[8];
+    uint16_t mid;
+    int handle;                     /* the frame still on the CC1312, or -1 */
+    bool newer;                     /* packet changed while that frame waits: send on its TX_DONE */
+    uint8_t attempts;
+    uint32_t sent_ms;
+    uint8_t len;
+    uint8_t packet[SESSION_MAX_PACKET];
+};
+
 struct session_zone {
     bool used;
     uint8_t zone;
@@ -123,15 +139,7 @@ struct session_zone {
     uint16_t overlay_setpoint;
     /* Compared as elapsed time: any length < 2^32 ms; 0 lasts until changed. */
     uint32_t overlay_start_ms, overlay_for_ms;
-    /* The write that ends an overlay, until the device ACKs it. */
-    bool writing;
-    uint16_t write_mid;
-    int write_handle;               /* the write's frame still on the CC1312, or -1 */
-    bool write_newer;               /* write_packet changed while that frame waits: send on its TX_DONE */
-    uint8_t write_attempts;
-    uint32_t write_sent_ms;
-    uint8_t write_len;
-    uint8_t write_packet[SESSION_MAX_PACKET];
+    struct session_write write;     /* the zone state, to its owner */
 };
 
 struct session {

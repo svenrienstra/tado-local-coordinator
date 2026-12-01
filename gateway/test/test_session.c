@@ -805,10 +805,10 @@ static void repeats_an_unacknowledged_zone_write_under_its_mid_then_gives_up(voi
     session_tick(&s, now);
     uint16_t mid = coap_of((size_t)unicast(1)).mid;
     for (int i = 0; i < 10; i++) {
-        now += SESSION_ZONE_WRITE_TIMEOUT_MS;
+        now += SESSION_WRITE_TIMEOUT_MS;
         session_tick(&s, now);
     }
-    CHECK(unicasts() == 1 + SESSION_ZONE_WRITE_ATTEMPTS);
+    CHECK(unicasts() == 1 + SESSION_WRITE_ATTEMPTS);
     for (size_t i = 1; i < unicasts(); i++)
         CHECK(coap_of((size_t)unicast(i)).mid == mid);
 }
@@ -1012,7 +1012,7 @@ static void writes_a_new_setpoint_to_the_owner(void)
 
     struct coap_msg a = ack(write.mid, COAP_CODE(2, 5));
     from_joiner(&s, false, &a);
-    now += SESSION_ZONE_WRITE_TIMEOUT_MS;
+    now += SESSION_WRITE_TIMEOUT_MS;
     session_tick(&s, now);
     CHECK(unicasts() == 3); /* acknowledged: not again */
 
@@ -1034,7 +1034,7 @@ static void writes_a_new_setpoint_to_the_owner(void)
     CHECK_BYTES(w2.payload, w2.payload_len, want, wn);
     struct coap_msg a2 = ack(w2.mid, COAP_CODE(2, 4));
     from_joiner(&s, false, &a2);
-    now += SESSION_ZONE_WRITE_TIMEOUT_MS;
+    now += SESSION_WRITE_TIMEOUT_MS;
     session_tick(&s, now);
     CHECK(unicasts() == 5); /* the newest was ACKed; the older MID is not repeated */
 

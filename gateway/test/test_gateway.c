@@ -966,7 +966,7 @@ static void a_room_whose_device_does_not_confirm_goes_unavailable(void)
     size_t en = home_state(echo, sizeof echo, 2100, -1);
     struct coap_msg put = {.type = COAP_CON, .code = COAP_PUT, .mid = 0x3601, .payload = echo, .payload_len = en};
     coap_add_path(&put, "z/s");
-    gw.session.zones[0].writing = false; /* its ACKs were lost: the gateway gave up */
+    gw.session.zones[0].write.writing = false; /* its ACKs were lost: the gateway gave up */
     device_sends_coap(&put, 0x74, 0x3200);
     run(1);
     CHECK(strstr(last_on("tado/zone/11/state"), "\"target\":21.00,\"confirmed\":true") &&

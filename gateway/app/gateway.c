@@ -309,7 +309,7 @@ static struct ha_target target_of(struct gateway *g, struct gateway_room *r)
     const struct session_zone *z = session_zone(&g->session, r->zone);
     /* Off is confirmed by a report that says off (61e0=0, no overlay on). */
     bool reported_off = (r->r.fields & TADO_ON) && !r->r.on && !(r->r.overlay && r->r.overlay_on);
-    t.confirmed = !z->writing && (t.on ? ha_reported_setpoint(&r->r, &reported) && reported == t.setpoint : reported_off);
+    t.confirmed = !z->write.writing && (t.on ? ha_reported_setpoint(&r->r, &reported) && reported == t.setpoint : reported_off);
     if (t.confirmed) {
         r->unconfirmed = false;
     } else if (!r->unconfirmed) {
@@ -679,7 +679,7 @@ bool gateway_set_setpoint(struct gateway *g, uint8_t zone, uint16_t centi)
         notice(g, "room %s: %u.%02u C until changed, while away", r->name, centi / 100u, centi % 100u);
         return true;
     }
-    if (r->setpoint == centi && (!z || (!z->overlay && !z->writing)))
+    if (r->setpoint == centi && (!z || (!z->overlay && !z->write.writing)))
         return true; /* the device has it already: no wake-up for nothing */
     if (r->setpoint != centi) {
         r->setpoint = centi;

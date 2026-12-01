@@ -106,7 +106,7 @@ bool session_set_zone(struct session *s, uint8_t zone, const uint8_t owner[8])
     z->used = true;
     z->zone = zone;
     memcpy(z->owner, owner, 8);
-    z->write_handle = -1;
+    z->write.handle = -1;
     return true;
 }
 
@@ -426,7 +426,7 @@ static void on_device_overlay(struct session *s, const uint8_t device[8], const 
         say(s, "overlay on zone %u: malformed TLVs", zone);
         return;
     }
-    z->writing = false; /* the device's word is newer than ours */
+    z->write.writing = false; /* the device's word is newer than ours */
     if ((r.fields & TADO_OVERLAY) && r.overlay == 0) {
         z->overlay = false;
         say(s, "zone %u: the device ended its overlay", zone);
@@ -444,19 +444,65 @@ static void on_device_overlay(struct session *s, const uint8_t device[8], const 
     }
 }
 
-static void send_zone_write(struct session *s, struct session_zone *z, uint32_t now)
+/* --- writes to sleeping devices (struct session_write) ---------------------- */
+
+static void write_send(struct session *s, struct session_write *w, uint32_t now)
 {
-    z->write_attempts++;
-    z->write_sent_ms = now;
-    z->write_newer = false;
-    z->write_handle = send(s, true, z->owner, LINK_TX_TRAIN_ANCHORED, z->write_packet, z->write_len);
+    w->attempts++;
+    w->sent_ms = now;
+    w->newer = false;
+    w->handle = send(s, true, w->dst, LINK_TX_TRAIN_ANCHORED, w->packet, w->len);
+}
+
+/* Sends w, whose dst, mid, packet and len the caller just set. */
+static void write_start(struct session *s, struct session_write *w, uint32_t now)
+{
+    w->writing = true;
+    w->attempts = 0;
+    if (w->handle >= 0 && !elapsed(now, w->sent_ms, SESSION_TX_DONE_TIMEOUT_MS))
+        w->newer = true;
+    else
+        write_send(s, w, now);
+}
+
+/* Repeats w when its ACK is overdue; true when it gave up after the last
+ * attempt (w->writing is false then). */
+static bool write_repeat(struct session *s, struct session_write *w, uint32_t now)
+{
+    if (w->newer && elapsed(now, w->sent_ms, SESSION_TX_DONE_TIMEOUT_MS)) {
+        write_send(s, w, now); /* its TX_DONE was lost: the newest goes anyway */
+        return false;
+    }
+    if (!w->writing || w->newer || !elapsed(now, w->sent_ms, SESSION_WRITE_TIMEOUT_MS))
+        return false;
+    if (w->attempts >= SESSION_WRITE_ATTEMPTS) {
+        w->writing = false;
+        return true;
+    }
+    write_send(s, w, now);
+    return false;
+}
+
+static void write_tx_done(struct session *s, struct session_write *w, int handle, uint32_t now)
+{
+    if (w->handle != handle)
+        return;
+    w->handle = -1;
+    if (w->newer)
+        write_send(s, w, now);
+}
+
+/* An ACK from src to w: true, and w is done. */
+static bool write_acked(struct session_write *w, const uint8_t src[8], const struct coap_msg *m)
+{
+    if (!w->writing || m->type != COAP_ACK || w->mid != m->mid || memcmp(w->dst, src, 8) != 0)
+        return false;
+    w->writing = false;
+    return true;
 }
 
 /* Writes the zone's state to its owner, under a new MID; end_overlay drops
- * the overlay first, marker sets 6440. While the last write's frame still
- * waits on the CC1312 for the device's sample, it is not queued again: it
- * goes when that frame left, so a burst of changes costs the device one
- * wake-up, with the newest. */
+ * the overlay first, marker sets 6440. */
 static void write_zone(struct session *s, struct session_zone *z, uint32_t now, const char *why, bool end_overlay,
                        bool marker)
 {
@@ -471,15 +517,12 @@ static void write_zone(struct session *s, struct session_zone *z, uint32_t now, 
         say(s, "zone %u: %s, writing off to its owner", z->zone, why);
     uint8_t state[64];
     size_t sn = tado_zone_block(state, sizeof state, &b);
-    z->write_mid = s->next_mid++;
-    z->write_len = (uint8_t)tado_zone_state_write(z->write_packet, sizeof z->write_packet, z->zone, state, sn,
-                                                  z->write_mid, s->coordinator, z->owner);
-    z->writing = true;
-    z->write_attempts = 0;
-    if (z->write_handle >= 0 && !elapsed(now, z->write_sent_ms, SESSION_TX_DONE_TIMEOUT_MS))
-        z->write_newer = true;
-    else
-        send_zone_write(s, z, now);
+    struct session_write *w = &z->write;
+    memcpy(w->dst, z->owner, 8);
+    w->mid = s->next_mid++;
+    w->len = (uint8_t)tado_zone_state_write(w->packet, sizeof w->packet, z->zone, state, sn, w->mid, s->coordinator,
+                                            z->owner);
+    write_start(s, w, now);
 }
 
 bool session_write_zone(struct session *s, uint8_t zone, uint32_t now)
@@ -556,19 +599,9 @@ static void repeat_zone_writes(struct session *s, uint32_t now)
     char e[17];
     for (size_t i = 0; i < SESSION_MAX_ZONES; i++) {
         struct session_zone *z = &s->zones[i];
-        if (z->used && z->write_newer && elapsed(now, z->write_sent_ms, SESSION_TX_DONE_TIMEOUT_MS)) {
-            send_zone_write(s, z, now); /* its TX_DONE was lost: the newest goes anyway */
-            continue;
-        }
-        if (!z->used || !z->writing || z->write_newer || !elapsed(now, z->write_sent_ms, SESSION_ZONE_WRITE_TIMEOUT_MS))
-            continue;
-        if (z->write_attempts >= SESSION_ZONE_WRITE_ATTEMPTS) {
+        if (z->used && write_repeat(s, &z->write, now))
             say(s, "zone %u state write: no ACK from %s after %u attempts; it reads the state again within 20 min",
-                 z->zone, eui_str(z->owner, e), z->write_attempts);
-            z->writing = false;
-            continue;
-        }
-        send_zone_write(s, z, now);
+                 z->zone, eui_str(z->owner, e), z->write.attempts);
     }
 }
 
@@ -615,8 +648,7 @@ static void on_coap(struct session *s, const struct link_event *ev, const struct
 
     for (size_t i = 0; m.type == COAP_ACK && i < SESSION_MAX_ZONES; i++) {
         struct session_zone *z = &s->zones[i];
-        if (z->used && z->writing && z->write_mid == m.mid && memcmp(z->owner, src, 8) == 0) {
-            z->writing = false;
+        if (z->used && write_acked(&z->write, src, &m)) {
             say(s, "zone %u state write: %u.%02u from %s", z->zone, m.code >> 5, m.code & 0x1f, eui_str(src, e));
             return;
         }
@@ -725,14 +757,9 @@ static void on_tx_done(struct session *s, const struct link_event *ev, uint32_t 
     for (size_t i = 0; i < SESSION_MAX_ANSWERS; i++)
         if (s->answers[i].used && s->answers[i].handle == handle)
             s->answers[i].handle = -1;
-    for (size_t i = 0; i < SESSION_MAX_ZONES; i++) {
-        struct session_zone *z = &s->zones[i];
-        if (!z->used || z->write_handle != handle)
-            continue;
-        z->write_handle = -1;
-        if (z->write_newer)
-            send_zone_write(s, z, now);
-    }
+    for (size_t i = 0; i < SESSION_MAX_ZONES; i++)
+        if (s->zones[i].used)
+            write_tx_done(s, &s->zones[i].write, handle, now);
     if (handle == s->ra_handle) {
         ra_ended(s, now);
     } else if (handle == s->pair_handle) {
