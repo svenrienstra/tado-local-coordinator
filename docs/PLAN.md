@@ -523,6 +523,32 @@ read the new zone document: hourly, or at a restart) and, at 19 C, showed the
 sensor's 20.25 C as the room's and 0 % demand while its own reading was
 18.15 C.
 
+**Where a device sends its zone traffic (2026-12-01/02, sensor and valve).**
+A device keeps a list of targets for its zone-plane pushes (`z/s?lid=N`,
+`z/p?lid=N`):
+- the peers of its zone document: replaced when the device reloads its zone
+  peers, which it does on a write of its config (`PUT d/config`, valve and
+  sensor both answer `2.04` and reread both documents) or on a changed
+  `d/config` (`2.05`); an unchanged one (`2.03`) keeps the old peers, across a
+  restart too. The bench capture of 2026-11-17 shows a tado valve dropping
+  out right after a `2.05`; here a stale member was dropped at once after a
+  config write. The gateway now writes the config to every valve and sensor
+  of the rooms a device moves between.
+- a heat source named in the zone document (circuit and heat source): tried
+  for one night with the gateway as zone 1's heat source; the sensor then also
+  sent its `z/s` to us, not its `z/p`. Reverted: not verified behaviour.
+- **the commercial bridge** (`f9e3…`), for both `z/s` and `z/p`: in neither
+  document, and kept across a restart, a factory reset (sensor by its menu,
+  valve by its button), config writes and new zone documents. Its origin is
+  not known. The copy reaches the gateway anyway (the frame is addressed to us
+  at the MAC level), which answers it as the bridge did; so it stays the
+  coordinator's and is never forwarded or dropped. Untried: answering it with
+  an error or RST (the room temperature is read from it, `4060`).
+
+The gateway also answers a device's Echo Request and its Neighbor Solicitation
+for our address, as the bridge does (freedo `icmp.go`); after a restart the
+sensor sent us an Echo Request. And it can restart a device (`d/reboot`).
+
 **The wall thermostat's interface module id** (tag `015d`), from freedo issue
 #37 and freedo `PROTOCOL.md` ("interface module"). The id selects the boiler
 interface the thermostat runs; a full factory reset writes it to 0, and the
