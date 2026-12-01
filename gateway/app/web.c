@@ -245,7 +245,9 @@ static int devices(struct gateway *g, const char *rest, const char *body, size_t
     char value[8];
     if (*rest++ != '/' || !eui_parse(rest, strlen(rest), eui) || !gateway_device(g, eui))
         return answer(o, 404, "no such device");
-    bool lock = false, config = false;
+    bool lock = false, config = false, reboot = false;
+    if (form_flag(body, len, "reboot", &reboot) == WEB_FIELD_OK && reboot)
+        return gateway_reboot(g, eui) ? ok(o) : answer(o, 409, "reboot: busy");
     if (form_flag(body, len, "config", &config) == WEB_FIELD_OK && config)
         return gateway_write_config(g, eui) ? ok(o) : answer(o, 409, "config: not a valve in a room, or busy");
     enum web_field locking = form_flag(body, len, "lock", &lock);

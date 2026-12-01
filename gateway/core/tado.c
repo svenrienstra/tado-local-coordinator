@@ -457,6 +457,19 @@ size_t tado_config_write(uint8_t *out, size_t cap, const uint8_t *doc, size_t do
     return datagram(out, cap, &m, TADO_BRIDGE_PORT, LOWPAN_COAP_PORT, coordinator, device);
 }
 
+size_t tado_reboot_request(uint8_t *out, size_t cap, uint8_t zone, uint16_t mid, const uint8_t coordinator[8],
+                           const uint8_t device[8])
+{
+    static const uint8_t port[2] = {0xff, 0xff};
+    char query[8];
+    int qn = snprintf(query, sizeof query, "id=%u", zone);
+    struct coap_msg m = {.type = COAP_CON, .code = COAP_POST, .mid = mid};
+    coap_add_option(&m, COAP_OPT_URI_PORT, port, 2);
+    coap_add_path(&m, "d/reboot");
+    coap_add_option(&m, COAP_OPT_URI_QUERY, query, (size_t)qn);
+    return datagram(out, cap, &m, TADO_BRIDGE_PORT, LOWPAN_COAP_PORT, coordinator, device);
+}
+
 size_t tado_lock_write(uint8_t *out, size_t cap, bool locked, uint16_t mid, const uint8_t coordinator[8],
                        const uint8_t device[8])
 {

@@ -222,6 +222,12 @@ size_t tado_lock_write(uint8_t *out, size_t cap, bool locked, uint16_t mid, cons
 size_t tado_config_write(uint8_t *out, size_t cap, const uint8_t *doc, size_t doc_len, uint16_t mid,
                          const uint8_t coordinator[8], const uint8_t device[8]);
 
+/* CON POST d/reboot?id=<zone> from port 4005, Uri-Port ffff, no payload, as
+ * freedo's BuildRebootCoAP: the device resets about 5 s later and joins
+ * again with its stored key (freedo PROTOCOL.md). */
+size_t tado_reboot_request(uint8_t *out, size_t cap, uint8_t zone, uint16_t mid, const uint8_t coordinator[8],
+                           const uint8_t device[8]);
+
 /* CON PUT z/s?id=<zone> from port 4005, Uri-Port ffff, Content-Format 42. */
 size_t tado_zone_state_write(uint8_t *out, size_t cap, uint8_t zone, const uint8_t *state, size_t state_len,
                              uint16_t mid, const uint8_t coordinator[8], const uint8_t device[8]);

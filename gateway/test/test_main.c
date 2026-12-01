@@ -387,6 +387,25 @@ static void test_config_write_as_freedo_builds_it(void)
     CHECK_BYTES(o.payload, o.payload_len, f.payload, f.payload_len);
 }
 
+/* d/reboot as freedo's BuildRebootCoAP sends it, but the token. */
+static void test_reboot_as_freedo_builds_it(void)
+{
+    const struct vec *vec = V("reboot.coap");
+    struct lowpan_datagram fd, od;
+    struct coap_msg f, o;
+    CHECK(lowpan_parse(vec->data, vec->len, V("in.coord_eui")->data, V("in.joiner_eui")->data, &fd) &&
+          coap_decode(fd.payload, fd.payload_len, &f));
+    uint8_t ours[MAC_UNICAST_MAX_PACKET];
+    size_t n = tado_reboot_request(ours, sizeof ours, 11, f.mid, V("in.coord_eui")->data, V("in.joiner_eui")->data);
+    CHECK(n > 0 && lowpan_parse(ours, n, V("in.coord_eui")->data, V("in.joiner_eui")->data, &od) &&
+          coap_decode(od.payload, od.payload_len, &o));
+    CHECK(o.type == f.type && o.code == f.code && o.mid == f.mid && o.tkl == 0 && o.n_options == f.n_options);
+    for (size_t i = 0; i < o.n_options && i < f.n_options; i++)
+        CHECK(o.options[i].number == f.options[i].number && o.options[i].len == f.options[i].len &&
+              memcmp(o.options[i].value, f.options[i].value, o.options[i].len) == 0);
+    CHECK(o.payload_len == 0 && f.payload_len == 0);
+}
+
 static void test_tado_zone_blocks_as_freedo_writes_them(void)
 {
     /* Away at an away temperature, away and off, and home again: target changes. */
@@ -696,6 +715,7 @@ int main(int argc, char **argv)
     check_lock_write("lock.on", true);
     check_lock_write("lock.off", false);
     test_config_write_as_freedo_builds_it();
+    test_reboot_as_freedo_builds_it();
     test_tado_documents_as_freedo_serves_them();
     test_tado_zone_documents_as_freedo_builds_them();
     test_tado_thermostat_module_ids();

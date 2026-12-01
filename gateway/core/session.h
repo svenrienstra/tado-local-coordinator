@@ -186,7 +186,7 @@ struct session {
     /* PUT d/lock and d/config, one slot per device and kind; a slot is free
      * when it is not writing and has no frame on the CC1312. */
     struct session_device_write {
-        enum session_write_kind { SESSION_WRITE_LOCK, SESSION_WRITE_CONFIG } kind;
+        enum session_write_kind { SESSION_WRITE_LOCK, SESSION_WRITE_CONFIG, SESSION_WRITE_REBOOT } kind;
         struct session_write w;
     } device_writes[SESSION_MAX_DEVICE_WRITES];
     uint8_t doc[SESSION_MAX_DOCUMENT]; /* the document a GET is answered from */
@@ -258,6 +258,11 @@ bool session_write_lock(struct session *s, const uint8_t device[8], uint32_t now
  * never for anything else. False when the device owns no zone (no document)
  * or every slot is busy. */
 bool session_write_config(struct session *s, const uint8_t device[8], bool valve, uint32_t now_ms);
+
+/* Restarts the device: POST d/reboot?id=<zone> (tado_reboot_request) on its
+ * next sample, repeated until it ACKs. It joins again with its key. False
+ * when every slot is busy. */
+bool session_reboot(struct session *s, const uint8_t device[8], uint8_t zone, uint32_t now_ms);
 
 /* A manual setpoint the zone holds over its program until changed (a new
  * setpoint ends it, session_write_zone). */

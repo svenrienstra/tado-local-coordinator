@@ -206,6 +206,11 @@ bool gateway_set_lock(struct gateway *g, const uint8_t eui[8], bool on);
  * no free slot. */
 bool gateway_write_config(struct gateway *g, const uint8_t eui[8]);
 
+/* Restarts a device (d/reboot): it joins again with its key, reads its
+ * config and documents afresh (by hand, the page's API). False for no such
+ * device or no free slot. */
+bool gateway_reboot(struct gateway *g, const uint8_t eui[8]);
+
 /* Puts a joined device in a room (zone 0: none), with up to
  * SESSION_MAX_MEMBERS per room: the one that measures it best owns it (the
  * wall thermostat, a sensor, a valve), the others follow it. False when the

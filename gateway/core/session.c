@@ -554,7 +554,7 @@ static bool write_acked(struct session_write *w, const uint8_t src[8], const str
     return true;
 }
 
-static const char *const WRITE_KIND[] = {"child lock", "config"};
+static const char *const WRITE_KIND[] = {"child lock", "config", "reboot"};
 
 /* The device's slot of this kind, or a free one; NULL when all are busy. */
 static struct session_write *device_write(struct session *s, const uint8_t device[8], enum session_write_kind kind)
@@ -607,6 +607,20 @@ bool session_write_config(struct session *s, const uint8_t device[8], bool valve
         say(s, "config for %s does not fit one frame: not written", eui_str(device, e));
         return false;
     }
+    write_start(s, w, now);
+    return true;
+}
+
+bool session_reboot(struct session *s, const uint8_t device[8], uint8_t zone, uint32_t now)
+{
+    struct session_write *w = device_write(s, device, SESSION_WRITE_REBOOT);
+    if (!w)
+        return false;
+    char e[17];
+    say(s, "reboot: asking %s to restart", eui_str(device, e));
+    memcpy(w->dst, device, 8);
+    w->mid = s->next_mid++;
+    w->len = (uint8_t)tado_reboot_request(w->packet, sizeof w->packet, zone, w->mid, s->coordinator, device);
     write_start(s, w, now);
     return true;
 }

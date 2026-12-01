@@ -887,6 +887,16 @@ bool gateway_set_lock(struct gateway *g, const uint8_t eui[8], bool on)
     return true;
 }
 
+bool gateway_reboot(struct gateway *g, const uint8_t eui[8])
+{
+    struct gateway_device *d = gateway_device(g, eui);
+    if (!d || !session_reboot(&g->session, eui, d->zone, now(g)))
+        return false;
+    char e[17];
+    notice(g, "%s: asked to restart", d->d.serial[0] ? d->d.serial : eui_str(eui, e));
+    return true;
+}
+
 bool gateway_write_config(struct gateway *g, const uint8_t eui[8])
 {
     struct gateway_device *d = gateway_device(g, eui);

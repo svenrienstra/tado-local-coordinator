@@ -24,7 +24,8 @@
  *   POST /api/rooms/<zone>/delete     its devices go to no room
  *   POST /api/devices/<eui>           zone=<zone>: puts it in a room, 0: none;
  *                                     lock=1|0: a valve's child lock;
- *                                     config=1: writes a valve its config
+ *                                     config=1: writes a valve its config;
+ *                                     reboot=1: restarts the device
  *
  * Bodies are form-encoded (application/x-www-form-urlencoded); answers are
  * JSON, {"error": "..."} with a 4xx status when refused. */

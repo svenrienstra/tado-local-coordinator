@@ -1086,6 +1086,12 @@ static void no_child_lock_on_a_sensor(void)
     static char out[256];
     CHECK(web("POST", "/api/devices/0bb1cefa07c51b00", "lock=1", out, sizeof out) == 409);
     CHECK(web("POST", "/api/devices/0bb1cefa07c51b00", "config=1", out, sizeof out) == 409); /* not a valve */
+    /* A restart, by hand: POST d/reboot?id=11 on its sample. */
+    int jobs_before = jobs;
+    CHECK(web("POST", "/api/devices/0bb1cefa07c51b00", "reboot=1", out, sizeof out) == 200);
+    CHECK(a_job_within(jobs_before) && logged("SU2922080256: asked to restart"));
+    struct coap_msg r;
+    CHECK(radio_job_coap(network_key(), &r) && r.code == COAP_POST && coap_path_is(&r, "d/reboot"));
     gateway_command(&gw, "tado/device/SU2922080256/lock/set", "ON", 2, false);
     CHECK(logged("lock/set refused") && !gateway_device(&gw, device())->d.locked);
     CHECK(last_on("homeassistant/switch/tado_SU2922080256/child_lock/config") == NULL);

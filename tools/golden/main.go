@@ -125,6 +125,10 @@ func main() {
 	put("config.write", must(tado.BuildConfigWriteCoAP(append(doc, tado.TLV{Tag: "015a", Val: h.Sum(nil)}),
 		0x0a0a, []byte{0x0a}, coordEUI, joinerEUI)))
 
+	// The d/reboot request (POST d/reboot?id=11): the tests compare it but the
+	// token.
+	put("reboot.coap", must(tado.BuildRebootCoAP(11, 0x0b0b, []byte{0x0b}, coordEUI, joinerEUI)))
+
 	thermostatDocuments()
 }
 
