@@ -8,6 +8,7 @@ package main
 import (
 	"encoding/hex"
 	"fmt"
+	"hash/fnv"
 	"net/netip"
 	"strconv"
 	"time"
@@ -104,6 +105,25 @@ func main() {
 	// but the token, which freedo draws and the gateway leaves out.
 	put("lock.on", must(tado.BuildChildLockCoAP(true, 0x0808, []byte{0x08}, coordEUI, joinerEUI)))
 	put("lock.off", must(tado.BuildChildLockCoAP(false, 0x0809, []byte{0x09}, coordEUI, joinerEUI)))
+
+	// A valve's d/config write: its document (home 4242, owner of zone 11,
+	// interface module 112) closed by 015a, the document's FNV-1a 64, as the
+	// bridge writes it. The tests compare it but the token.
+	doc := []tado.TLV{
+		{Tag: "0143", Val: []byte{0x00}}, {Tag: "015d", Val: []byte{0x00, 0x70}},
+		{Tag: "015c", Val: []byte{0x00, 0x00, 0x10, 0x92}}, {Tag: "02b3", Val: []byte{0x00}},
+		{Tag: "021a", Val: []byte{0x00, 0x00}}, {Tag: "0149", Val: []byte{0x00}},
+		{Tag: "015e", Val: []byte{0x0d, 0x0b}}, {Tag: "0158", Val: []byte{0x02, 0x00}},
+	}
+	var docBody []byte
+	for _, t := range doc {
+		docBody = append(docBody, t.Encode()...)
+	}
+	h := fnv.New64a()
+	h.Write(docBody)
+	put("config.valve_doc", docBody)
+	put("config.write", must(tado.BuildConfigWriteCoAP(append(doc, tado.TLV{Tag: "015a", Val: h.Sum(nil)}),
+		0x0a0a, []byte{0x0a}, coordEUI, joinerEUI)))
 
 	thermostatDocuments()
 }

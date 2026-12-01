@@ -977,9 +977,40 @@ static void a_valves_child_lock(void)
     CHECK_BYTES(served.payload, served.payload_len, on, sizeof on);
 
     static char out[4096];
+    /* Its config, by hand: in no room it has no document to write. */
+    CHECK(web("POST", "/api/devices/0bb1cefa07c51b00", "config=1", out, sizeof out) == 409);
     CHECK(web("POST", "/api/devices/0bb1cefa07c51b00", "lock=2", out, sizeof out) == 400);
     CHECK(web("POST", "/api/devices/0bb1cefa07c51b00", "lock=0", out, sizeof out) == 200 && !d->d.locked);
     CHECK(web("GET", "/api/state", "", out, sizeof out) == 200 && strstr(out, "\"child_lock\":false"));
+}
+
+/* A valve in a room gets its config written by hand: PUT d/config with the
+ * valve's document (interface module 112) and 015a, on its sample. */
+static void a_valves_config_written_by_hand(void)
+{
+    struct gateway_identity id = identity(5000);
+    start(&id);
+    run(3);
+    struct coap_msg get = {.type = COAP_CON, .code = COAP_GET, .mid = 0x3711};
+    coap_add_path(&get, "d/VA2677554432/config");
+    device_sends_coap(&get, 0x93, 0x5100);
+    run(1);
+    static char out[256];
+    CHECK(web("POST", "/api/rooms", "name=Bedroom", out, sizeof out) == 200);
+    CHECK(web("POST", "/api/devices/0bb1cefa07c51b00", "zone=1", out, sizeof out) == 200);
+    int jobs_before = jobs;
+    CHECK(web("POST", "/api/devices/0bb1cefa07c51b00", "config=1", out, sizeof out) == 200);
+    CHECK(a_job_within(jobs_before));
+    struct coap_msg w;
+    CHECK(radio_job_coap(network_key(), &w) && w.code == COAP_PUT && coap_path_is(&w, "d/config"));
+    static const struct tado_zone_role owner1 = {TADO_ROLE_OWNER, 1};
+    struct tado_device_doc v = {.shape = TADO_DOC_VALVE, .home_id = 4242, .module = TADO_VALVE_MODULE,
+                                .roles = &owner1, .n_roles = 1};
+    uint8_t doc[64];
+    size_t dn = tado_device_document(doc, sizeof doc, &v);
+    CHECK(w.payload_len == dn + 11 && memcmp(w.payload, doc, dn) == 0);
+    CHECK(w.payload[dn] == 0x01 && w.payload[dn + 1] == 0x5a && w.payload[dn + 2] == 8);
+    CHECK(logged("config written to it"));
 }
 
 /* A sensor has no child lock. */
@@ -990,6 +1021,7 @@ static void no_child_lock_on_a_sensor(void)
     run(3);
     static char out[256];
     CHECK(web("POST", "/api/devices/0bb1cefa07c51b00", "lock=1", out, sizeof out) == 409);
+    CHECK(web("POST", "/api/devices/0bb1cefa07c51b00", "config=1", out, sizeof out) == 409); /* not a valve */
     gateway_command(&gw, "tado/device/SU2922080256/lock/set", "ON", 2, false);
     CHECK(logged("lock/set refused") && !gateway_device(&gw, device())->d.locked);
     CHECK(last_on("homeassistant/switch/tado_SU2922080256/child_lock/config") == NULL);
@@ -1296,6 +1328,7 @@ void run_gateway_tests(void)
     a_valves_child_lock();
     each_room_is_restated_once_after_a_start();
     no_child_lock_on_a_sensor();
+    a_valves_config_written_by_hand();
     a_boost_from_home_assistant();
     a_room_whose_device_does_not_confirm_goes_unavailable();
     away_off_is_confirmed_by_the_device_and_setpoints_wait_for_home();

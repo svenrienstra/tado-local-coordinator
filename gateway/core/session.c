@@ -84,8 +84,8 @@ void session_init(struct session *s, const uint8_t coordinator[8], const uint8_t
     s->ops = *ops;
     s->overlay_ms = SESSION_DEFAULT_OVERLAY_MS;
     s->ra_handle = s->pair_handle = -1;
-    for (size_t i = 0; i < SESSION_MAX_LOCK_WRITES; i++)
-        s->lock_writes[i].handle = -1;
+    for (size_t i = 0; i < SESSION_MAX_DEVICE_WRITES; i++)
+        s->device_writes[i].w.handle = -1;
     s->next_mid = (uint16_t)rand32(s);
     schedule_next_ra(s, now_ms);
 }
@@ -383,15 +383,15 @@ static struct tado_zone_block block_of(struct session *s, const struct session_z
 /* Builds in s->doc the configuration (d/<serial>/config), zone document
  * (h/<home>/z/<n>/config) or zone state (h/<home>/z/<n>/s) for a device of the
  * installation; returns its length, 0 for anything else. */
+static size_t device_document(struct session *s, const uint8_t device[8], bool valve);
+
 static size_t document_for(struct session *s, const uint8_t device[8], const struct path *p, uint32_t now)
 {
     if (p->n == 3 && seg_is(p->seg[0], "d") && seg_is(p->seg[2], "config")) {
-        struct tado_zone_role roles[SESSION_MAX_ZONES];
-        size_t n = 0;
-        for (size_t i = 0; i < SESSION_MAX_ZONES; i++)
-            if (s->zones[i].used && memcmp(s->zones[i].owner, device, 8) == 0)
-                roles[n++] = (struct tado_zone_role){TADO_ROLE_OWNER, s->zones[i].zone};
-        return n ? tado_device_config(s->doc, sizeof s->doc, s->home_id, roles, n) : 0;
+        /* A valve (VA...) gets the valve's document with its interface
+         * module, 112; nothing else ever gets 112 (freedo PROTOCOL.md). */
+        bool valve = p->seg[1]->len >= 2 && memcmp(p->seg[1]->value, "VA", 2) == 0;
+        return device_document(s, device, valve);
     }
     /* A valve reads its child lock after its config (freedo PROTOCOL.md). */
     if (p->n == 3 && seg_is(p->seg[0], "d") && seg_is(p->seg[2], "lock"))
@@ -530,18 +530,64 @@ static bool write_acked(struct session_write *w, const uint8_t src[8], const str
     return true;
 }
 
+static const char *const WRITE_KIND[] = {"child lock", "config"};
+
+/* The device's slot of this kind, or a free one; NULL when all are busy. */
+static struct session_write *device_write(struct session *s, const uint8_t device[8], enum session_write_kind kind)
+{
+    struct session_device_write *free_slot = NULL;
+    for (size_t i = 0; i < SESSION_MAX_DEVICE_WRITES; i++) {
+        struct session_device_write *c = &s->device_writes[i];
+        bool busy = c->w.writing || c->w.handle >= 0;
+        if (busy && c->kind == kind && memcmp(c->w.dst, device, 8) == 0)
+            return &c->w; /* its last write still out: this one replaces it */
+        if (!busy && !free_slot)
+            free_slot = c;
+    }
+    if (!free_slot)
+        return NULL;
+    free_slot->kind = kind;
+    return &free_slot->w;
+}
+
+/* The device's d/config document in s->doc: valve or sensor shape, with a
+ * role per zone it owns; 0 when it owns none. */
+static size_t device_document(struct session *s, const uint8_t device[8], bool valve)
+{
+    struct tado_zone_role roles[SESSION_MAX_ZONES];
+    size_t n = 0;
+    for (size_t i = 0; i < SESSION_MAX_ZONES; i++)
+        if (s->zones[i].used && memcmp(s->zones[i].owner, device, 8) == 0)
+            roles[n++] = (struct tado_zone_role){TADO_ROLE_OWNER, s->zones[i].zone};
+    if (!n)
+        return 0;
+    struct tado_device_doc d = {.shape = valve ? TADO_DOC_VALVE : TADO_DOC_SENSOR, .home_id = s->home_id,
+                                .module = valve ? TADO_VALVE_MODULE : 0, .roles = roles, .n_roles = n};
+    return tado_device_document(s->doc, sizeof s->doc, &d);
+}
+
+bool session_write_config(struct session *s, const uint8_t device[8], bool valve, uint32_t now)
+{
+    size_t n = device_document(s, device, valve);
+    struct session_write *w = n ? device_write(s, device, SESSION_WRITE_CONFIG) : NULL;
+    if (!w)
+        return false;
+    char e[17];
+    say(s, "config: writing it to %s", eui_str(device, e));
+    memcpy(w->dst, device, 8);
+    w->mid = s->next_mid++;
+    w->len = (uint8_t)tado_config_write(w->packet, sizeof w->packet, s->doc, n, w->mid, s->coordinator, device);
+    if (!w->len) {
+        say(s, "config for %s does not fit one frame: not written", eui_str(device, e));
+        return false;
+    }
+    write_start(s, w, now);
+    return true;
+}
+
 bool session_write_lock(struct session *s, const uint8_t device[8], uint32_t now)
 {
-    struct session_write *w = NULL;
-    for (size_t i = 0; i < SESSION_MAX_LOCK_WRITES; i++) {
-        struct session_write *c = &s->lock_writes[i];
-        if ((c->writing || c->handle >= 0) && memcmp(c->dst, device, 8) == 0) {
-            w = c; /* its last write still out: this one replaces it */
-            break;
-        }
-        if (!w && !c->writing && c->handle < 0)
-            w = c;
-    }
+    struct session_write *w = device_write(s, device, SESSION_WRITE_LOCK);
     if (!w)
         return false;
     bool locked = s->ops.locked && s->ops.locked(s->ops.ctx, device);
@@ -655,10 +701,11 @@ static void repeat_zone_writes(struct session *s, uint32_t now)
             say(s, "zone %u state write: no ACK from %s after %u attempts; it reads the state again within 20 min",
                  z->zone, eui_str(z->owner, e), z->write.attempts);
     }
-    for (size_t i = 0; i < SESSION_MAX_LOCK_WRITES; i++) {
-        struct session_write *w = &s->lock_writes[i];
-        if (write_repeat(s, w, now))
-            say(s, "child lock write: no ACK from %s after %u attempts", eui_str(w->dst, e), w->attempts);
+    for (size_t i = 0; i < SESSION_MAX_DEVICE_WRITES; i++) {
+        struct session_device_write *d = &s->device_writes[i];
+        if (write_repeat(s, &d->w, now))
+            say(s, "%s write: no ACK from %s after %u attempts", WRITE_KIND[d->kind], eui_str(d->w.dst, e),
+                d->w.attempts);
     }
 }
 
@@ -716,9 +763,10 @@ static void on_coap(struct session *s, const struct link_event *ev, const struct
             return;
         }
     }
-    for (size_t i = 0; m.type == COAP_ACK && i < SESSION_MAX_LOCK_WRITES; i++) {
-        if (write_acked(&s->lock_writes[i], src, &m)) {
-            say(s, "child lock write: %u.%02u from %s%s", m.code >> 5, m.code & 0x1f, eui_str(src, e),
+    for (size_t i = 0; m.type == COAP_ACK && i < SESSION_MAX_DEVICE_WRITES; i++) {
+        struct session_device_write *d = &s->device_writes[i];
+        if (write_acked(&d->w, src, &m)) {
+            say(s, "%s write: %u.%02u from %s%s", WRITE_KIND[d->kind], m.code >> 5, m.code & 0x1f, eui_str(src, e),
                 m.code >> 5 == 2 ? "" : ", refused");
             return;
         }
@@ -837,8 +885,8 @@ static void on_tx_done(struct session *s, const struct link_event *ev, uint32_t 
     for (size_t i = 0; i < SESSION_MAX_ZONES; i++)
         if (s->zones[i].used)
             write_tx_done(s, &s->zones[i].write, handle, now);
-    for (size_t i = 0; i < SESSION_MAX_LOCK_WRITES; i++)
-        write_tx_done(s, &s->lock_writes[i], handle, now);
+    for (size_t i = 0; i < SESSION_MAX_DEVICE_WRITES; i++)
+        write_tx_done(s, &s->device_writes[i].w, handle, now);
     if (handle == s->ra_handle) {
         ra_ended(s, now);
     } else if (handle == s->pair_handle) {

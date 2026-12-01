@@ -636,18 +636,27 @@ static void serves_the_installations_devices_their_config_and_zone_document(void
     struct coap_msg c = coap_of(0);
     uint8_t want[64];
     static const struct tado_zone_role owner11 = {TADO_ROLE_OWNER, 11};
-    size_t wn = tado_device_config(want, sizeof want, 4242, &owner11, 1);
+    /* A valve gets the valve's document, with its interface module 112. */
+    struct tado_device_doc valve = {.shape = TADO_DOC_VALVE, .home_id = 4242, .module = TADO_VALVE_MODULE,
+                                    .roles = &owner11, .n_roles = 1};
+    size_t wn = tado_device_document(want, sizeof want, &valve);
     CHECK(c.code == COAP_CODE(2, 5));
+    CHECK_BYTES(c.payload, c.payload_len, want, wn);
+    /* A sensor the sensor's, without a module. */
+    m = get(0x0206, "d/SU0000000001/config");
+    from_joiner(&s, false, &m);
+    c = coap_of(n_sent - 1);
+    wn = tado_device_config(want, sizeof want, 4242, &owner11, 1);
     CHECK_BYTES(c.payload, c.payload_len, want, wn);
 
     m = get(0x0202, "h/4242/z/11/config");
     from_joiner(&s, false, &m);
-    c = coap_of(1);
+    c = coap_of(2);
     CHECK(c.code == COAP_CODE(2, 5) && c.payload_len == 64); /* block 0 of a longer document */
 
     m = get(0x0205, "h/4242/z/11/s");
     from_joiner(&s, false, &m);
-    c = coap_of(2);
+    c = coap_of(3);
     wn = home_state(want, sizeof want, SESSION_DEFAULT_SETPOINT, -1);
     CHECK_BYTES(c.payload, c.payload_len, want, wn);
 
@@ -655,7 +664,7 @@ static void serves_the_installations_devices_their_config_and_zone_document(void
     from_joiner(&s, false, &m);
     m = get(0x0204, "h/1/z/11/config");
     from_joiner(&s, false, &m);
-    CHECK(n_sent == 3); /* no zone 12, no home 1: not ours to answer */
+    CHECK(n_sent == 4); /* no zone 12, no home 1: not ours to answer */
 }
 
 /* A valve reads its child lock after its config, as Block2 0/0/128; with no
@@ -745,7 +754,7 @@ static void a_lock_write_without_an_ack_gives_up(void)
 
     uint8_t other[8];
     memcpy(other, joiner(), 8);
-    for (int i = 0; i < SESSION_MAX_LOCK_WRITES; i++) {
+    for (int i = 0; i < SESSION_MAX_DEVICE_WRITES; i++) {
         other[0] = (uint8_t)(0x10 + i);
         CHECK(session_write_lock(&s, other, now));
     }
@@ -1037,7 +1046,9 @@ static void a_joined_device_gets_the_zone_the_gateway_gives_it_and_its_config(vo
     struct coap_msg c = coap_of(n_sent - 1);
     static const struct tado_zone_role owner3 = {TADO_ROLE_OWNER, 3};
     uint8_t want[64];
-    size_t wn = tado_device_config(want, sizeof want, 4242, &owner3, 1);
+    struct tado_device_doc valve = {.shape = TADO_DOC_VALVE, .home_id = 4242, .module = TADO_VALVE_MODULE,
+                                    .roles = &owner3, .n_roles = 1};
+    size_t wn = tado_device_document(want, sizeof want, &valve);
     CHECK(c.code == COAP_CODE(2, 5) && c.mid == 0x0301);
     CHECK_BYTES(c.payload, c.payload_len, want, wn);
 }

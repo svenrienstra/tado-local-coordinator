@@ -47,7 +47,7 @@
 
 #define SESSION_MAX_ZONES   8
 #define SESSION_MAX_ANSWERS 16
-#define SESSION_MAX_LOCK_WRITES 4 /* child lock writes to different devices at once */
+#define SESSION_MAX_DEVICE_WRITES 4 /* lock and config writes to devices at once */
 #define SESSION_MAX_PACKET  MAC_UNICAST_MAX_PACKET /* what one unicast frame carries */
 #define SESSION_MAX_DOCUMENT 256 /* the zone document, the largest, is about 230 bytes */
 
@@ -156,7 +156,12 @@ struct session {
     uint32_t overlay_ms;            /* 0: an overlay lasts until changed */
     struct session_zone zones[SESSION_MAX_ZONES];
     struct session_answer answers[SESSION_MAX_ANSWERS];
-    struct session_write lock_writes[SESSION_MAX_LOCK_WRITES]; /* slot free: not writing, no frame */
+    /* PUT d/lock and d/config, one slot per device and kind; a slot is free
+     * when it is not writing and has no frame on the CC1312. */
+    struct session_device_write {
+        enum session_write_kind { SESSION_WRITE_LOCK, SESSION_WRITE_CONFIG } kind;
+        struct session_write w;
+    } device_writes[SESSION_MAX_DEVICE_WRITES];
     uint8_t doc[SESSION_MAX_DOCUMENT]; /* the document a GET is answered from */
     uint16_t next_mid;
 
@@ -210,6 +215,14 @@ bool session_boost(struct session *s, uint8_t zone, uint16_t setpoint, uint32_t 
  * sample, repeated until it ACKs: a 2.xx takes it, anything else is a refusal
  * and ends the write. False when every slot is busy with another device. */
 bool session_write_lock(struct session *s, const uint8_t device[8], uint32_t now_ms);
+
+/* Writes the device's configuration as PUT d/config: the document it reads
+ * at d/<serial>/config, closed by 015a (its ETag), as the bridge writes it to
+ * a valve (freedo PROTOCOL.md "d/config write"). A valve homes its motor on
+ * each. valve: the valve's document (021a, 0149, interface module 112);
+ * never for anything else. False when the device owns no zone (no document)
+ * or every slot is busy. */
+bool session_write_config(struct session *s, const uint8_t device[8], bool valve, uint32_t now_ms);
 
 /* A manual setpoint the zone holds over its program until changed (a new
  * setpoint ends it, session_write_zone). */

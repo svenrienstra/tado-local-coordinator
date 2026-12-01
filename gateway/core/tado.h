@@ -216,6 +216,12 @@ size_t tado_content_answer(uint8_t *out, size_t cap, const struct coap_msg *requ
 size_t tado_lock_write(uint8_t *out, size_t cap, bool locked, uint16_t mid, const uint8_t coordinator[8],
                        const uint8_t device[8]);
 
+/* CON PUT d/config from port 4005, Uri-Port ffff, Content-Format 42: doc
+ * (tado_device_document) closed by 015a, its 8-byte ETag, as freedo's
+ * BuildConfigWriteCoAP sends a valve's document. 0 when it does not fit cap. */
+size_t tado_config_write(uint8_t *out, size_t cap, const uint8_t *doc, size_t doc_len, uint16_t mid,
+                         const uint8_t coordinator[8], const uint8_t device[8]);
+
 /* CON PUT z/s?id=<zone> from port 4005, Uri-Port ffff, Content-Format 42. */
 size_t tado_zone_state_write(uint8_t *out, size_t cap, uint8_t zone, const uint8_t *state, size_t state_len,
                              uint16_t mid, const uint8_t coordinator[8], const uint8_t device[8]);

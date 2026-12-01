@@ -242,7 +242,9 @@ static int devices(struct gateway *g, const char *rest, const char *body, size_t
     char value[8];
     if (*rest++ != '/' || !eui_parse(rest, strlen(rest), eui) || !gateway_device(g, eui))
         return answer(o, 404, "no such device");
-    bool lock = false;
+    bool lock = false, config = false;
+    if (form_flag(body, len, "config", &config) == WEB_FIELD_OK && config)
+        return gateway_write_config(g, eui) ? ok(o) : answer(o, 409, "config: not a valve in a room, or busy");
     enum web_field locking = form_flag(body, len, "lock", &lock);
     enum web_field zoned = web_form(body, len, "zone", value, sizeof value);
     long zone = zoned == WEB_FIELD_OK ? number(value, 255) : -1;

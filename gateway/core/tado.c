@@ -439,6 +439,24 @@ size_t tado_content_answer(uint8_t *out, size_t cap, const struct coap_msg *requ
     return answer(out, cap, request, COAP_CODE(2, 5), NULL, 0, from, coordinator, device);
 }
 
+size_t tado_config_write(uint8_t *out, size_t cap, const uint8_t *doc, size_t doc_len, uint16_t mid,
+                         const uint8_t coordinator[8], const uint8_t device[8])
+{
+    static const uint8_t port[2] = {0xff, 0xff}, cf = CONTENT_FORMAT_OCTETS;
+    uint8_t body[96];
+    if (doc_len + 3 + TADO_ETAG_LEN > sizeof body)
+        return 0;
+    memcpy(body, doc, doc_len);
+    body[doc_len] = 0x01, body[doc_len + 1] = 0x5a, body[doc_len + 2] = TADO_ETAG_LEN;
+    tado_etag(doc, doc_len, &body[doc_len + 3]);
+    struct coap_msg m = {.type = COAP_CON, .code = COAP_PUT, .mid = mid, .payload = body,
+                         .payload_len = doc_len + 3 + TADO_ETAG_LEN};
+    coap_add_option(&m, COAP_OPT_URI_PORT, port, 2);
+    coap_add_path(&m, "d/config");
+    coap_add_option(&m, COAP_OPT_CONTENT_FORMAT, &cf, 1);
+    return datagram(out, cap, &m, TADO_BRIDGE_PORT, LOWPAN_COAP_PORT, coordinator, device);
+}
+
 size_t tado_lock_write(uint8_t *out, size_t cap, bool locked, uint16_t mid, const uint8_t coordinator[8],
                        const uint8_t device[8])
 {

@@ -846,6 +846,15 @@ bool gateway_set_lock(struct gateway *g, const uint8_t eui[8], bool on)
     return true;
 }
 
+bool gateway_write_config(struct gateway *g, const uint8_t eui[8])
+{
+    struct gateway_device *d = gateway_device(g, eui);
+    if (!d || !d->d.lockable || !session_write_config(&g->session, eui, true, now(g)))
+        return false;
+    notice(g, "%s: config written to it (it homes its motor)", d->d.serial);
+    return true;
+}
+
 bool gateway_assign(struct gateway *g, const uint8_t eui[8], uint8_t zone)
 {
     struct gateway_device *d = gateway_device(g, eui);
