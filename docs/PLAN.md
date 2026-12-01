@@ -171,9 +171,11 @@ off, 5-25 C in 0.1 steps): its target, current temperature and action (heating o
 idle) come from `tado/zone/<n>/state`, so what the device reported; a new
 target goes to `tado/zone/<n>/setpoint/set`. `tado/gateway/pair/set` opens a
 pair window, `tado/home/set` takes `home` or `away` (an Away switch on the
-gateway's device), `tado/zone/<n>/mode/set` takes `heat` or `off`, and
+gateway's device), `tado/zone/<n>/mode/set` takes `heat` or `off`,
 `tado/zone/<n>/preset/set` takes `boost` or `none` (the climate entity's
-preset). Empty and retained commands are ignored: an
+preset), and `tado/device/<serial>/lock/set` takes `ON` or `OFF` (a valve's
+Child lock switch). A valve's device also has Status, Calibration and Problem
+(its fault word and calibration, named as freedo names them). Empty and retained commands are ignored: an
 old command again at every reconnect, or its clearing.
 
 - **Discovery:** for each zone, a retained config message on
@@ -195,7 +197,8 @@ old command again at every reconnect, or its clearing.
   normally heals within about 20 minutes, when the device reads its zone
   state again and gets the gateway's.
 - **Device state (retained):** `tado/device/<serial>/state`, e.g.
-  `{"temperature": 20.9, "battery": "ok", "rssi": -71, "last_seen": "…"}`.
+  `{"temperature": 20.9, "battery": "ok", "rssi": -71, "last_seen": "…"}`;
+  a valve's also `child_lock`, `status`, `problem` and `calibration`.
 - **Commands (not retained):** `tado/zone/<n>/setpoint/set` with a number in °C.
   The gateway writes the zone's writer (3.8). Devices sleep between CSL
   wake-ups, so a write is queued, sent in the device's next window, and

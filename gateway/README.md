@@ -108,7 +108,9 @@ No TLS (`../docs/PLAN.md` 3.3).
 
 As in the tado app, a device is paired first and then put in a room:
 
-1. **Add device** opens a 120 s pair window: long-press the device's button.
+1. **Add device** opens a 120 s pair window: long-press the device's button
+   (a valve: the pairing button above its batteries, 3 s; a valve that was
+   paired before may need its batteries out and back in first).
 2. The device joins and is listed under **No room**. It asks for its config
    about once a minute and is marked "waiting for a room" until it has one.
 3. Add a room, and pick it in the device's room list. The gateway answers the
@@ -129,6 +131,24 @@ The power button switches a room off, home and away, as the climate entity's
 off mode does (`tado/zone/<n>/mode/set`, `off` or `heat`): the device gets
 `61e0=0` and no `6200`. Off ends a boost and refuses a new one; a setpoint set
 while off is kept for when the room is on again (the tile says "On at").
+
+The lock button next to a valve turns its child lock on or off, as the
+**Child lock** switch on the valve's device in Home Assistant does
+(`tado/device/<serial>/lock/set`, `ON` or `OFF`). The gateway keeps it in
+flash, serves it when the valve reads it (a valve reads it after its config
+and goes no further without an answer) and writes it to the valve on its next
+sample. Only valves (serial `VA…`) have one.
+
+A valve's device in Home Assistant also shows its **Status** (its fault word
+as freedo names it: `ok`, `notMounted`, `lowVoltage`, …), its
+**Calibration** (`idle`, `started`, `done`, or `failed (<why>)`) and
+**Problem**, on for a fault or a device warning. A valve sends these when they
+change, so after a gateway restart they show again at its next change.
+
+After the gateway starts, each room is written to its device once, so the
+room is confirmed by the device's own ACK and echo rather than whenever it
+next reports. That also ends an overlay set on the device, as the device's
+next read of its state would.
 
 Moving a device that already took a room's config reaches it only at its
 next config read: forcing that (a config write or `d/reboot`) is M4. Progress
