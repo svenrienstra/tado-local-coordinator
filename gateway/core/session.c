@@ -96,20 +96,41 @@ void session_set_home(struct session *s, uint32_t home_id, uint32_t overlay_ms)
     s->overlay_ms = overlay_ms;
 }
 
+bool session_set_zone_members(struct session *s, uint8_t zone, const struct tado_zone_member *members, size_t n)
+{
+    if (n == 0 || n > SESSION_MAX_MEMBERS)
+        return false;
+    struct session_zone *z = zone_find(s, zone);
+    if (!z || memcmp(z->owner, members[0].eui, 8) != 0) {
+        for (size_t i = 0; !z && i < SESSION_MAX_ZONES; i++)
+            if (!s->zones[i].used)
+                z = &s->zones[i];
+        if (!z)
+            return false;
+        memset(z, 0, sizeof *z);
+        z->used = true;
+        z->zone = zone;
+        memcpy(z->owner, members[0].eui, 8);
+        z->write.handle = -1;
+    }
+    memcpy(z->members, members, n * sizeof *members);
+    z->n_members = (uint8_t)n;
+    return true;
+}
+
 bool session_set_zone(struct session *s, uint8_t zone, const uint8_t owner[8])
 {
-    struct session_zone *z = zone_find(s, zone);
-    for (size_t i = 0; !z && i < SESSION_MAX_ZONES; i++)
-        if (!s->zones[i].used)
-            z = &s->zones[i];
-    if (!z)
-        return false;
-    memset(z, 0, sizeof *z);
-    z->used = true;
-    z->zone = zone;
-    memcpy(z->owner, owner, 8);
-    z->write.handle = -1;
-    return true;
+    struct tado_zone_member m = {.valve = false};
+    memcpy(m.eui, owner, 8);
+    return session_set_zone_members(s, zone, &m, 1);
+}
+
+static bool zone_has_member(const struct session_zone *z, const uint8_t eui[8])
+{
+    for (size_t i = 0; i < z->n_members; i++)
+        if (memcmp(z->members[i].eui, eui, 8) == 0)
+            return true;
+    return false;
 }
 
 const struct session_zone *session_zone(const struct session *s, uint8_t zone)
@@ -399,7 +420,8 @@ static size_t document_for(struct session *s, const uint8_t device[8], const str
     const struct coap_option *leaf;
     struct session_zone *z = zone_path(s, p, &leaf);
     if (z && seg_is(leaf, "config"))
-        return tado_zone_with_owner(s->doc, sizeof s->doc, z->owner);
+        return tado_zone_document(s->doc, sizeof s->doc,
+                                  &(struct tado_zone_doc){.members = z->members, .n_members = z->n_members});
     if (z && seg_is(leaf, "s")) {
         struct tado_zone_block b = block_of(s, z, now);
         return tado_zone_block(s->doc, sizeof s->doc, &b);
@@ -417,13 +439,13 @@ static bool zone_leaf_is(const struct path *p, const char *leaf)
     return p->n == 5 && seg_is(p->seg[0], "h") && seg_is(p->seg[2], "z") && seg_is(p->seg[4], leaf);
 }
 
-/* DELETE h/<home>/z/<n>/overlay from the zone's owner: it ended the overlay
- * set on it (6240 went to 0 on the device). */
+/* DELETE h/<home>/z/<n>/overlay from a member: it ended the overlay set on
+ * it (6240 went to 0 on the device). */
 static void on_device_overlay_end(struct session *s, const uint8_t device[8], const struct path *p)
 {
     const struct coap_option *leaf;
     struct session_zone *z = zone_path(s, p, &leaf);
-    if (z && memcmp(z->owner, device, 8) == 0 && z->overlay) {
+    if (z && zone_has_member(z, device) && z->overlay) {
         z->overlay = false;
         z->write.writing = false; /* the device's word is newer than ours */
         say(s, "zone %u: the device ended its overlay", z->zone);
@@ -438,8 +460,10 @@ static void on_device_overlay(struct session *s, const uint8_t device[8], const 
     if (p->n != 5 || !seg_is(p->seg[4], "overlay"))
         return;
     char e[17];
-    if (!z || !seg_is(leaf, "overlay") || memcmp(z->owner, device, 8) != 0) {
-        say(s, "overlay on %s from %s, which does not own it: ignored", z ? "its zone" : "a zone we do not serve",
+    /* Any member's wheel sets the zone's overlay (freedo: a valve's manual
+     * change is the zone's, relayed to the other members). */
+    if (!z || !seg_is(leaf, "overlay") || !zone_has_member(z, device)) {
+        say(s, "overlay on %s from %s, which is not in it: ignored", z ? "a zone" : "a zone we do not serve",
             eui_str(device, e));
         return;
     }
@@ -551,14 +575,16 @@ static struct session_write *device_write(struct session *s, const uint8_t devic
 }
 
 /* The device's d/config document in s->doc: valve or sensor shape, with a
- * role per zone it owns; 0 when it owns none. */
+ * role per zone it is in, 0x0d as its owner, else 0x05; 0 when it is in none. */
 static size_t device_document(struct session *s, const uint8_t device[8], bool valve)
 {
     struct tado_zone_role roles[SESSION_MAX_ZONES];
     size_t n = 0;
     for (size_t i = 0; i < SESSION_MAX_ZONES; i++)
-        if (s->zones[i].used && memcmp(s->zones[i].owner, device, 8) == 0)
-            roles[n++] = (struct tado_zone_role){TADO_ROLE_OWNER, s->zones[i].zone};
+        if (s->zones[i].used && zone_has_member(&s->zones[i], device))
+            roles[n++] = (struct tado_zone_role){memcmp(s->zones[i].owner, device, 8) == 0 ? TADO_ROLE_OWNER
+                                                                                          : TADO_ROLE_MEMBER,
+                                                 s->zones[i].zone};
     if (!n)
         return 0;
     struct tado_device_doc d = {.shape = valve ? TADO_DOC_VALVE : TADO_DOC_SENSOR, .home_id = s->home_id,
@@ -715,7 +741,7 @@ static void repeat_zone_writes(struct session *s, uint32_t now)
 static bool is_member(const struct session *s, const uint8_t eui[8])
 {
     for (size_t i = 0; i < SESSION_MAX_ZONES; i++)
-        if (s->zones[i].used && memcmp(s->zones[i].owner, eui, 8) == 0)
+        if (s->zones[i].used && zone_has_member(&s->zones[i], eui))
             return true;
     return false;
 }

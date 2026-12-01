@@ -1005,6 +1005,79 @@ static void an_overlay_turned_off_on_the_device_is_served_as_off(void)
     CHECK(!memmem(doc, n, "\x62\x80", 2)); /* no 6280 */
 }
 
+/* Zone 11 with two members: the joiner owns it (a sensor), PEER follows (a
+ * valve). The zone document lists both, owner first; each device's d/config
+ * carries its role; a member's wheel sets the zone's overlay; zone-plane
+ * traffic between them is forwarded; writes go to the owner. */
+static void a_zone_with_an_owner_and_a_member(void)
+{
+    static struct session s;
+    fresh(&s, false);
+    session_set_home(&s, 4242, SESSION_DEFAULT_OVERLAY_MS);
+    struct tado_zone_member m[2] = {{.valve = false}, {.valve = true}};
+    memcpy(m[0].eui, joiner(), 8);
+    memcpy(m[1].eui, PEER, 8);
+    CHECK(session_set_zone_members(&s, 11, m, 2));
+    CHECK(!session_set_zone_members(&s, 11, m, 0) && !session_set_zone_members(&s, 11, m, SESSION_MAX_MEMBERS + 1));
+    /* A full zone of valves still fits the session's document buffer. */
+    struct tado_zone_member full[SESSION_MAX_MEMBERS];
+    for (size_t i = 0; i < SESSION_MAX_MEMBERS; i++) {
+        full[i] = (struct tado_zone_member){.valve = true};
+        memcpy(full[i].eui, PEER, 8);
+        full[i].eui[0] = (uint8_t)i;
+    }
+    uint8_t big[SESSION_MAX_DOCUMENT];
+    CHECK(tado_zone_document(big, sizeof big,
+                             &(struct tado_zone_doc){.members = full, .n_members = SESSION_MAX_MEMBERS}) > 0);
+
+    struct coap_msg g = get(0x0b01, "h/4242/z/11/config");
+    from_joiner(&s, false, &g);
+    uint8_t want[512];
+    size_t wn = tado_zone_document(want, sizeof want, &(struct tado_zone_doc){.members = m, .n_members = 2});
+    struct coap_msg c = coap_of(0);
+    CHECK(c.code == COAP_CODE(2, 5) && c.payload_len == 64 && memcmp(c.payload, want, 64) == 0 && wn > 64);
+
+    /* Roles: 0x0d for the owner, 0x05 for the member. */
+    g = get(0x0b02, "d/SU0000000001/config");
+    from_joiner(&s, false, &g);
+    c = coap_of(1);
+    static const struct tado_zone_role owner11 = {TADO_ROLE_OWNER, 11}, member11 = {TADO_ROLE_MEMBER, 11};
+    wn = tado_device_config(want, sizeof want, 4242, &owner11, 1);
+    CHECK_BYTES(c.payload, c.payload_len, want, wn);
+    g = get(0x0b03, "d/VA0000000002/config");
+    from_device(&s, PEER, false, &g);
+    c = coap_of(2);
+    struct tado_device_doc v = {.shape = TADO_DOC_VALVE, .home_id = 4242, .module = TADO_VALVE_MODULE,
+                                .roles = &member11, .n_roles = 1};
+    wn = tado_device_document(want, sizeof want, &v);
+    CHECK_BYTES(c.payload, c.payload_len, want, wn);
+
+    /* The member's wheel: the zone's overlay. */
+    struct coap_msg o = overlay_put(0x0b04, "h/4242/z/11/overlay", OVERLAY_21C, sizeof OVERLAY_21C);
+    from_device(&s, PEER, false, &o);
+    struct tado_zone_block b;
+    CHECK(session_zone_block(&s, 11, now, &b) && b.overlay && b.overlay_setpoint == 2100);
+
+    /* The owner's z/p to the member: forwarded. */
+    size_t before = n_sent;
+    struct coap_msg zp = msg(COAP_CON, COAP_PUT, 0x0b05, "z/p");
+    to_peer(&s, PEER, &zp);
+    CHECK(n_sent == before + 1 && memcmp(sent[before].tx.dst, PEER, 8) == 0);
+
+    /* A write goes to the owner, not the member. */
+    setpoints[11] = 2000;
+    CHECK(session_write_zone(&s, 11, now));
+    CHECK(memcmp(sent[n_sent - 1].tx.dst, joiner(), 8) == 0);
+
+    /* The same owner with another member list keeps the zone's state; a new
+     * owner starts it afresh. */
+    CHECK(session_set_zone_members(&s, 11, m, 1));
+    CHECK(session_zone(&s, 11)->write.writing);
+    struct tado_zone_member swapped[2] = {m[1], m[0]};
+    CHECK(session_set_zone_members(&s, 11, swapped, 2));
+    CHECK(!session_zone(&s, 11)->write.writing && memcmp(session_zone(&s, 11)->owner, PEER, 8) == 0);
+}
+
 static void keeps_a_setpoint_set_on_the_device_for_the_overlay_time_then_writes_the_zone_back(void)
 {
     static struct session s;
@@ -1448,6 +1521,7 @@ void run_session_tests(void)
     a_lock_write_without_an_ack_gives_up();
     forwards_a_zone_datagram_to_its_peer();
     the_forward_queue_keeps_the_newest_and_puts_acks_first();
+    a_zone_with_an_owner_and_a_member();
     answers_a_fragmented_report_with_204();
     a_pair_window_does_not_interrupt_serving();
     keeps_a_setpoint_set_on_the_device_for_the_overlay_time_then_writes_the_zone_back();

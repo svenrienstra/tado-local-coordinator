@@ -46,6 +46,7 @@
 #define SESSION_DEFAULT_SETPOINT     1800 /* centi-degrees C */
 
 #define SESSION_MAX_ZONES   8
+#define SESSION_MAX_MEMBERS 4 /* devices in one zone, its owner first */
 #define SESSION_MAX_ANSWERS 16
 /* Zone-plane datagrams waiting to be forwarded to a peer, and how many may be
  * on the CC1312 at once: its queue holds 4, shared with every other frame. */
@@ -55,7 +56,9 @@
 #define SESSION_HOP_LIFETIME_MS 30000u
 #define SESSION_MAX_DEVICE_WRITES 4 /* lock and config writes to devices at once */
 #define SESSION_MAX_PACKET  MAC_UNICAST_MAX_PACKET /* what one unicast frame carries */
-#define SESSION_MAX_DOCUMENT 256 /* the zone document, the largest, is about 230 bytes */
+/* The zone document is the largest: about 230 bytes with one member and
+ * about 150 more per valve member (its z/cpe, z/p and z/s URIs). */
+#define SESSION_MAX_DOCUMENT 768
 
 enum session_pair_state {
     SESSION_PAIR_IDLE,        /* no pair window */
@@ -137,7 +140,9 @@ struct session_write {
 struct session_zone {
     bool used;
     uint8_t zone;
-    uint8_t owner[8];
+    uint8_t owner[8];               /* members[0]: it measures, reports and takes the writes */
+    struct tado_zone_member members[SESSION_MAX_MEMBERS];
+    uint8_t n_members;
     /* An overlay the zone follows until it ends: a setpoint set on the owner
      * (TADO_OVERLAY_MANUAL) or a boost (TADO_OVERLAY_TIMER). */
     bool overlay;
@@ -213,8 +218,16 @@ void session_init(struct session *s, const uint8_t coordinator[8], const uint8_t
 void session_set_home(struct session *s, uint32_t home_id, uint32_t overlay_ms);
 
 /* Makes owner the zone's owner and measuring device (its setpoint comes from
- * session_ops.setpoint). False when the zone table is full. */
+ * session_ops.setpoint), its only member. False when the zone table is full. */
 bool session_set_zone(struct session *s, uint8_t zone, const uint8_t owner[8]);
+
+/* The zone's members, its owner first (1..SESSION_MAX_MEMBERS). The owner
+ * measures, reports the zone and takes its writes, with role 0x0d in its
+ * d/config; the others follow it as 0x05 (freedo PROTOCOL.md, "Heat demand
+ * chain"), and the zone-plane traffic between them is forwarded. The same
+ * owner keeps the zone's state (overlay, pending write); a new one starts it
+ * afresh. False when the zone table is full or n is out of range. */
+bool session_set_zone_members(struct session *s, uint8_t zone, const struct tado_zone_member *members, size_t n);
 
 /* Zone writes go to the zone's owner in its next window and are repeated
  * until the device ACKs. One write per zone waits on the CC1312 at a time: a
