@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #include "hexstr.h"
 #include "out.h"
@@ -55,12 +56,27 @@ static const char *pair_state(enum gateway_pair_state s)
     return names[s];
 }
 
+/* The schedule's next change as the page shows it, in the home's time:
+ * "next_at":"22:30" today or "Tue 06:30", "next_setpoint" centi-degrees, 0
+ * off. */
+static void put_next(struct gateway *g, struct out *o, const struct gateway_room *r)
+{
+    time_t now = (time_t)g->ops.unix_time(g->ops.ctx), at = (time_t)r->sched_next_unix;
+    struct tm tn, ta;
+    localtime_r(&now, &tn);
+    localtime_r(&at, &ta);
+    char text[16];
+    bool today = tn.tm_yday == ta.tm_yday && tn.tm_year == ta.tm_year;
+    strftime(text, sizeof text, today ? "%H:%M" : "%a %H:%M", &ta);
+    put(o, ",\"next_at\":\"%s\",\"next_setpoint\":%u", text, r->sched_next_setpoint);
+}
+
 static void put_state(struct gateway *g, struct out *o)
 {
     char e[17];
-    put(o, "{\"cc1312\":%s,\"clock\":%s,\"home\":%lu,\"away\":%s,\"stale_minutes\":%u,\"flow_limit\":%u,\"timezone\":\"%s\",\"boost_setpoint\":%u,\"boost_minutes\":%u,\"setpoint_min\":%u,\"setpoint_max\":%u,\"room_max\":%u,",
+    put(o, "{\"cc1312\":%s,\"clock\":%s,\"home\":%lu,\"away\":%s,\"stale_minutes\":%u,\"flow_limit\":%u,\"timezone\":\"%s\",\"boost_setpoint\":%u,\"boost_minutes\":%u,\"setpoint_min\":%u,\"setpoint_max\":%u,\"room_max\":%u,\"day_blocks\":%u,",
         g->configured ? "true" : "false", g->ops.unix_time(g->ops.ctx) ? "true" : "false",
-        (unsigned long)g->id.home_id, g->away ? "true" : "false", g->stale_minutes, g->flow_limit_c, g->timezone, GATEWAY_BOOST_SETPOINT, GATEWAY_BOOST_MS / 60000u, HA_SETPOINT_MIN, HA_SETPOINT_MAX, SESSION_MAX_MEMBERS);
+        (unsigned long)g->id.home_id, g->away ? "true" : "false", g->stale_minutes, g->flow_limit_c, g->timezone, GATEWAY_BOOST_SETPOINT, GATEWAY_BOOST_MS / 60000u, HA_SETPOINT_MIN, HA_SETPOINT_MAX, SESSION_MAX_MEMBERS, SCHEDULE_DAY_BLOCKS);
     const struct gateway_resources *res = &g->resources;
     put(o, "\"resources\":{\"heap_free\":%lu,\"heap_min_free\":%lu,\"heap_largest\":%lu,\"stack_min_free\":%lu,"
            "\"psram_free\":%lu,\"uptime_s\":%lu,\"reset_reason\":\"%s\"},",
@@ -86,6 +102,8 @@ static void put_state(struct gateway *g, struct out *o)
             owner ? "\"" : "");
         if (!o->full)
             wrote(o, ha_zone_state(o->buf + o->len, o->cap - o->len, &r->r, &r->target));
+        if (r->auto_mode && r->sched_has_next)
+            put_next(g, o, r);
         put(o, "}");
         first = false;
     }
@@ -187,6 +205,8 @@ static int rooms(struct gateway *g, bool get, const char *rest, const char *body
     char name[INSTALL_NAME_MAX + 2];
     enum web_field named = web_form(body, len, "name", name, sizeof name);
     if (*rest == '\0') {
+        if (get)
+            return answer(o, 404, "not found");
         if (named != WEB_FIELD_OK)
             return answer(o, 400, "name required");
         uint8_t zone = gateway_add_room(g, name);
@@ -199,21 +219,20 @@ static int rooms(struct gateway *g, bool get, const char *rest, const char *body
         return answer(o, 404, "not found");
     char *end;
     unsigned long zone = rest[0] >= '0' && rest[0] <= '9' ? strtoul(rest, &end, 10) : 0;
-    if (zone == 0 || zone > 255 || (*end != '\0' && *end != '/') || !gateway_room(g, (uint8_t)zone))
+    const struct gateway_room *r = zone && zone <= 255 ? gateway_room(g, (uint8_t)zone) : NULL;
+    if (!r || (*end != '\0' && *end != '/'))
         return answer(o, 404, "no such room");
     rest = end;
     if (strcmp(rest, "/schedule") == 0) {
         /* GET: the room's week; POST schedule=<week>: a new one. Both in
          * schedule.h's text form. */
-        const struct gateway_room *r = gateway_room(g, (uint8_t)zone);
+        char text[SCHEDULE_TEXT_MAX + 1];
         if (get) {
-            char text[SCHEDULE_TEXT_MAX];
             if (!schedule_format(&r->schedule, text, sizeof text))
                 return answer(o, 500, "schedule does not fit");
             put(o, "{\"schedule\":\"%s\"}", text);
             return answer(o, 200, NULL);
         }
-        static char text[SCHEDULE_TEXT_MAX + 1];
         struct schedule sched;
         if (web_form(body, len, "schedule", text, sizeof text) != WEB_FIELD_OK ||
             !schedule_parse(text, strlen(text), &sched))
@@ -222,6 +241,8 @@ static int rooms(struct gateway *g, bool get, const char *rest, const char *body
         gateway_set_schedule(g, (uint8_t)zone, &sched);
         return ok(o);
     }
+    if (get)
+        return answer(o, 404, "not found");
     if (strcmp(rest, "/delete") == 0) {
         gateway_delete_room(g, (uint8_t)zone);
     } else if (*rest == '\0') {
@@ -244,8 +265,9 @@ static int rooms(struct gateway *g, bool get, const char *rest, const char *body
             return answer(o, 400, "name, setpoint, away_setpoint, off, mode or boost required");
         if (moded == WEB_FIELD_BAD)
             return answer(o, 400, "mode: heat or auto");
-        if (moded == WEB_FIELD_OK && switching == WEB_FIELD_OK)
-            return answer(o, 400, "mode and off: one at a time");
+        /* A mode turns the room on, and says what a setpoint means. */
+        if (moded == WEB_FIELD_OK && (switching == WEB_FIELD_OK || boosting == WEB_FIELD_OK || setpoint == WEB_FIELD_OK))
+            return answer(o, 400, "mode and off, boost or setpoint: one at a time");
         if (named == WEB_FIELD_BAD)
             return answer(o, 400, "bad name");
         if (setpoint == WEB_FIELD_BAD)
@@ -349,9 +371,7 @@ int web_handle(struct gateway *g, const char *method, const char *path, const ch
         put_state(g, &o);
         return answer(&o, 200, NULL);
     }
-    size_t plen = strlen(path);
-    bool schedule = plen > 9 && strcmp(path + plen - 9, "/schedule") == 0;
-    if (strncmp(path, "/api/rooms", 10) == 0 && (post || (get && schedule)))
+    if (strncmp(path, "/api/rooms", 10) == 0 && (get || post))
         return rooms(g, get, path + 10, body, body_len, &o);
     if (!post)
         return answer(&o, get ? 404 : 405, get ? "not found" : "method not allowed");

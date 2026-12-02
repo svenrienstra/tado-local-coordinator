@@ -1448,6 +1448,11 @@ static void a_schedule_and_mode_over_the_page_api(void)
           strstr(out, "\"schedule\":\"00:00=17;00:00=17;00:00=17;00:00=17;00:00=18,13:02=21,13:05=19,13:08=19.5;"));
     CHECK(web("GET", "/api/rooms/12/schedule", "", out, sizeof out) == 404);
     CHECK(web("GET", "/api/rooms/11", "", out, sizeof out) == 404);
+    CHECK(web("GET", "/api/rooms", "", out, sizeof out) == 404);
+    CHECK(web("GET", "/api/rooms/11/delete", "", out, sizeof out) == 404 && gateway_room(&gw, 11));
+    /* The next change in the home's time, today's without a day. */
+    CHECK(web("GET", "/api/state", "", out, sizeof out) == 200 &&
+          strstr(out, "\"next_at\":\"13:02\",\"next_setpoint\":2100") && strstr(out, "\"day_blocks\":6"));
     /* 00:00=20,06:30=off on Monday, 20 the rest of the week */
     const char *week = "schedule=00%3A00%3D20%2C06%3A30%3Doff%3B00%3A00%3D20%3B00%3A00%3D20%3B00%3A00%3D20%3B"
                        "00%3A00%3D20%3B00%3A00%3D20%3B00%3A00%3D20";
@@ -1459,7 +1464,13 @@ static void a_schedule_and_mode_over_the_page_api(void)
     CHECK(web("POST", "/api/rooms/11", "mode=auto", out, sizeof out) == 200 && gateway_room(&gw, 11)->auto_mode);
     CHECK(web("POST", "/api/rooms/11", "mode=cool", out, sizeof out) == 400);
     CHECK(web("POST", "/api/rooms/11", "mode=heat&off=1", out, sizeof out) == 400 && gateway_room(&gw, 11)->auto_mode);
-    CHECK(web("GET", "/api/state", "", out, sizeof out) == 200 && strstr(out, "\"auto\":true"));
+    /* A mode says what a setpoint means and turns the room on: not together. */
+    uint16_t own = gateway_room(&gw, 11)->setpoint;
+    CHECK(web("POST", "/api/rooms/11", "mode=heat&setpoint=22", out, sizeof out) == 400 &&
+          gateway_room(&gw, 11)->auto_mode && gateway_room(&gw, 11)->setpoint == own);
+    CHECK(web("POST", "/api/rooms/11", "mode=heat&boost=1", out, sizeof out) == 400 && gateway_boost_left(&gw, 11) == 0);
+    CHECK(web("GET", "/api/state", "", out, sizeof out) == 200 && strstr(out, "\"auto\":true") &&
+          strstr(out, "\"next_at\":\"Mon 06:30\",\"next_setpoint\":0"));
     memset(&inst.timezone, 0, sizeof inst.timezone);
 }
 

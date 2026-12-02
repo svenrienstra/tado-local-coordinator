@@ -5,6 +5,7 @@
 #include <stddef.h>
 
 #include "gateway.h"
+#include "schedule.h"
 
 /* The setup page's JSON API (docs/PLAN.md 3.9), without the HTTP server: the
  * ESP32 build hands each request to web_handle on the gateway's task.
@@ -23,7 +24,8 @@
  *                                     away_setpoint=<C>|off: in away;
  *                                     off=1|0: switches it off or on;
  *                                     mode=auto|heat: its schedule or its own
- *                                     setpoint (and on);
+ *                                     setpoint (and on), not with off, boost
+ *                                     or setpoint;
  *                                     boost=1|0: starts or ends its boost
  *   GET  /api/rooms/<zone>/schedule   {"schedule": its week, schedule.h's form}
  *   POST /api/rooms/<zone>/schedule   schedule=<week>: a new one
@@ -38,7 +40,9 @@
  * Bodies are form-encoded (application/x-www-form-urlencoded); answers are
  * JSON, {"error": "..."} with a 4xx status when refused. */
 
-#define WEB_MAX_BODY 2048 /* a room's week, form-encoded (":" "=" "," ";" as %xx), is the longest */
+/* A room's week is the longest body: form-encoded, its ":" "=" "," ";" may
+ * come as %xx, up to half again as long, plus "schedule=". */
+#define WEB_MAX_BODY (SCHEDULE_TEXT_MAX * 2)
 
 /* Returns the HTTP status; the JSON answer is in out (NUL-terminated). */
 int web_handle(struct gateway *g, const char *method, const char *path, const char *body, size_t body_len,
