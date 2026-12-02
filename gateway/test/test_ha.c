@@ -83,7 +83,7 @@ static void a_zone_shows_the_setpoint_it_heats_to(void)
                             .zone_temperature = 1875};
     ha_merge(&z, &m);
     CHECK(ha_zone_state(out, sizeof out, &z, &(struct ha_target){0}) && strcmp(out, "{\"temperature\":18.75,\"setpoint\":21.00}") == 0);
-    CHECK(ha_zone_entities(&z) == (1u << HA_ZONE_TEMPERATURE | 1u << HA_ZONE_SETPOINT | 1u << HA_ZONE_CLIMATE));
+    CHECK(ha_zone_entities(&z, &(struct ha_target){0}) == (1u << HA_ZONE_TEMPERATURE | 1u << HA_ZONE_SETPOINT | 1u << HA_ZONE_CLIMATE));
 }
 
 /* The room's thermostat: what it shows comes from the room's state, what is
@@ -94,7 +94,7 @@ static void a_room_is_a_climate_entity(void)
     CHECK(ha_zone_discovery(topic, sizeof topic, payload, sizeof payload, 11, "Living", HA_ZONE_CLIMATE));
     CHECK(strcmp(topic, "homeassistant/climate/tado_zone_11/config") == 0);
     CHECK(strcmp(payload,
-                 "{\"~\":\"tado/zone/11\",\"name\":null,\"unique_id\":\"tado_zone_11_climate\",\"modes\":[\"off\",\"heat\"],"
+                 "{\"~\":\"tado/zone/11\",\"name\":null,\"unique_id\":\"tado_zone_11_climate\",\"modes\":[\"off\",\"heat\",\"auto\"],"
                  "\"mode_command_topic\":\"~/mode/set\",\"mode_state_topic\":\"~/state\","
                  "\"mode_state_template\":\"{{ value_json.mode | default('heat') }}\","
                  "\"temperature_command_topic\":\"~/setpoint/set\","
@@ -118,7 +118,7 @@ static void a_room_is_a_climate_entity(void)
                  "\"availability_mode\":\"all\","
                  "\"device\":{\"identifiers\":[\"tado_zone_11\"],\"name\":\"Living\",\"manufacturer\":\"tado\"}}") == 0);
     struct tado_report none = {0};
-    CHECK(ha_zone_entities(&none) == 1u << HA_ZONE_CLIMATE); /* from the start */
+    CHECK(ha_zone_entities(&none, &(struct ha_target){0}) == 1u << HA_ZONE_CLIMATE); /* from the start */
 
     /* The largest one fits the gateway's publishing buffer. */
     static struct gateway g;

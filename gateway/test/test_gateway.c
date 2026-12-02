@@ -4,6 +4,7 @@
  * a zone owner, and device reports out as Home Assistant MQTT messages. */
 #include <stdio.h>
 #include <stdlib.h>
+#include <time.h>
 
 #include "coap.h"
 #include "coordinator.h"
@@ -86,10 +87,12 @@ static void gw_rng(void *ctx, uint8_t *out, size_t n)
     }
 }
 
+static uint32_t unix_base = 1793966400u; /* Friday 2026-11-06 12:00 UTC */
+
 static uint32_t gw_unix(void *ctx)
 {
     (void)ctx;
-    return clock_set ? 1793966400u + clock_ms / 1000u : 0;
+    return clock_set ? unix_base + clock_ms / 1000u : 0;
 }
 
 static void gw_publish(void *ctx, const char *topic, const char *payload, bool retain)
@@ -204,6 +207,7 @@ static void start(const struct gateway_identity *id)
     rng_state = 7;
     fw_unsupported = false;
     clock_set = true;
+    unix_base = 1793966400u;
     radio_stalled = false;
     coord_boot(&fw, "pin");
     gateway_init(&gw, id, &inst, &OPS, &LINK);
@@ -1207,6 +1211,162 @@ static void a_moved_thermostat_keeps_its_id_and_gets_it_served(void)
     CHECK(gw.flow_limit_c == 55 && gw.session.flow_limit_c == 55);
 }
 
+/* The last z/s write the radio sent, decoded; the device ACKs it. */
+static bool zone_write_taken(struct tado_report *r, uint8_t seq, uint32_t counter)
+{
+    struct coap_msg write;
+    if (!radio_job_coap(network_key(), &write) || !coap_path_is(&write, "z/s") ||
+        !tado_report_decode(write.payload, write.payload_len, r))
+        return false;
+    struct coap_msg ack = {.type = COAP_ACK, .code = COAP_CODE(2, 4), .mid = write.mid};
+    device_sends_coap(&ack, seq, counter);
+    run(1);
+    return true;
+}
+
+static void run_minutes(int minutes)
+{
+    for (int i = 0; i < minutes * 6000; i++)
+        run(1);
+}
+
+/* Room 11 in Auto on a Friday schedule around the test clock's start
+ * (Friday 2026-11-06 13:00 in Amsterdam): 18 C, 21 C from 13:02, 19 C from
+ * 13:05, 19 C again (a block of the same temperature) from 13:08. */
+static struct gateway_identity identity_in_auto(void)
+{
+    struct gateway_identity id = identity_with_room(5000);
+    inst.rooms[0].auto_mode = true;
+    memcpy(inst.timezone, "CET-1CEST,M3.5.0,M10.5.0/3", sizeof "CET-1CEST,M3.5.0,M10.5.0/3");
+    static const char WEEK[] = "00:00=17;00:00=17;00:00=17;00:00=17;"
+                               "00:00=18,13:02=21,13:05=19,13:08=19.5;00:00=17;00:00=17";
+    CHECK(schedule_parse(WEEK, strlen(WEEK), &inst.rooms[0].schedule));
+    return id;
+}
+
+/* No clock at the start: a room in Auto gets no write (not its Heat
+ * setpoint either) until the time is known; then its block's. */
+static void a_room_in_auto_waits_for_the_clock(void)
+{
+    struct gateway_identity id = identity_in_auto();
+    start(&id);
+    clock_set = false;
+    run(200);
+    CHECK(jobs == 0 && !gateway_room(&gw, 11)->sched_known);
+    clock_set = true;
+    run(2);
+    struct tado_report r;
+    CHECK(a_job_within(0) && zone_write_taken(&r, 0x50, 0x7000));
+    CHECK((r.fields & TADO_SETPOINT) && r.setpoint == 1800 && r.on);
+    CHECK(logged("room Living: schedule, 18.00 C"));
+    memset(&inst.timezone, 0, sizeof inst.timezone);
+}
+
+/* Each block change writes its temperature; one of the same temperature
+ * writes nothing. A setpoint set in Auto holds until the next change, which
+ * ends it; a boost runs on over a change. Away, a change writes nothing. */
+static void a_room_in_auto_follows_its_schedule(void)
+{
+    struct gateway_identity id = identity_in_auto();
+    start(&id);
+    run(3);
+    struct tado_report r;
+    CHECK(a_job_within(0) && zone_write_taken(&r, 0x50, 0x7000) && r.setpoint == 1800);
+    CHECK(strstr(last_on("tado/zone/11/state"), "\"mode\":\"auto\"") &&
+          strstr(last_on("tado/zone/11/state"), "\"next_change\":\"2026-11-06T12:02:00Z\",\"next_target\":\"21.0"));
+    CHECK(last_on("homeassistant/sensor/tado_zone_11/next_change/config"));
+
+    /* A setpoint in Auto: held, the Heat setpoint stays 18. */
+    int jobs_before = jobs;
+    gateway_command(&gw, "tado/zone/11/setpoint/set", "23", 2, false);
+    CHECK(a_job_within(jobs_before) && zone_write_taken(&r, 0x51, 0x7001));
+    CHECK((r.fields & TADO_OVERLAY) && r.overlay && r.overlay_setpoint == 2300 && gateway_room(&gw, 11)->setpoint == 1800);
+    CHECK(logged("23.00 C until the schedule's next change"));
+
+    /* 13:02: 21 C, and the hold ends. */
+    jobs_before = jobs;
+    run_minutes(2);
+    CHECK(a_job_within(jobs_before) && zone_write_taken(&r, 0x52, 0x7002));
+    CHECK(r.setpoint == 2100 && !((r.fields & TADO_OVERLAY) && r.overlay) && logged("room Living: schedule, 21.00 C"));
+
+    /* A boost, then 13:05's 19 C: written under the boost, which runs on. */
+    jobs_before = jobs;
+    gateway_command(&gw, "tado/zone/11/preset/set", "boost", 5, false);
+    CHECK(a_job_within(jobs_before) && zone_write_taken(&r, 0x53, 0x7003) && r.overlay_setpoint == 2500);
+    jobs_before = jobs;
+    run_minutes(3);
+    CHECK(a_job_within(jobs_before) && zone_write_taken(&r, 0x54, 0x7004));
+    CHECK(r.setpoint == 1900 && r.overlay == TADO_OVERLAY_TIMER && r.overlay_setpoint == 2500);
+    CHECK(gateway_boost_left(&gw, 11) > 0 && logged("schedule, 19.00 C after the boost"));
+    gateway_command(&gw, "tado/zone/11/preset/set", "none", 4, false);
+    run(100);
+    CHECK(zone_write_taken(&r, 0x55, 0x7005));
+
+    /* Away: 13:08's 19.5 C is noted, not written. */
+    gateway_set_away(&gw, true);
+    run(100);
+    CHECK(zone_write_taken(&r, 0x56, 0x7006));
+    jobs_before = jobs;
+    run_minutes(3);
+    CHECK(jobs == jobs_before && gateway_room(&gw, 11)->sched_setpoint == 1950);
+    /* Home again: the room heats to the block in force. */
+    gateway_set_away(&gw, false);
+    CHECK(a_job_within(jobs_before) && zone_write_taken(&r, 0x57, 0x7007) && r.setpoint == 1950);
+
+    /* Heat: its own 18 C again; Auto comes back after a restart. */
+    jobs_before = jobs;
+    gateway_command(&gw, "tado/zone/11/mode/set", "heat", 4, false);
+    CHECK(a_job_within(jobs_before) && zone_write_taken(&r, 0x58, 0x7008) && r.setpoint == 1800);
+    gateway_command(&gw, "tado/zone/11/mode/set", "auto", 4, false);
+    restart_from_flash();
+    CHECK(gateway_room(&gw, 11)->auto_mode && gateway_room(&gw, 11)->schedule.day[4].n == 4);
+    CHECK(strcmp(gw.timezone, "CET-1CEST,M3.5.0,M10.5.0/3") == 0);
+    memset(&inst.timezone, 0, sizeof inst.timezone);
+}
+
+/* A schedule over MQTT: a bad one is refused and the old one stays; a good
+ * one is kept, published back retained and run at once. */
+static void a_schedule_comes_over_mqtt(void)
+{
+    struct gateway_identity id = identity_in_auto();
+    start(&id);
+    run(3);
+    struct tado_report r;
+    CHECK(a_job_within(0) && zone_write_taken(&r, 0x50, 0x7000));
+    const char *bad = "00:00=17";
+    gateway_command(&gw, "tado/zone/11/schedule/set", bad, strlen(bad), false);
+    CHECK(logged("tado/zone/11/schedule/set refused") && gateway_room(&gw, 11)->schedule.day[4].n == 4);
+    static const char WEEK[] = "00:00=20;00:00=20;00:00=20;00:00=20;00:00=20;00:00=20;00:00=20";
+    int jobs_before = jobs;
+    gateway_command(&gw, "tado/zone/11/schedule/set", WEEK, strlen(WEEK), false);
+    CHECK(strcmp(last_on("tado/zone/11/schedule"), WEEK) == 0);
+    CHECK(a_job_within(jobs_before) && zone_write_taken(&r, 0x51, 0x7001) && r.setpoint == 2000);
+    CHECK(strstr(last_on("tado/zone/11/state"), "\"next_target\":\"none\""));
+    memset(&inst.timezone, 0, sizeof inst.timezone);
+}
+
+/* The next change is found by the calendar, in local time: from Saturday
+ * 2027-03-27 noon (winter time) the next Monday 07:00 comes after the
+ * switch to summer time on the Sunday, so it is 05:00 UTC, not 06:00. */
+static void the_next_change_counts_summer_time(void)
+{
+    struct gateway_identity id = identity_in_auto();
+    start(&id);
+    CHECK(gateway_set_timezone(&gw, "CET-1CEST,M3.5.0,M10.5.0/3"));
+    CHECK(!gateway_set_timezone(&gw, "CET\"1") && !gateway_set_timezone(&gw, "a&b"));
+    struct schedule s;
+    static const char WEEK[] = "00:00=17,07:00=20;00:00=17;00:00=17;00:00=17;00:00=17;00:00=17;00:00=17";
+    CHECK(schedule_parse(WEEK, strlen(WEEK), &s) && gateway_set_schedule(&gw, 11, &s));
+    /* Saturday 2027-03-27 12:00 local (11:00 UTC): next Monday 07:00 CEST = 05:00 UTC. */
+    struct tm t = {.tm_year = 127, .tm_mon = 2, .tm_mday = 27, .tm_hour = 12, .tm_isdst = -1};
+    time_t sat = mktime(&t);
+    unix_base = (uint32_t)sat - clock_ms / 1000u; /* the clock jumps there */
+    run(1);
+    CHECK(gateway_room(&gw, 11)->sched_has_next && gateway_room(&gw, 11)->sched_next_unix == 1806296400u);
+    gateway_set_timezone(&gw, "");
+    memset(&inst.timezone, 0, sizeof inst.timezone);
+}
+
 /* The sensor owns its room; a valve put in it follows: the valve gets its
  * config written with role 0x05, the zone document lists both, the room's
  * values stay the sensor's, and a full room takes no more. */
@@ -1585,6 +1745,10 @@ void run_gateway_tests(void)
     a_valve_joins_the_sensors_room();
     a_wall_thermostat_becomes_the_heat_source();
     a_moved_thermostat_keeps_its_id_and_gets_it_served();
+    a_room_in_auto_waits_for_the_clock();
+    a_room_in_auto_follows_its_schedule();
+    a_schedule_comes_over_mqtt();
+    the_next_change_counts_summer_time();
     a_valves_config_written_when_it_gets_a_room();
     a_boost_from_home_assistant();
     a_room_whose_device_does_not_confirm_goes_unavailable();

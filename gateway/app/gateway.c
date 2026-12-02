@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #include "bytes.h"
 #include "hexstr.h"
@@ -12,6 +13,9 @@
 #define CONFIG_RETRY_MS 1000u
 
 static const uint8_t EUI_SUFFIX[3] = {0xc5, 0x1b, 0x00};
+
+static void run_schedules(struct gateway *g, bool force);
+static void apply_timezone(const struct gateway *g);
 
 /* --- small helpers ---------------------------------------------------------- */
 
@@ -122,9 +126,16 @@ static void configure(struct gateway *g)
      * here, as it would at its next read of the state the gateway serves. */
     if (!g->restated) {
         g->restated = true;
-        for (size_t i = 0; i < SESSION_MAX_ZONES; i++)
-            if (g->session.zones[i].used)
-                session_restate_zone(&g->session, g->session.zones[i].zone, false, now(g));
+        run_schedules(g, true); /* what is in force, when the clock is known */
+        for (size_t i = 0; i < SESSION_MAX_ZONES; i++) {
+            if (!g->session.zones[i].used)
+                continue;
+            /* A room in Auto waits for the clock: its schedule writes it then. */
+            const struct gateway_room *r = gateway_room(g, g->session.zones[i].zone);
+            if (r && r->auto_mode && !r->off && !g->away && !r->sched_known)
+                continue;
+            session_restate_zone(&g->session, g->session.zones[i].zone, false, now(g));
+        }
     }
     /* It rebooted with the window open: open it again for the time left. */
     uint32_t left = gateway_pair_left(g);
@@ -276,6 +287,7 @@ static void save_install(struct gateway *g)
     in.away = g->away;
     in.stale_minutes = g->stale_minutes;
     in.flow_limit_c = g->flow_limit_c;
+    memcpy(in.timezone, g->timezone, sizeof in.timezone);
     for (size_t i = 0; i < INSTALL_MAX_ROOMS; i++) {
         const struct gateway_room *r = &g->rooms[i];
         if (!r->used)
@@ -285,6 +297,8 @@ static void save_install(struct gateway *g)
         o->setpoint = r->setpoint;
         o->away_setpoint = r->away_setpoint;
         o->off = r->off;
+        o->auto_mode = r->auto_mode;
+        o->schedule = r->schedule;
         memcpy(o->name, r->name, sizeof o->name);
     }
     for (size_t i = 0; i < INSTALL_MAX_DEVICES; i++) {
@@ -415,6 +429,8 @@ static struct session_program program_of(const struct gateway_room *r, bool away
 {
     if (r->off)
         return (struct session_program){.away = away};
+    if (!away && r->auto_mode && r->sched_known)
+        return (struct session_program){.on = r->sched_setpoint != SCHEDULE_OFF, .setpoint = r->sched_setpoint};
     if (!away)
         return (struct session_program){.on = true, .setpoint = r->setpoint};
     return (struct session_program){.away = true, .on = r->away_setpoint != 0, .setpoint = r->away_setpoint};
@@ -430,14 +446,28 @@ static bool target_moved(struct session_program a, struct session_program b)
 /* What the room heats to now, by the gateway's word, and whether its device
  * confirmed it: no write is waiting for its ACK and it reported that setpoint
  * (an overlay's, else its own). */
+/* What Home Assistant shows of the room's schedule: Auto, and in it the next
+ * change. */
+static void schedule_target(const struct gateway_room *r, struct ha_target *t)
+{
+    t->auto_mode = r->auto_mode;
+    t->has_next = r->auto_mode && r->sched_known && r->sched_has_next;
+    if (t->has_next) {
+        t->next_unix = r->sched_next_unix;
+        t->next_setpoint = r->sched_next_setpoint;
+    }
+}
+
 static struct ha_target target_of(struct gateway *g, struct gateway_room *r)
 {
     struct tado_zone_block b;
     if (!session_zone_block(&g->session, r->zone, now(g), &b)) {
         struct session_program p = program_of(r, g->away); /* no device: nothing to confirm */
         r->unconfirmed = false;
-        return (struct ha_target){.known = true, .on = p.on, .off = r->off,
-                                  .setpoint = r->off ? r->setpoint : p.setpoint};
+        struct ha_target t = {.known = true, .on = p.on, .off = r->off,
+                              .setpoint = r->off ? r->setpoint : p.setpoint};
+        schedule_target(r, &t);
+        return t;
     }
     struct ha_target t = {.known = true};
     t.on = b.overlay ? b.overlay_on : b.on;
@@ -462,12 +492,13 @@ static struct ha_target target_of(struct gateway *g, struct gateway_room *r)
     t.off = r->off;
     if (r->off && !t.on)
         t.setpoint = r->setpoint;
+    schedule_target(r, &t);
     return t;
 }
 
 static void publish_room(struct gateway *g, struct gateway_room *room)
 {
-    uint32_t fresh = ha_zone_entities(&room->r) & ~room->discovered;
+    uint32_t fresh = ha_zone_entities(&room->r, &room->target) & ~room->discovered;
     for (int e = HA_ZONE_FIRST; e <= HA_ZONE_LAST; e++)
         if ((fresh & 1u << e) && ha_zone_discovery(g->topic, sizeof g->topic, g->payload, sizeof g->payload,
                                                    room->zone, room->name, e))
@@ -797,6 +828,8 @@ void gateway_init(struct gateway *g, const struct gateway_identity *id, const st
         r->setpoint = in->rooms[i].setpoint;
         r->away_setpoint = in->rooms[i].away_setpoint;
         r->off = in->rooms[i].off;
+        r->auto_mode = in->rooms[i].auto_mode;
+        r->schedule = in->rooms[i].schedule;
         memcpy(r->name, in->rooms[i].name, sizeof r->name);
     }
     for (size_t i = 0; i < in->n_devices && i < INSTALL_MAX_DEVICES; i++) {
@@ -814,6 +847,8 @@ void gateway_init(struct gateway *g, const struct gateway_identity *id, const st
     g->stale_minutes = in->stale_minutes;
     g->flow_limit_c = in->flow_limit_c;
     session_set_flow_limit(&g->session, g->flow_limit_c);
+    memcpy(g->timezone, in->timezone, sizeof g->timezone);
+    apply_timezone(g);
     sync_session(g);
 }
 
@@ -840,6 +875,7 @@ uint8_t gateway_add_room(struct gateway *g, const char *name)
     slot->used = true;
     slot->zone = (uint8_t)zone;
     slot->setpoint = SESSION_DEFAULT_SETPOINT;
+    schedule_all_day(&slot->schedule, SESSION_DEFAULT_SETPOINT);
     slot->dirty = true; /* its climate entity, for a setpoint before it has a device */
     strcpy(slot->name, name);
     save_install(g);
@@ -896,6 +932,13 @@ bool gateway_set_setpoint(struct gateway *g, uint8_t zone, uint16_t centi)
             save_soon(g);
         }
         notice(g, "room %s: setpoint %u.%02u C, for when it is on again", r->name, centi / 100u, centi % 100u);
+        return true;
+    }
+    if (r->auto_mode && !g->away && z) {
+        /* In Auto a setpoint holds until the schedule's next change, as the
+         * tado app's; the room's own (Heat) setpoint stays. */
+        session_hold(&g->session, zone, centi, now(g));
+        notice(g, "room %s: %u.%02u C until the schedule's next change", r->name, centi / 100u, centi % 100u);
         return true;
     }
     if (g->away && z) {
@@ -970,6 +1013,153 @@ bool gateway_set_off(struct gateway *g, uint8_t zone, bool off)
     bool written = session_write_zone(&g->session, zone, now(g));
     notice(g, "room %s: %s%s", r->name, off ? "off" : "on",
            written ? "" : " (no device yet: it gets it when it joins the room)");
+    return true;
+}
+
+/* --- schedules -------------------------------------------------------------- */
+
+static void apply_timezone(const struct gateway *g)
+{
+    setenv("TZ", g->timezone[0] ? g->timezone : "UTC0", 1);
+    tzset();
+}
+
+/* The Unix time of the next start of block `at`, from local time `tm` at
+ * point `p`: within the coming week, by the calendar, so a summer-time
+ * change in between counts. */
+static uint32_t unix_of(const struct tm *tm, struct schedule_point p, struct schedule_point at)
+{
+    int days = (at.day + SCHEDULE_DAYS - p.day) % SCHEDULE_DAYS;
+    if (days == 0 && at.minute <= p.minute)
+        days = SCHEDULE_DAYS;
+    struct tm t = *tm;
+    t.tm_mday += days;
+    t.tm_hour = at.minute / 60;
+    t.tm_min = at.minute % 60;
+    t.tm_sec = 0;
+    t.tm_isdst = -1;
+    time_t u = mktime(&t);
+    return u < 0 ? 0 : (uint32_t)u;
+}
+
+/* A room in Auto whose block changed: the new block's temperature. A change
+ * made in Auto (on the device or from Home Assistant) ends here, as tado's
+ * "until the next change"; a boost runs on. Away and Off rooms only note it. */
+static void block_changed(struct gateway *g, struct gateway_room *r, bool first, uint16_t before)
+{
+    if (!r->auto_mode || r->off || g->away)
+        return;
+    char t[16];
+    if (r->sched_setpoint)
+        snprintf(t, sizeof t, "%u.%02u C", r->sched_setpoint / 100u, r->sched_setpoint % 100u);
+    else
+        snprintf(t, sizeof t, "off");
+    const struct session_zone *z = session_zone(&g->session, r->zone);
+    bool boost = session_boost_left_ms(&g->session, r->zone, now(g)) > 0;
+    if (first || boost) {
+        /* The first block with the clock known, or a boost on: keep what
+         * overlays the room, write the block under it. */
+        session_restate_zone(&g->session, r->zone, true, now(g));
+        notice(g, "room %s: schedule, %s%s", r->name, t, boost ? " after the boost" : "");
+        return;
+    }
+    if (before == r->sched_setpoint && !(z && z->overlay))
+        return; /* the same temperature, nothing over it: no wake-up for nothing */
+    session_write_zone(&g->session, r->zone, now(g));
+    notice(g, "room %s: schedule, %s", r->name, t);
+}
+
+/* Once a minute, and when forced: what each room's schedule has in force in
+ * the home's local time, and when it next changes. Nothing without a clock. */
+static void run_schedules(struct gateway *g, bool force)
+{
+    uint32_t unix = g->ops.unix_time(g->ops.ctx);
+    if (!unix || (!force && unix / 60 == g->sched_minute))
+        return;
+    g->sched_minute = unix / 60;
+    time_t now_t = (time_t)unix;
+    struct tm tm;
+    localtime_r(&now_t, &tm);
+    struct schedule_point p = {(uint8_t)((tm.tm_wday + 6) % 7), (uint16_t)(tm.tm_hour * 60 + tm.tm_min)};
+    for (size_t i = 0; i < INSTALL_MAX_ROOMS; i++) {
+        struct gateway_room *r = &g->rooms[i];
+        if (!r->used)
+            continue;
+        struct schedule_point start, at;
+        uint16_t setpoint = schedule_at(&r->schedule, p, &start), next = 0;
+        bool has_next = schedule_next(&r->schedule, p, &at, &next);
+        uint32_t next_unix = has_next ? unix_of(&tm, p, at) : 0;
+        bool first = !r->sched_known;
+        bool moved = first || start.day != r->sched_start.day || start.minute != r->sched_start.minute ||
+                     setpoint != r->sched_setpoint;
+        if (has_next != r->sched_has_next || next_unix != r->sched_next_unix || next != r->sched_next_setpoint)
+            r->dirty = true; /* Home Assistant's next change */
+        uint16_t before = r->sched_setpoint;
+        r->sched_known = true;
+        r->sched_setpoint = setpoint;
+        r->sched_start = start;
+        r->sched_has_next = has_next;
+        r->sched_next_unix = next_unix;
+        r->sched_next_setpoint = next;
+        if (moved)
+            block_changed(g, r, first, before);
+    }
+}
+
+static void publish_schedule(struct gateway *g, const struct gateway_room *r)
+{
+    snprintf(g->topic, sizeof g->topic, "tado/zone/%u/schedule", r->zone);
+    if (schedule_format(&r->schedule, g->payload, sizeof g->payload))
+        publish(g);
+}
+
+bool gateway_set_auto(struct gateway *g, uint8_t zone, bool auto_mode)
+{
+    struct gateway_room *r = gateway_room(g, zone);
+    if (!r)
+        return false;
+    if (r->auto_mode == auto_mode && !r->off)
+        return true;
+    r->auto_mode = auto_mode;
+    r->off = false;
+    r->dirty = true;
+    save_install(g);
+    bool written = session_write_zone(&g->session, zone, now(g));
+    notice(g, "room %s: %s%s", r->name, auto_mode ? "auto, on its schedule" : "heat, at its own setpoint",
+           written ? "" : " (no device yet: it gets it when it joins the room)");
+    if (auto_mode && !r->sched_known)
+        notice(g, "room %s: no clock yet, the schedule starts once the time is known", r->name);
+    return true;
+}
+
+bool gateway_set_schedule(struct gateway *g, uint8_t zone, const struct schedule *sched)
+{
+    struct gateway_room *r = gateway_room(g, zone);
+    if (!r || !schedule_valid(sched))
+        return false;
+    if (memcmp(&r->schedule, sched, sizeof *sched) == 0)
+        return true;
+    r->schedule = *sched;
+    r->dirty = true;
+    save_install(g);
+    publish_schedule(g, r);
+    notice(g, "room %s: new schedule", r->name);
+    run_schedules(g, true);
+    return true;
+}
+
+bool gateway_set_timezone(struct gateway *g, const char *tz)
+{
+    size_t len = strlen(tz);
+    if (!install_timezone_ok(tz, len))
+        return false;
+    if (strcmp(g->timezone, tz) == 0)
+        return true;
+    memcpy(g->timezone, tz, len + 1);
+    apply_timezone(g);
+    save_install(g);
+    notice(g, "time zone %s", tz[0] ? tz : "UTC");
+    run_schedules(g, true);
     return true;
 }
 
@@ -1256,6 +1446,7 @@ void gateway_run(struct gateway *g, uint32_t timeout_ms)
     }
     pump_configs(g);
     watch_modules(g);
+    run_schedules(g, false);
     session_tick(&g->session, now(g));
     watch_pairing(g);
     publish_dirty(g);
@@ -1298,8 +1489,16 @@ void gateway_command(struct gateway *g, const char *topic, const char *payload, 
             break;
         }
         case HA_ZONE_MODE_SET: {
-            bool off = payload_is(payload, len, "off");
-            ok = (off || payload_is(payload, len, "heat")) && gateway_set_off(g, (uint8_t)zone, off);
+            ok = false;
+            if (payload_is(payload, len, "off"))
+                ok = gateway_set_off(g, (uint8_t)zone, true);
+            else if (payload_is(payload, len, "heat") || payload_is(payload, len, "auto"))
+                ok = gateway_set_auto(g, (uint8_t)zone, payload_is(payload, len, "auto"));
+            break;
+        }
+        case HA_ZONE_SCHEDULE_SET: {
+            struct schedule sched;
+            ok = schedule_parse(payload, len, &sched) && gateway_set_schedule(g, (uint8_t)zone, &sched);
             break;
         }
         case HA_ZONE_PRESET_SET: {
@@ -1328,6 +1527,8 @@ void gateway_announce(struct gateway *g)
     for (size_t i = 0; i < INSTALL_MAX_ROOMS; i++) {
         g->rooms[i].discovered = 0;
         g->rooms[i].dirty = true;
+        if (g->rooms[i].used)
+            publish_schedule(g, &g->rooms[i]);
     }
     publish_dirty(g);
 }

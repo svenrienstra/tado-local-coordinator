@@ -8,6 +8,7 @@
 #include "gwlink.h"
 #include "ha.h"
 #include "install.h"
+#include "schedule.h"
 #include "session.h"
 
 /* The gateway application around the session (docs/PLAN.md 4.2), still
@@ -47,6 +48,9 @@
 #define GATEWAY_MODULE_MISSING_MS (10u * 60000u)
 /* Counters the CC1312 may use on its own (beacon answers) between two TXs. */
 #define GATEWAY_COUNTER_MARGIN  256u
+
+/* A POSIX TZ string for the home's local time, which schedules run in. */
+#define GATEWAY_TIMEZONE_MAX 47
 
 /* What the gateway keeps in flash, loaded at boot. */
 struct gateway_identity {
@@ -149,7 +153,19 @@ struct gateway {
         bool unconfirmed;     /* since unconfirmed_ms its device has not confirmed its target */
         uint32_t unconfirmed_ms;
         uint32_t discovered;
+        /* Auto: the room follows its schedule. What is in force is known once
+         * the clock is: until then a room in Auto gets no write. */
+        bool auto_mode;
+        struct schedule schedule;
+        bool sched_known;
+        uint16_t sched_setpoint;       /* in force now, 0: off */
+        struct schedule_point sched_start; /* where that block started */
+        bool sched_has_next;
+        uint32_t sched_next_unix;
+        uint16_t sched_next_setpoint;
     } rooms[INSTALL_MAX_ROOMS];
+    uint32_t sched_minute;    /* the Unix minute the schedules were last looked at */
+    char timezone[GATEWAY_TIMEZONE_MAX + 1]; /* POSIX TZ of the home, "" for UTC */
     char topic[96], payload[1536]; /* publishing scratch; a climate config is about 1.3 KB */
 };
 
@@ -253,6 +269,21 @@ enum gateway_module_set {
  * it. */
 enum gateway_module_set gateway_set_module(struct gateway *g, const uint8_t eui[8], uint16_t module,
                                            uint16_t current);
+
+/* A room's mode: Auto follows its schedule, Heat its own setpoint, Off
+ * nothing; Auto and Heat switch an off room on. A change ends what overlays
+ * the room (a boost, a change on the device), as switching off does. False
+ * for no such room. */
+bool gateway_set_auto(struct gateway *g, uint8_t zone, bool auto_mode);
+
+/* A room's schedule (schedule.h): kept in flash and run at once if the room
+ * is in Auto. False for no such room or an invalid schedule. */
+bool gateway_set_schedule(struct gateway *g, uint8_t zone, const struct schedule *s);
+
+/* The home's time zone as a POSIX TZ string ("CET-1CEST,M3.5.0,M10.5.0/3"),
+ * "" for UTC; kept in flash. False for one that is too long or holds a
+ * character that would need escaping. */
+bool gateway_set_timezone(struct gateway *g, const char *tz);
 
 /* Restarts a device (d/reboot): it joins again with its key, reads its
  * config and documents afresh (by hand, the page's API). False for no such

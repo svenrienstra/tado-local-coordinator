@@ -55,6 +55,8 @@ enum ha_entity {
     HA_ZONE_TEMPERATURE,
     HA_ZONE_SETPOINT,
     HA_ZONE_DEMAND,
+    HA_ZONE_NEXT_CHANGE,  /* in Auto: when the schedule next changes (timestamp) */
+    HA_ZONE_NEXT_TARGET,  /* and to what: "17.0 °C" or "off" */
     HA_ZONE_CLIMATE, /* the room's thermostat: set its setpoint from Home Assistant */
 };
 #define HA_DEVICE_LAST HA_MODULE
@@ -65,7 +67,13 @@ enum ha_entity {
  * e.g. "21.5") and tado/zone/<n>/preset/set ("boost" or "none"). The
  * subscription for all, and what a topic is, with its zone. */
 #define HA_ZONE_COMMANDS "tado/zone/+/+/set"
-enum ha_zone_command { HA_ZONE_NO_COMMAND, HA_ZONE_SETPOINT_SET, HA_ZONE_MODE_SET, HA_ZONE_PRESET_SET };
+enum ha_zone_command {
+    HA_ZONE_NO_COMMAND,
+    HA_ZONE_SETPOINT_SET,
+    HA_ZONE_MODE_SET,
+    HA_ZONE_PRESET_SET,
+    HA_ZONE_SCHEDULE_SET, /* tado/zone/<n>/schedule/set: the week in schedule.h's text form */
+};
 enum ha_zone_command ha_zone_command(const char *topic, unsigned *zone);
 /* What Home Assistant sends a valve: tado/device/<serial>/lock/set, "ON" or
  * "OFF". The subscription, and the serial of a topic (false: not this one). */
@@ -114,7 +122,8 @@ void ha_merge(struct tado_report *into, const struct tado_report *from);
 /* The entities that have a value (a room's climate entity always): bits of
  * 1u << enum ha_entity. */
 uint32_t ha_device_entities(const struct ha_device *d);
-uint32_t ha_zone_entities(const struct tado_report *zone);
+struct ha_target;
+uint32_t ha_zone_entities(const struct tado_report *zone, const struct ha_target *target);
 
 size_t ha_device_state_topic(char *out, size_t cap, const char *serial);
 size_t ha_device_state(char *out, size_t cap, const struct ha_device *d);
@@ -131,6 +140,10 @@ struct ha_target {
     bool confirmed;
     bool stale; /* unconfirmed for longer than the gateway's stale time */
     bool boost; /* a boost the gateway started runs */
+    bool auto_mode; /* the room follows its schedule (mode "auto") */
+    bool has_next;  /* in Auto, when its schedule next changes */
+    uint32_t next_unix;
+    uint16_t next_setpoint; /* centi-degrees C, 0: off */
 };
 
 /* The setpoint the device reported it heats to (an overlay's, else its own);

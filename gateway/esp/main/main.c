@@ -92,7 +92,7 @@ static bool load_identity(struct gateway_identity *id)
 /* Rooms and devices: a bad copy loses the rooms, not the devices' key. */
 static void load_install(struct install *in)
 {
-    uint8_t blob[INSTALL_MAX_BLOB];
+    static uint8_t blob[INSTALL_MAX_BLOB]; /* about 3 KB: off the main task's small stack */
     size_t len = sizeof blob;
     esp_err_t err = nvs_get_blob(nvs, "inst", blob, &len);
     if (err == ESP_OK && !install_decode(blob, len, in))

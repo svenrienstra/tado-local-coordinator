@@ -5,6 +5,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "schedule.h"
 #include "session.h"
 
 /* The installation as it is kept in flash: the rooms and the devices joined
@@ -12,34 +13,42 @@
  *
  * Encoded as version 3: the version byte, then records of tag, length and
  * value (little-endian), ending with an empty end record:
- *   settings: flags (bit 0 away), next_zone, stale_minutes u16[, flow_limit_c]
+ *   settings: flags (bit 0 away), next_zone, stale_minutes u16[, flow_limit_c[, tz_len, tz]]
  *   room:     zone, setpoint u16, away_setpoint u16, name_len, name[, flags]
  *   device:   eui[8], zone, serial_len, serial[, flags[, module u16]]
+ *   day:      zone, day (0 Monday), n, n x (start minute u16, setpoint u16)
  * A later version may append fields to a record or add records: a decoder
  * skips what it does not know, so rooms and devices survive an update.
  * A room's zone is 1-255, a device's 0 when it is in no room. A room's flags
  * (bit 0: off) came after its name later; a room without them is on. So did a
  * device's (bit 0: child lock on), after its serial, and after them a wall
  * thermostat's interface module id (0: not known). The settings' flow limit
- * (circuit 1, whole degrees C, 0: none) came after stale_minutes later. */
+ * (circuit 1, whole degrees C, 0: none) came after stale_minutes later. A
+ * room's flag bit 1 is Auto (it follows its schedule), and its schedule is
+ * one day record per day after the room's own record; a room without all
+ * seven valid days gets one block all week at its setpoint. */
 
 #define INSTALL_MAX_ROOMS   SESSION_MAX_ZONES
 #define INSTALL_MAX_DEVICES 16
 #define INSTALL_NAME_MAX    23 /* bytes of UTF-8 */
 #define INSTALL_SERIAL_MAX  15
+#define INSTALL_TIMEZONE_MAX 47
 #define INSTALL_VERSION     3 /* 1 and 2 never ran on a gateway: nothing to read them from */
 #define INSTALL_TAG_END      0
 #define INSTALL_TAG_SETTINGS 1
 #define INSTALL_TAG_ROOM     2
 #define INSTALL_TAG_DEVICE   3
+#define INSTALL_TAG_DAY      4
 #define INSTALL_FLAG_AWAY    0x01
 #define INSTALL_ROOM_OFF     0x01
+#define INSTALL_ROOM_AUTO    0x02
 #define INSTALL_DEVICE_LOCKED 0x01
 /* After how long unconfirmed a room shows as unavailable (gateway.h). */
 #define INSTALL_STALE_MINUTES_DEFAULT 30
 #define INSTALL_STALE_MINUTES_MAX     1440
 #define INSTALL_MAX_BLOB \
-    (1 + 7 + INSTALL_MAX_ROOMS * (9 + INSTALL_NAME_MAX) + INSTALL_MAX_DEVICES * (15 + INSTALL_SERIAL_MAX) + 2)
+    (1 + 8 + INSTALL_TIMEZONE_MAX + INSTALL_MAX_ROOMS * (9 + INSTALL_NAME_MAX) + INSTALL_MAX_DEVICES * (15 + INSTALL_SERIAL_MAX) + \
+     INSTALL_MAX_ROOMS * SCHEDULE_DAYS * (5 + 4 * SCHEDULE_DAY_BLOCKS) + 2)
 
 struct install_room {
     uint8_t zone;
@@ -47,6 +56,8 @@ struct install_room {
     uint16_t away_setpoint; /* in away; 0: off */
     char name[INSTALL_NAME_MAX + 1];
     bool off;               /* switched off: no heating, home or away */
+    bool auto_mode;         /* follows its schedule */
+    struct schedule schedule;
 };
 
 struct install_device {
@@ -62,6 +73,7 @@ struct install {
     uint8_t next_zone; /* where a new room's number is looked for (gateway.h) */
     uint16_t stale_minutes; /* 0: never */
     uint8_t flow_limit_c;   /* circuit 1's flow limit, TADO_FLOW_LIMIT_MIN_C to _MAX_C; 0: none */
+    char timezone[INSTALL_TIMEZONE_MAX + 1]; /* POSIX TZ, "" for UTC */
     size_t n_rooms;
     struct install_room rooms[INSTALL_MAX_ROOMS];
     size_t n_devices;
@@ -71,6 +83,10 @@ struct install {
 /* A room name: 1-23 bytes, no control characters, quotes or backslashes, so
  * it goes into JSON and MQTT payloads as it is. */
 bool install_name_ok(const char *name, size_t len);
+
+/* A time zone: up to INSTALL_TIMEZONE_MAX printable characters, none that
+ * JSON or a form would need escaped (quotes, backslash, '&', '='). */
+bool install_timezone_ok(const char *tz, size_t len);
 
 /* A flow limit: 0 (none) or whole degrees TADO_FLOW_LIMIT_MIN_C to _MAX_C. */
 bool install_flow_limit_ok(uint8_t c);

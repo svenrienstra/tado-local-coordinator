@@ -67,6 +67,9 @@ size_t install_encode(const struct install *in, uint8_t *out, size_t cap)
     w_byte(&w, in->next_zone);
     w_u16(&w, in->stale_minutes);
     w_byte(&w, in->flow_limit_c);
+    size_t tz = strlen(in->timezone);
+    w_byte(&w, (uint8_t)tz);
+    w_bytes(&w, in->timezone, tz);
     record_end(&w, r);
     for (size_t i = 0; i < in->n_rooms; i++) {
         const struct install_room *room = &in->rooms[i];
@@ -77,8 +80,20 @@ size_t install_encode(const struct install *in, uint8_t *out, size_t cap)
         w_u16(&w, room->away_setpoint);
         w_byte(&w, (uint8_t)len);
         w_bytes(&w, room->name, len);
-        w_byte(&w, room->off ? INSTALL_ROOM_OFF : 0);
+        w_byte(&w, (room->off ? INSTALL_ROOM_OFF : 0) | (room->auto_mode ? INSTALL_ROOM_AUTO : 0));
         record_end(&w, r);
+        for (size_t d = 0; d < SCHEDULE_DAYS; d++) {
+            const struct schedule_day *day = &room->schedule.day[d];
+            r = record(&w, INSTALL_TAG_DAY);
+            w_byte(&w, room->zone);
+            w_byte(&w, (uint8_t)d);
+            w_byte(&w, day->n);
+            for (size_t i = 0; i < day->n && i < SCHEDULE_DAY_BLOCKS; i++) {
+                w_u16(&w, day->b[i].start);
+                w_u16(&w, day->b[i].setpoint);
+            }
+            record_end(&w, r);
+        }
     }
     for (size_t i = 0; i < in->n_devices; i++) {
         const struct install_device *d = &in->devices[i];
@@ -132,6 +147,10 @@ static bool decode(const uint8_t *blob, size_t len, struct install *in)
             in->next_zone = v[1];
             in->stale_minutes = get16(&v[2]);
             in->flow_limit_c = n >= 5 && install_flow_limit_ok(v[4]) ? v[4] : 0;
+            k = 5;
+            if (!take_string(v, n, &k, in->timezone, INSTALL_TIMEZONE_MAX) ||
+                !install_timezone_ok(in->timezone, strlen(in->timezone)))
+                in->timezone[0] = '\0'; /* none saved, or a bad one: UTC */
             settings = true;
             break;
         case INSTALL_TAG_ROOM: {
@@ -146,6 +165,22 @@ static bool decode(const uint8_t *blob, size_t len, struct install *in)
                 !install_name_ok(r->name, strlen(r->name)))
                 return false;
             r->off = k < n && (v[k] & INSTALL_ROOM_OFF); /* other bits: a later version's */
+            r->auto_mode = k < n && (v[k] & INSTALL_ROOM_AUTO);
+            break;
+        }
+        case INSTALL_TAG_DAY: {
+            /* Its room's, read before it; one that fits no room or is short is
+             * left out, and the room then gets the all-week default. */
+            if (n < 3 || v[1] >= SCHEDULE_DAYS || v[2] > SCHEDULE_DAY_BLOCKS || n < 3 + 4 * (size_t)v[2])
+                break;
+            for (size_t i = 0; i < in->n_rooms; i++) {
+                if (in->rooms[i].zone != v[0])
+                    continue;
+                struct schedule_day *day = &in->rooms[i].schedule.day[v[1]];
+                day->n = v[2];
+                for (size_t b = 0; b < day->n; b++)
+                    day->b[b] = (struct schedule_block){get16(&v[3 + 4 * b]), get16(&v[5 + 4 * b])};
+            }
             break;
         }
         case INSTALL_TAG_DEVICE: {
@@ -170,6 +205,16 @@ static bool decode(const uint8_t *blob, size_t len, struct install *in)
     return false; /* no end record: cut short */
 }
 
+bool install_timezone_ok(const char *tz, size_t len)
+{
+    if (len > INSTALL_TIMEZONE_MAX)
+        return false;
+    for (size_t i = 0; i < len; i++)
+        if (tz[i] <= ' ' || tz[i] > '~' || strchr("\"\\&=", tz[i]))
+            return false;
+    return true;
+}
+
 bool install_flow_limit_ok(uint8_t c)
 {
     return c == 0 || (c >= TADO_FLOW_LIMIT_MIN_C && c <= TADO_FLOW_LIMIT_MAX_C);
@@ -184,8 +229,12 @@ void install_empty(struct install *in)
 bool install_decode(const uint8_t *blob, size_t len, struct install *in)
 {
     memset(in, 0, sizeof *in);
-    if (decode(blob, len, in))
+    if (decode(blob, len, in)) {
+        for (size_t i = 0; i < in->n_rooms; i++)
+            if (!schedule_valid(&in->rooms[i].schedule))
+                schedule_all_day(&in->rooms[i].schedule, in->rooms[i].setpoint);
         return true;
+    }
     install_empty(in);
     return false;
 }

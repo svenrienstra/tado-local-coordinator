@@ -164,7 +164,7 @@ bool ha_reported_setpoint(const struct tado_report *z, uint16_t *c)
     return true;
 }
 
-uint32_t ha_zone_entities(const struct tado_report *z)
+uint32_t ha_zone_entities(const struct tado_report *z, const struct ha_target *target)
 {
     int16_t t;
     uint16_t c;
@@ -175,6 +175,8 @@ uint32_t ha_zone_entities(const struct tado_report *z)
         e |= 1u << HA_ZONE_SETPOINT;
     if (z->fields & TADO_DEMAND)
         e |= 1u << HA_ZONE_DEMAND;
+    if (target->auto_mode)
+        e |= 1u << HA_ZONE_NEXT_CHANGE | 1u << HA_ZONE_NEXT_TARGET;
     return e | 1u << HA_ZONE_CLIMATE;
 }
 
@@ -189,6 +191,8 @@ enum ha_zone_command ha_zone_command(const char *topic, unsigned *zone)
         return HA_ZONE_MODE_SET;
     if (strcmp(topic + end, "preset/set") == 0)
         return HA_ZONE_PRESET_SET;
+    if (strcmp(topic + end, "schedule/set") == 0)
+        return HA_ZONE_SCHEDULE_SET;
     return HA_ZONE_NO_COMMAND;
 }
 
@@ -332,6 +336,17 @@ size_t ha_device_state_topic(char *out, size_t cap, const char *serial)
     return done(&o);
 }
 
+/* "key":"<ISO 8601 UTC>", as Home Assistant reads a timestamp. */
+static void put_time(struct out *o, const char *key, uint32_t unix)
+{
+    time_t t = (time_t)unix;
+    struct tm tm;
+    char iso[24];
+    gmtime_r(&t, &tm);
+    strftime(iso, sizeof iso, "%Y-%m-%dT%H:%M:%SZ", &tm);
+    put(o, "%s\"%s\":\"%s\"", o->len > 1 ? "," : "", key, iso);
+}
+
 size_t ha_device_state(char *out, size_t cap, const struct ha_device *d)
 {
     struct out o = {out, cap, 0, false};
@@ -344,14 +359,8 @@ size_t ha_device_state(char *out, size_t cap, const struct ha_device *d)
         put_fixed(&o, "battery", d->r.battery_mv, 3);
     if (d->has_rssi)
         put_fixed(&o, "rssi", d->rssi, 0);
-    if (d->last_seen) {
-        time_t t = (time_t)d->last_seen;
-        struct tm tm;
-        char iso[24];
-        gmtime_r(&t, &tm);
-        strftime(iso, sizeof iso, "%Y-%m-%dT%H:%M:%SZ", &tm);
-        put(&o, "%s\"last_seen\":\"%s\"", o.len > 1 ? "," : "", iso);
-    }
+    if (d->last_seen)
+        put_time(&o, "last_seen", d->last_seen);
     if (d->lockable)
         put_bool(&o, "child_lock", d->locked);
     if (d->r.fields & TADO_FAULT) {
@@ -395,12 +404,25 @@ size_t ha_zone_state(char *out, size_t cap, const struct tado_report *z, const s
     if (target->boost)
         put_bool(&o, "boost", true);
     if (target->known) {
-        put(&o, "%s\"mode\":\"%s\"", o.len > 1 ? "," : "", target->off ? "off" : "heat");
+        put(&o, "%s\"mode\":\"%s\"", o.len > 1 ? "," : "",
+            target->off ? "off" : target->auto_mode ? "auto" : "heat");
         if (target->on || target->off)
             put_fixed(&o, "target", target->setpoint, 2);
         put_bool(&o, "confirmed", target->confirmed);
         if (target->stale)
             put_bool(&o, "stale", true);
+        if (target->auto_mode && !target->off) {
+            if (target->has_next) {
+                put_time(&o, "next_change", target->next_unix);
+                if (target->next_setpoint)
+                    put(&o, ",\"next_target\":\"%u.%u \xc2\xb0" "C\"", target->next_setpoint / 100u,
+                        target->next_setpoint % 100u / 10u);
+                else
+                    put(&o, ",\"next_target\":\"off\"");
+            } else {
+                put(&o, ",\"next_change\":null,\"next_target\":\"none\"");
+            }
+        }
     }
     put(&o, "}");
     return done(&o);
@@ -447,6 +469,8 @@ static const struct entity ENTITIES[] = {
     [HA_ZONE_TEMPERATURE] = {"temperature", "Temperature", "temperature", DEGREES_C, true, false, NULL, false},
     [HA_ZONE_SETPOINT] = {"setpoint", "Setpoint", "temperature", DEGREES_C, true, false, NULL, false},
     [HA_ZONE_DEMAND] = {"demand", "Heating demand", NULL, "%", true, false, "mdi:radiator", false},
+    [HA_ZONE_NEXT_CHANGE] = {"next_change", "Next schedule change", "timestamp", NULL, false, false, "mdi:calendar-clock", false},
+    [HA_ZONE_NEXT_TARGET] = {"next_target", "Next schedule temperature", NULL, NULL, false, false, "mdi:calendar-arrow-right", false},
 };
 
 /* A thermostat for the room. Target and current temperature and the action
@@ -456,7 +480,7 @@ static const struct entity ENTITIES[] = {
 static void put_climate(struct out *o, unsigned zone, const char *uid, const char *device)
 {
     /* ~ is the zone's base topic in each of the topics below. */
-    put(o, "{\"~\":\"tado/zone/%u\",\"name\":null,\"unique_id\":\"%s_climate\",\"modes\":[\"off\",\"heat\"],", zone, uid);
+    put(o, "{\"~\":\"tado/zone/%u\",\"name\":null,\"unique_id\":\"%s_climate\",\"modes\":[\"off\",\"heat\",\"auto\"],", zone, uid);
     put(o, "\"mode_command_topic\":\"~/mode/set\",\"mode_state_topic\":\"~/state\","
            "\"mode_state_template\":\"{{ value_json.mode | default('heat') }}\",");
     /* One decimal, not a float as Python prints it (20.200000000000003). */
