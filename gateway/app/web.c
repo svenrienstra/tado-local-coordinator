@@ -87,8 +87,12 @@ static void put_state(struct gateway *g, struct out *o)
         const struct gateway_device *d = &g->devices[i];
         if (!d->used)
             continue;
-        put(o, "%s{\"eui\":\"%s\",\"serial\":\"%s\",\"zone\":%u,\"waiting\":%s,\"state\":", first ? "" : ",",
+        put(o, "%s{\"eui\":\"%s\",\"serial\":\"%s\",\"zone\":%u,\"waiting\":%s,", first ? "" : ",",
             eui_str(d->eui, e), d->d.serial, d->zone, d->waiting ? "true" : "false");
+        if (strncmp(d->d.serial, "RU", 2) == 0) /* the interface module id held, 0 for none */
+            put(o, "\"module\":%u,\"module_family\":\"%s\",", d->module,
+                d->module ? tado_module_family(d->module) : "none");
+        put(o, "\"state\":");
         if (!o->full)
             wrote(o, ha_device_state(o->buf + o->len, o->cap - o->len, &d->d));
         put(o, "}");
@@ -250,6 +254,29 @@ static int devices(struct gateway *g, const char *rest, const char *body, size_t
         return gateway_reboot(g, eui) ? ok(o) : answer(o, 409, "reboot: busy");
     if (form_flag(body, len, "config", &config) == WEB_FIELD_OK && config)
         return gateway_write_config(g, eui) ? ok(o) : answer(o, 409, "config: not a valve in a room, or busy");
+    enum web_field moduled = web_form(body, len, "module", value, sizeof value);
+    if (moduled != WEB_FIELD_MISSING) {
+        /* The boiler interface module id, with the id held as current (0:
+         * none), so that a held id is never replaced by mistake. */
+        long module = moduled == WEB_FIELD_OK ? number(value, 65535) : -1;
+        enum web_field cur = web_form(body, len, "current", value, sizeof value);
+        long current = cur == WEB_FIELD_MISSING ? 0 : cur == WEB_FIELD_OK ? number(value, 65535) : -1;
+        if (module < 0 || current < 0)
+            return answer(o, 400, module < 0 ? "module: an id 0-65535" : "current: an id 0-65535");
+        switch (gateway_set_module(g, eui, (uint16_t)module, (uint16_t)current)) {
+        case GATEWAY_MODULE_SET:
+            return ok(o);
+        case GATEWAY_MODULE_NO_THERMOSTAT:
+            return answer(o, 409, "module: not a wall thermostat");
+        case GATEWAY_MODULE_REFUSED:
+            return answer(o, 400, "module: an id that drives no boiler (0, 112, 200, 202, 7fff or unknown)");
+        case GATEWAY_MODULE_CONFLICT: {
+            char error[64];
+            snprintf(error, sizeof error, "module: current must be the id held, %u", gateway_device(g, eui)->module);
+            return answer(o, 409, error);
+        }
+        }
+    }
     enum web_field locking = form_flag(body, len, "lock", &lock);
     enum web_field zoned = web_form(body, len, "zone", value, sizeof value);
     long zone = zoned == WEB_FIELD_OK ? number(value, 255) : -1;

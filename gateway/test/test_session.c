@@ -739,8 +739,8 @@ static void serves_a_thermostat_installation_as_freedo_does(void)
     CHECK_VEC(doc, n, "member.zone_other");
 }
 
-/* Its module is served only when it may drive a boiler: 0 (factory reset),
- * 112 (the valve's) and 7fff never; without one the thermostat keeps its own.
+/* Its module is served only when it drives a boiler: 0 (factory reset), 200
+ * and 202 (no module, the stub), 112 (the valve's) and 7fff never.
  * It gets a document even in no zone and with none: it holds back every
  * report, hvac/codes with its module included, until d/config is answered. */
 static void a_thermostat_gets_a_document_with_a_valid_module_only(void)
@@ -749,8 +749,8 @@ static void a_thermostat_gets_a_document_with_a_valid_module_only(void)
     const uint8_t *ru = V("in.member_thermostat_eui")->data;
     uint8_t doc[SESSION_MAX_DOCUMENT];
     size_t n;
-    static const uint16_t refused[] = {0, TADO_VALVE_MODULE, 0x7fff};
-    for (size_t i = 0; i < 3; i++) {
+    static const uint16_t refused[] = {0, TADO_VALVE_MODULE, 0x7fff, 200, 202};
+    for (size_t i = 0; i < sizeof refused / sizeof refused[0]; i++) {
         serving_a_thermostat(&s, refused[i]);
         CHECK(read_document(&s, ru, "d/RU0000000001/config", doc, sizeof doc, &n));
         struct tado_report r;
@@ -770,6 +770,49 @@ static void a_thermostat_gets_a_document_with_a_valid_module_only(void)
     struct coap_msg m = get(0x0601, "d/VA0000000001/config");
     from_device(&s, V("in.member_valve_eui")->data, false, &m);
     CHECK(n_sent == before);
+}
+
+/* Every d/config 2.05 erases the thermostat's config store, its interface
+ * module id with it (freedo PROTOCOL.md). So while we hold no id, its first
+ * block asked with an ETag (the store it holds, the tado cloud's) gets 2.03
+ * with that ETag and no body: it keeps its id, and its report gate opens. One
+ * with no ETag holds no store and gets the document; once we hold an id it
+ * gets the document with the id, whatever ETag it holds. */
+static void a_thermostat_keeps_its_store_while_no_id_is_held(void)
+{
+    static struct session s;
+    const uint8_t *ru = V("in.member_thermostat_eui")->data;
+    static const uint8_t cloud_tag[] = {0xc1, 0x0d, 0x5e, 0x7a};
+    static const uint16_t none[] = {0, 200, TADO_VALVE_MODULE};
+    for (size_t i = 0; i < 3; i++) {
+        serving_a_thermostat(&s, none[i]);
+        struct coap_msg m = get(0x0701, "d/RU0000000001/config");
+        coap_add_option(&m, COAP_OPT_ETAG, cloud_tag, sizeof cloud_tag);
+        size_t before = n_sent;
+        from_device(&s, ru, false, &m);
+        CHECK(n_sent == before + 1);
+        struct coap_msg c = coap_of(n_sent - 1);
+        const struct coap_option *tag = coap_find(&c, COAP_OPT_ETAG);
+        CHECK(c.code == COAP_CODE(2, 3) && c.payload_len == 0);
+        CHECK(tag && tag->len == sizeof cloud_tag && memcmp(tag->value, cloud_tag, sizeof cloud_tag) == 0);
+    }
+
+    /* With no ETag: the document, without 015d. */
+    uint8_t doc[SESSION_MAX_DOCUMENT];
+    size_t n;
+    struct tado_report r;
+    CHECK(read_document(&s, ru, "d/RU0000000001/config", doc, sizeof doc, &n));
+    CHECK(tado_report_decode(doc, n, &r) && !(r.fields & TADO_MODULE));
+
+    /* With an id held, the ETag of another store gets the document with it. */
+    serving_a_thermostat(&s, 80);
+    struct coap_msg m = get(0x0702, "d/RU0000000001/config");
+    coap_add_option(&m, COAP_OPT_ETAG, cloud_tag, sizeof cloud_tag);
+    size_t before = n_sent;
+    from_device(&s, ru, false, &m);
+    CHECK(n_sent == before + 1 && coap_of(n_sent - 1).code == COAP_CODE(2, 5));
+    CHECK(read_document(&s, ru, "d/RU0000000001/config", doc, sizeof doc, &n));
+    CHECK(tado_report_decode(doc, n, &r) && (r.fields & TADO_MODULE) && r.module == 80);
 }
 
 /* The largest zone document there is, four valves and the heat source
@@ -1871,6 +1914,7 @@ void run_session_tests(void)
     serves_a_valve_its_child_lock();
     serves_a_thermostat_installation_as_freedo_does();
     a_thermostat_gets_a_document_with_a_valid_module_only();
+    a_thermostat_keeps_its_store_while_no_id_is_held();
     without_a_thermostat_a_zone_has_no_circuit();
     the_largest_zone_document_fits();
     a_thermostat_gets_its_circuit_schedule_and_reread();

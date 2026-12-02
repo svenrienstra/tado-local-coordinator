@@ -61,7 +61,7 @@ enum tado_doc_shape { TADO_DOC_SENSOR, TADO_DOC_VALVE, TADO_DOC_THERMOSTAT };
 struct tado_device_doc {
     enum tado_doc_shape shape;
     uint32_t home_id;           /* 015c, never 0 */
-    uint16_t module;            /* 015d; 0 leaves it out, and the device keeps its own */
+    uint16_t module;            /* 015d; 0 leaves it out, and a 2.05 of it erases the device's own */
     uint8_t offline_schedule;   /* 02b3 */
     bool has_utc_offset;        /* 02b2: no capture carries it; freedo sends it */
     int16_t utc_offset_min;
@@ -72,13 +72,16 @@ struct tado_device_doc {
 size_t tado_device_document(uint8_t *out, size_t cap, const struct tado_device_doc *d);
 
 /* The interface module id (015d) of a wall thermostat selects its boiler bus
- * image (freedo tado/interface_module.go, catalogue 0x08007f28): the family it
- * drives ("opentherm", "ebus_a", ...), NULL for an id no image answers. */
+ * image (freedo PROTOCOL.md "interface module", nRF52 table 0x59fb4): the
+ * family it drives ("opentherm", "ebus_a", "relay", ...; "none" for 0 and 200,
+ * "stub" for 202), NULL for an id no image answers. */
 const char *tado_module_family(uint16_t module);
 
-/* An id that may be served to a wall thermostat: a known image, not 0 (the
- * default image), not 112 (the valve's, which stops the boiler interface) and
- * not 0x7fff (which tears the controller down). */
+/* An id that drives a boiler, the only ids learned, served or set: a known
+ * image, not 0 or 200 (no module), not 202 (the stub), not 112 (the valve's,
+ * which stops the boiler interface) and not 0x7fff (which tears the
+ * controller down). The id lives only in the thermostat's memory and every
+ * d/config 2.05 rewrites it, so a wrong one stops the boiler. */
 bool tado_thermostat_module_ok(uint16_t module);
 #define TADO_VALVE_MODULE 112
 

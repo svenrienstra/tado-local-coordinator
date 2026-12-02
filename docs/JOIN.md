@@ -188,27 +188,41 @@ heat source of circuit 1, every room's zone names it, it gets its document in
 no room too (it reports nothing before that), and the boiler shows on its
 device in Home Assistant.
 
-1. **Read its Config Menu ID first**, before any reset. tado's installer
-   manual (Wired Smart Thermostat V3+, version 3.2, step 5): the button for
-   3 s and release, three times; wait while the installer menu loads; the
-   next screen selects the Config Menu ID (E), then `HC01`, hot water
-   control, `EK`, and "Save configuration" (F-J). Vaillant eBUS is `D07`, or
-   `D05` with a VRC 430/470; the factory default is Relay (`R01`). Note the ID
-   shown at E and go no further: the manual does not say how to leave
-   without saving (untested: wait for the menu to time out). A factory reset
-   puts the boiler interface back to Relay, and the boiler then gets no
-   demand.
+Its boiler interface module id (`015d`, 80 `ebus_a` on a Vaillant on eBUS,
+freedo issue #37) lives only in the thermostat's memory, and only a
+`d/config` document writes it: the thermostat does not detect the boiler
+bus, the tado bridge never touches the id, the tado cloud builds it into the
+document, and every full `d/config` answer (`2.05`) erases the thermostat's
+config store before it takes the body (freedo `PROTOCOL.md` "interface
+module", from the RU02 firmware, at freedo `2f9b7fa`). Its installer menu
+does not open while it is offline (tried 2026-12-02): the Config Menu ID is
+very likely a cloud round trip, so it is no way back here. The gateway
+therefore answers the thermostat's `d/config` `2.03` (keep yours) while it
+holds no id, learns the id from `hvac/codes`, and lets it be set by hand.
+
+1. **Use the pairing reset, never a factory reset.** A factory reset writes
+   the id to 0 and the boiler then gets no demand until the id is set again
+   (step 3). Keep the tado bridge until the boiler runs from the gateway: in
+   issue #37, pairing back to tado and running its installation assistant
+   restored the id.
 2. **Open the gateway's pair window**, then reset the thermostat's pairing as
    tado describes it: the button for 3 s (two chain links), release, the
    button for 3 s again (spanner and screwdriver), step to the joined links
    with a small arrow, press. If it does not join (the sensor kept its old key
    after this route, `SENSOR.md`), try batteries out and in with the window
-   open, as with the valve; a factory reset only last.
-3. **After it joined**, the log shows `boiler interface module <id> (<family>)`
-   from its `hvac/codes` (80, `ebus_a`, on a Vaillant on eBUS, freedo
-   issue #37). The gateway keeps the id and serves it back. A thermostat that
-   reports 0 (after a factory reset), 112 or `7fff` drives no boiler: set the
-   Config Menu ID from step 1 in its installer menu, and save.
+   open, as with the valve. A factory reset only last, and then step 3 is
+   needed.
+3. **After it joined**, the log shows `answering 2.03 so it keeps its own`
+   for its config, then, within minutes (6 to 8 in issue #37),
+   `boiler interface module <id> (<family>), kept and served` from its
+   `hvac/codes`; the setup page shows `Boiler 80 (ebus_a)` on it. If it
+   reports 0 (a factory reset), 200, 202, 112 or `7fff`, or nothing for
+   10 minutes, set the id on the setup page ("Set boiler id": 80 for our
+   boiler) or `POST /api/devices/<eui>` with `module=80` (and `current=<id
+   held>` to replace a held one). It reads its config again and reflashes its
+   boiler interface, with no reboot. A report of another id than the held one
+   never replaces it: the thermostat is asked to read its config again instead
+   (at most every 10 minutes).
 4. **Put it in its room** on the setup page: it then measures that room (the
    sensor or valve there follows it), and every valve and sensor in a room
    gets its config written once (the valves home their motors).
@@ -217,9 +231,10 @@ device in Home Assistant.
    Burner on and a Flow setpoint. No burn within some minutes: check the
    module id (step 3) and `Boiler code`.
 
-Not known yet: whether the thermostat applies a Config Menu ID offline or
-wants a download from the cloud; whether it needs a hot water zone when hot
-water is the boiler's own.
+Not known yet: whether the thermostat's `d/config` GET after the pairing
+reset carries an ETag (no capture has one; without it the store is erased by
+the first answer, and step 3's manual id is the way back); whether it needs
+a hot water zone when hot water is the boiler's own.
 
 ## Open points
 

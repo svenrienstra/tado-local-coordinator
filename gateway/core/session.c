@@ -424,6 +424,30 @@ static enum tado_doc_shape shape_of(const struct coap_option *serial)
     return TADO_DOC_SENSOR;
 }
 
+/* The wall thermostat's interface module id when it drives a boiler, else 0. */
+static uint16_t thermostat_module(struct session *s, const uint8_t device[8])
+{
+    uint16_t module = s->ops.module ? s->ops.module(s->ops.ctx, device) : 0;
+    return tado_thermostat_module_ok(module) ? module : 0;
+}
+
+/* A wall thermostat's first d/config block that it asks for with an ETag,
+ * while we hold no id for it: answered 2.03, so it keeps its own. Every 2.05
+ * erases its config store, the id with it, before it takes the body's tags,
+ * and only d/config ever writes the id back (freedo PROTOCOL.md "interface
+ * module", RU02 firmware): a 2.05 without 015d would leave it driving no
+ * boiler. The 2.03 opens its report gate too, and its hvac/codes then tells
+ * us the id. Without an ETag it holds no store to keep, and gets the 2.05. */
+static bool keeps_its_config(struct session *s, const uint8_t device[8], const struct coap_msg *m,
+                             const struct path *p)
+{
+    if (m->code != COAP_GET || p->n != 3 || !seg_is(p->seg[0], "d") || !seg_is(p->seg[2], "config") ||
+        shape_of(p->seg[1]) != TADO_DOC_THERMOSTAT || !coap_find(m, COAP_OPT_ETAG))
+        return false;
+    const struct coap_option *b2 = coap_find(m, COAP_OPT_BLOCK2);
+    return (b2 ? coap_uint(b2) >> 4 : 0) == 0 && !thermostat_module(s, device);
+}
+
 static size_t document_for(struct session *s, const uint8_t device[8], const struct path *p, uint32_t now)
 {
     if (p->n == 3 && seg_is(p->seg[0], "d") && seg_is(p->seg[2], "config"))
@@ -601,7 +625,8 @@ static bool is_heat_source(const struct session *s, const uint8_t device[8])
  * no role, but for the wall thermostat: it holds back every report until its
  * d/config is answered (freedo PROTOCOL.md), so it always gets one. A valve
  * gets its interface module, 112, and nothing else ever does; the thermostat
- * gets the one it reported, when it is valid, else none and keeps its own. */
+ * the one we hold for it when it drives a boiler, else none (a thermostat
+ * with a store of its own keeps it: keeps_its_config). */
 static size_t device_document(struct session *s, const uint8_t device[8], enum tado_doc_shape shape)
 {
     struct tado_zone_role roles[SESSION_MAX_ZONES];
@@ -624,14 +649,9 @@ static size_t device_document(struct session *s, const uint8_t device[8], enum t
     }
     if (!n && shape != TADO_DOC_THERMOSTAT)
         return 0;
-    uint16_t module = 0;
-    if (shape == TADO_DOC_VALVE)
-        module = TADO_VALVE_MODULE;
-    else if (shape == TADO_DOC_THERMOSTAT && s->ops.module) {
-        module = s->ops.module(s->ops.ctx, device);
-        if (!tado_thermostat_module_ok(module))
-            module = 0;
-    }
+    uint16_t module = shape == TADO_DOC_VALVE        ? TADO_VALVE_MODULE
+                      : shape == TADO_DOC_THERMOSTAT ? thermostat_module(s, device)
+                                                     : 0;
     struct tado_device_doc d = {.shape = shape, .home_id = s->home_id, .module = module, .roles = roles,
                                 .n_roles = n};
     return tado_device_document(s->doc, sizeof s->doc, &d);
@@ -1029,9 +1049,15 @@ static void on_coap(struct session *s, const struct link_event *ev, const struct
         return;
     }
     struct path p = path_of(&m);
-    size_t doc_len = m.code == COAP_GET ? document_for(s, src, &p, now) : 0;
+    bool keep = keeps_its_config(s, src, &m, &p);
+    size_t doc_len = m.code == COAP_GET && !keep ? document_for(s, src, &p, now) : 0;
     size_t n;
-    if (doc_len > 0) {
+    if (keep) {
+        say(s, "GET %s from %s: no interface module id held, answering 2.03 so it keeps its own", path,
+            eui_str(src, e));
+        a = answer_slot(s, now);
+        n = tado_valid_answer(a->packet, sizeof a->packet, &m, d, s->coordinator, src);
+    } else if (doc_len > 0) {
         const struct coap_option *b = coap_find(&m, COAP_OPT_BLOCK2);
         say(s, "GET %s from %s, block %s", path, eui_str(src, e), b ? hex_str(b->value, b->len, hex, sizeof hex) : "-");
         a = answer_slot(s, now);

@@ -10,6 +10,7 @@
 #include "fw_peer.h"
 #include "gateway.h"
 #include "harness.h"
+#include "hexstr.h"
 #include "hlframe.h"
 #include "lowpan.h"
 #include "mac.h"
@@ -148,6 +149,15 @@ static bool logged(const char *text)
         if (strcmp(published[i].topic, HA_LOG_TOPIC) == 0 && strstr(published[i].payload, text))
             return true;
     return false;
+}
+
+/* How many tado/gateway/log lines hold text. */
+static int times_logged(const char *text)
+{
+    int n = 0;
+    for (size_t i = 0; i < n_published; i++)
+        n += strcmp(published[i].topic, HA_LOG_TOPIC) == 0 && strstr(published[i].payload, text);
+    return n;
 }
 
 static const uint8_t *coordinator(void) { return V("in.coord_eui")->data; }
@@ -1067,13 +1077,44 @@ static void a_wall_thermostat_becomes_the_heat_source(void)
     CHECK(logged("boiler interface module 80 (ebus_a), kept and served"));
     CHECK(gateway_device(&gw, ru)->module == 80);
 
-    /* 112 after a reset to the valve's id: refused, 80 stays. */
+    /* A report only echoes its memory: another id never replaces the one
+     * held. It is asked to read its config again, at most every 10 min. */
+    const char *reread = "RU1234567890: asked to read its config again";
+    int rereads = times_logged(reread);
     static const uint8_t codes112[] = {0x01, 0x5d, 0x01, 0x70};
     report.mid = 0x3a03, report.payload = codes112, report.payload_len = sizeof codes112;
     coap_from(ru, &report, 0x12, 0x102);
     run(2);
-    CHECK(logged("reports boiler interface module 112, which drives no boiler: kept 80"));
+    CHECK(logged("reports boiler interface module 112 (unknown), not the 80 held: kept 80"));
+    CHECK(gateway_device(&gw, ru)->module == 80 && times_logged(reread) == rereads + 1);
+    static const uint8_t codes83[] = {0x01, 0x5d, 0x01, 0x53};
+    report.mid = 0x3a04, report.payload = codes83, report.payload_len = sizeof codes83;
+    coap_from(ru, &report, 0x13, 0x103);
+    run(2);
+    CHECK(logged("reports boiler interface module 83 (ebus_a), not the 80 held: kept 80"));
+    CHECK(gateway_device(&gw, ru)->module == 80 && times_logged(reread) == rereads + 1);
+
+    /* Set by hand, naming the id held; never one that drives no boiler. */
+    char out[256], path[40], e[17];
+    snprintf(path, sizeof path, "/api/devices/%s", eui_str(ru, e));
+    CHECK(web("POST", path, "module=83", out, sizeof out) == 409 && strstr(out, "the id held, 80"));
+    CHECK(web("POST", path, "module=83&current=71", out, sizeof out) == 409);
+    static const char *const refused[] = {"module=0&current=80", "module=112&current=80", "module=200&current=80",
+                                          "module=202&current=80", "module=32767&current=80",
+                                          "module=999&current=80", "module=x&current=80", "module=80&current=y"};
+    for (size_t i = 0; i < sizeof refused / sizeof refused[0]; i++)
+        CHECK(web("POST", path, refused[i], out, sizeof out) == 400);
     CHECK(gateway_device(&gw, ru)->module == 80);
+    snprintf(path, sizeof path, "/api/devices/%s", eui_str(device(), e)); /* the sensor */
+    CHECK(web("POST", path, "module=80", out, sizeof out) == 409 && strstr(out, "not a wall thermostat"));
+    snprintf(path, sizeof path, "/api/devices/%s", eui_str(ru, e));
+    rereads = times_logged(reread);
+    CHECK(web("POST", path, "module=83&current=80", out, sizeof out) == 200);
+    run(2);
+    CHECK(gateway_device(&gw, ru)->module == 83 && times_logged(reread) == rereads + 1);
+    CHECK(logged("boiler interface module set to 83 (ebus_a), was 80"));
+    CHECK(gateway_device(&gw, ru)->module == 83);
+    CHECK(web("POST", path, "module=80&current=83", out, sizeof out) == 200);
 
     restart_from_flash();
     CHECK(gateway_device(&gw, ru) && gateway_device(&gw, ru)->module == 80);

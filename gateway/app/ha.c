@@ -282,7 +282,7 @@ static void put_boiler(struct out *o, const struct tado_report *r)
     }
     if (f & TADO_MODULE) {
         const char *family = tado_module_family(r->module);
-        put(o, "%s\"module\":\"%u (%s)\"", o->len > 1 ? "," : "", r->module, family ? family : "none");
+        put(o, "%s\"module\":\"%u (%s)\"", o->len > 1 ? "," : "", r->module, family ? family : "unknown");
     }
 }
 

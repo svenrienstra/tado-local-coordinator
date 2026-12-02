@@ -240,6 +240,22 @@ function lockButton(d) {
   return b;
 }
 
+/* A wall thermostat's boiler interface module id (state.module is there for
+ * thermostats only, 0 when none is held). A wrong id stops the boiler, so
+ * it is asked for twice and sent with the id held. */
+function moduleButton(d) {
+  if (d.module == null) return null;
+  const label = d.module ? `Boiler ${d.module} (${d.module_family})` : "Set boiler id";
+  const b = el("button", { title: "Boiler interface module id", textContent: label });
+  b.onclick = () => {
+    const v = (prompt(`Boiler interface module id of ${d.serial} (80: Vaillant on eBUS). A wrong id stops the boiler.`,
+      d.module ? String(d.module) : "") || "").trim();
+    if (!v || !confirm(`Set the boiler interface module id of ${d.serial} to ${v}?`)) return;
+    act(`/api/devices/${d.eui}`, { module: v, current: String(d.module) });
+  };
+  return b;
+}
+
 function roomSelect(d) {
   const move = el("select", { title: "Room" });
   move.append(el("option", { value: "0", textContent: "No room" }));
@@ -333,7 +349,7 @@ function roomTile(r) {
       dev.append(el("div", { className: "strip" },
         el("div", { className: "who" }, el("b", { textContent: (m.serial || m.eui) + role }),
           el("span", { textContent: deviceFacts(m.state || {}) })),
-        el("div", { className: "row" }, roomSelect(m), lockButton(m))));
+        el("div", { className: "row" }, roomSelect(m), lockButton(m), moduleButton(m))));
     }
     tile.append(dev);
   }
@@ -360,7 +376,7 @@ function deviceCard(d) {
     el("div", { className: "who" },
       el("b", {}, d.serial || d.eui, d.waiting ? el("span", { className: "badge", textContent: "waiting for a room" }) : null),
       el("span", { textContent: deviceFacts(d.state || {}) })),
-    lockButton(d), roomSelect(d));
+    lockButton(d), moduleButton(d), roomSelect(d));
 }
 
 function render() {

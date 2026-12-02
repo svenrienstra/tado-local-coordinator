@@ -605,13 +605,29 @@ the issue's, where the id is **80 (`ebus_a`)**; freedo's table puts 0, 1, 5-9,
   first `RU...` joined) in every zone document with circuit 1, its roles
   (`0x02`, `0x03`, owner bit) and document shape, its document even in no
   room, `015d` learned from `hvac/codes`, kept in flash and served only when
-  valid, the re-read trigger instead of a config write, `c/<N>/config`
+  it drives a boiler, the re-read trigger instead of a config write, `c/<N>/config`
   answered `2.05` (no flow limit) and a schedule `2.03`, its zone traffic
   forwarded, and the boiler values in Home Assistant (burner, heating,
   modulation, flow, return, outside, flow setpoint, hot water, flame current,
   demand, boiler code, module). Checked byte for byte against freedo's
   emulator (`golden/vectors.txt` `member.*`, `config.reread`). The move
   itself: `JOIN.md` "Moving the wall thermostat".
+- **Corrected (2026-12-02) from freedo's RU02 firmware reading** (`PROTOCOL.md`
+  "interface module", issue #37, at freedo `2f9b7fa`): every `d/config`
+  `2.05` erases the thermostat's config store before it takes the body, so a
+  body without `015d` deletes the id; only `d/config` writes it, and the
+  thermostat does not detect the bus. So: a thermostat whose id we do not
+  hold gets `2.03` with its own ETag for block 0 of a `d/config` GET that
+  carries one (it keeps its store and its report gate opens), the document
+  without `015d` only for a GET with no ETag. A report learns the id only
+  while none is held; another id is kept out and the thermostat asked to
+  read its config again (at most every 10 min). The id is set by hand on the
+  setup page or `POST /api/devices/<eui>` `module=<id>` (`current=<held>` to
+  replace one). The id table now follows freedo's: 1, 5, 6, 7, 9 are relay
+  modules, 0 and 200 no module, 202 the stub; none of 0, 200, 202, 112,
+  `7fff` is learned, served or set. The thermostat's installer menu does not
+  open offline (2026-12-02), so the Config Menu ID is no way back without
+  the cloud.
 - Hot water is not needed for our plant and stays out of the gateway for
   now; the zone document already builds a hot-water zone (checked against
   freedo), so it is mostly gateway work for whoever wants it later. Open: in

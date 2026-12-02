@@ -38,6 +38,9 @@
 /* A boost, as the tado app's: 25 C for 30 minutes (freedo BoostDuration). */
 #define GATEWAY_BOOST_SETPOINT  2500u
 #define GATEWAY_BOOST_MS        (30u * 60000u)
+/* A thermostat that reports another interface module id than the one held is
+ * asked to read its config again at most this often (freedo). */
+#define GATEWAY_MODULE_REREAD_MS (10u * 60000u)
 /* Counters the CC1312 may use on its own (beacon answers) between two TXs. */
 #define GATEWAY_COUNTER_MARGIN  256u
 
@@ -113,7 +116,10 @@ struct gateway {
         uint8_t zone;         /* its room, 0 for none */
         bool waiting;         /* asked for its config, which needs a room */
         bool config_due;      /* its config changed: to be written (or reread) when a slot is free */
-        uint16_t module;      /* a wall thermostat's interface module id as it reported it, 0: none */
+        uint16_t module;      /* a wall thermostat's interface module id, held and served, 0: none */
+        uint16_t module_heard; /* the id it last reported, for one notice per change */
+        bool module_reread;   /* asked to read its config again for a report unlike module */
+        uint32_t module_reread_ms;
         struct ha_device d;   /* with its serial, "" until a request named it */
         uint32_t discovered;  /* entities whose discovery config went out */
     } devices[INSTALL_MAX_DEVICES];
@@ -209,6 +215,23 @@ bool gateway_set_lock(struct gateway *g, const uint8_t eui[8], bool on);
  * same by hand (the page's API): false for no such valve, one in no room, or
  * no free slot. */
 bool gateway_write_config(struct gateway *g, const uint8_t eui[8]);
+
+enum gateway_module_set {
+    GATEWAY_MODULE_SET,
+    GATEWAY_MODULE_NO_THERMOSTAT, /* no such device, or not a wall thermostat (RU...) */
+    GATEWAY_MODULE_REFUSED,       /* an id that drives no boiler (tado_thermostat_module_ok) */
+    GATEWAY_MODULE_CONFLICT,      /* current is not the id held (0: none held) */
+};
+
+/* Sets a wall thermostat's interface module id by hand (the page's API), for
+ * one that lost it (a factory reset writes 0) or never reported it: kept in
+ * flash, served in its d/config, and the thermostat is asked to read that
+ * again; it reflashes its boiler interface with no reboot. current must name
+ * the id held, 0 when none is, so that a held id is never replaced by
+ * mistake. A report never replaces a held id: this is the only way to change
+ * it. */
+enum gateway_module_set gateway_set_module(struct gateway *g, const uint8_t eui[8], uint16_t module,
+                                           uint16_t current);
 
 /* Restarts a device (d/reboot): it joins again with its key, reads its
  * config and documents afresh (by hand, the page's API). False for no such

@@ -646,6 +646,45 @@ static void session_request(void *ctx, const uint8_t device[8], uint8_t code, co
     }
 }
 
+/* The interface module id a thermostat reports (hvac/codes) echoes its memory
+ * and may be stale, so it is learned only while none is held (freedo
+ * PROTOCOL.md "interface module"). One unlike the held id means it has not
+ * read the held one yet, or another coordinator wrote it: it is asked to read
+ * its config again, at most every GATEWAY_MODULE_REREAD_MS. */
+static void heard_module(struct gateway *g, struct gateway_device *d, uint16_t module)
+{
+    char e[17];
+    bool news = module != d->module_heard;
+    d->module_heard = module;
+    if (module == d->module)
+        return;
+    const char *family = tado_module_family(module);
+    if (!d->module && tado_thermostat_module_ok(module)) {
+        notice(g, "%s %s: boiler interface module %u (%s), kept and served", d->d.serial, eui_str(d->eui, e), module,
+               family);
+        d->module = module;
+        d->config_due = true; /* its document carries it now: read it again */
+        save_install(g);
+        return;
+    }
+    if (!d->module) {
+        /* 0 (a factory reset), 200, 202, 112 or 7fff: it drives no boiler. */
+        if (news)
+            notice(g, "%s %s reports boiler interface module %u, which drives no boiler: set its id on the setup "
+                      "page", d->d.serial, eui_str(d->eui, e), module);
+        return;
+    }
+    if (news)
+        notice(g, "%s %s reports boiler interface module %u (%s), not the %u held: kept %u, and it is asked to "
+                  "read it again", d->d.serial, eui_str(d->eui, e), module, family ? family : "unknown", d->module,
+               d->module);
+    if (!d->module_reread || now(g) - d->module_reread_ms >= GATEWAY_MODULE_REREAD_MS) {
+        d->module_reread = true;
+        d->module_reread_ms = now(g);
+        d->config_due = true;
+    }
+}
+
 static void session_report(void *ctx, const uint8_t device[8], const char *path, const struct tado_report *r)
 {
     struct gateway *g = ctx;
@@ -654,22 +693,8 @@ static void session_report(void *ctx, const uint8_t device[8], const char *path,
         return;
     ha_merge(&d->d.r, r);
     d->dirty = true;
-    if ((r->fields & TADO_MODULE) && is_thermostat(d) && r->module != d->module) {
-        char e[17];
-        const char *family = tado_module_family(r->module);
-        if (!tado_thermostat_module_ok(r->module)) {
-            /* 0 (a factory reset), 112 or 7fff: the thermostat drives no
-             * boiler with it, and it is never served (freedo PROTOCOL.md). */
-            notice(g, "%s %s reports boiler interface module %u, which drives no boiler: kept %u", d->d.serial,
-                   eui_str(device, e), r->module, d->module);
-        } else {
-            notice(g, "%s %s: boiler interface module %u (%s), kept and served", d->d.serial, eui_str(device, e),
-                   r->module, family ? family : "?");
-            d->module = r->module;
-            d->config_due = true; /* its document carries it now: read it again */
-            save_install(g);
-        }
-    }
+    if ((r->fields & TADO_MODULE) && is_thermostat(d))
+        heard_module(g, d, r->module);
     /* The owner's reports are its room's: measure, demand, setpoint echo. A
      * member's are its own only. */
     struct gateway_room *room = gateway_room(g, d->zone);
@@ -998,6 +1023,26 @@ bool gateway_write_config(struct gateway *g, const uint8_t eui[8])
     notice(g, "%s: config %s%s", d->d.serial, is_thermostat(d) ? "to be read again" : "written to it",
            d->d.lockable ? " (it homes its motor)" : "");
     return true;
+}
+
+enum gateway_module_set gateway_set_module(struct gateway *g, const uint8_t eui[8], uint16_t module,
+                                           uint16_t current)
+{
+    struct gateway_device *d = gateway_device(g, eui);
+    if (!d || !is_thermostat(d))
+        return GATEWAY_MODULE_NO_THERMOSTAT;
+    if (!tado_thermostat_module_ok(module))
+        return GATEWAY_MODULE_REFUSED;
+    if (current != d->module)
+        return GATEWAY_MODULE_CONFLICT;
+    char e[17];
+    notice(g, "%s %s: boiler interface module set to %u (%s), was %u; it is asked to read its config again",
+           d->d.serial, eui_str(eui, e), module, tado_module_family(module), d->module);
+    d->module = module;
+    d->module_reread = false;
+    d->config_due = true;
+    save_install(g);
+    return GATEWAY_MODULE_SET;
 }
 
 bool gateway_assign(struct gateway *g, const uint8_t eui[8], uint8_t zone)

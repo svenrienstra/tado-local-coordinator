@@ -445,7 +445,7 @@ static void test_tado_documents_as_freedo_serves_them(void)
                                 .n_roles = 2};
     uint8_t doc[128];
     size_t n = tado_device_document(doc, sizeof doc, &d);
-    CHECK_VEC(doc, n, "thermostat.config_no_module"); /* no 015d: it keeps its own */
+    CHECK_VEC(doc, n, "thermostat.config_no_module"); /* no 015d: served only to a GET with no ETag */
     d.module = 80;
     n = tado_device_document(doc, sizeof doc, &d);
     CHECK_VEC(doc, n, "thermostat.config_module_80");
@@ -485,7 +485,10 @@ static void test_tado_thermostat_module_ids(void)
     CHECK(!tado_thermostat_module_ok(112));     /* the valve's: stops the boiler interface */
     CHECK(!tado_thermostat_module_ok(0x7fff));  /* tears the controller down */
     CHECK(!tado_thermostat_module_ok(999) && tado_module_family(999) == NULL);
-    CHECK(strcmp(tado_module_family(0), "ebus_a") == 0); /* in a family, still refused */
+    CHECK(tado_thermostat_module_ok(83) && tado_thermostat_module_ok(5) && strcmp(tado_module_family(5), "relay") == 0);
+    /* No module: 0 (a factory reset) and 200; 202 the stub. Known, refused. */
+    CHECK(strcmp(tado_module_family(0), "none") == 0 && strcmp(tado_module_family(200), "none") == 0);
+    CHECK(!tado_thermostat_module_ok(200) && !tado_thermostat_module_ok(202));
 }
 
 static void test_tado_block_answers(void)

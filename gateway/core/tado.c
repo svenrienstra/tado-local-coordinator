@@ -96,8 +96,9 @@ const char *tado_module_family(uint16_t module)
         const char *family;
     } FAMILIES[] = {
         {71, "opentherm"},
-        {0, "ebus_a"},   {1, "ebus_a"},   {5, "ebus_a"},   {6, "ebus_a"},   {7, "ebus_a"},   {9, "ebus_a"},
-        {80, "ebus_a"},  {83, "ebus_a"},  {200, "ebus_a"},
+        {80, "ebus_a"},  {83, "ebus_a"},
+        {1, "relay"},    {5, "relay"},    {6, "relay"},    {7, "relay"},    {9, "relay"},
+        {0, "none"},     {200, "none"}, /* the eBUS A image with null functions */
         {121, "ebus_b"},
         {4, "ebus_c"},   {122, "ebus_c"},
         {20, "km"},      {22, "km"},      {23, "km"},      {24, "km"},      {50, "km"},
@@ -117,7 +118,8 @@ const char *tado_module_family(uint16_t module)
 
 bool tado_thermostat_module_ok(uint16_t module)
 {
-    return module != 0 && module != 0x7fff && module != TADO_VALVE_MODULE && tado_module_family(module) != NULL;
+    const char *family = tado_module_family(module);
+    return family && strcmp(family, "none") != 0 && strcmp(family, "stub") != 0;
 }
 
 bool tado_zone_uri(char *out, size_t cap, const uint8_t device[8])
