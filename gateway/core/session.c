@@ -105,10 +105,10 @@ void session_set_heat_source(struct session *s, const uint8_t eui[8])
 
 void session_set_flow_limit(struct session *s, uint8_t flow_limit_c) { s->flow_limit_c = flow_limit_c; }
 
-void session_set_utc_offset(struct session *s, bool known, int16_t minutes)
+void session_set_utc_offset(struct session *s, int16_t minutes)
 {
-    s->has_utc_offset = known;
-    s->utc_offset_min = known ? minutes : 0;
+    s->has_utc_offset = true;
+    s->utc_offset_min = minutes;
 }
 
 bool session_set_zone_members(struct session *s, uint8_t zone, const struct tado_zone_member *members, size_t n)
@@ -638,10 +638,13 @@ static bool write_acked(struct session_write *w, const uint8_t src[8], const str
 
 static const char *const WRITE_KIND[] = {"child lock", "config", "reboot", "schedule fetch"};
 
-/* The device's slot of this kind, or a free one; NULL when all are busy. */
+/* The device's slot of this kind, or a free one; NULL when all are busy. A
+ * config write or a week fetch, which go to many devices at once, leaves the
+ * last free slot to a child lock or a reboot while the devices sleep. */
 static struct session_write *device_write(struct session *s, const uint8_t device[8], enum session_write_kind kind)
 {
     struct session_device_write *free_slot = NULL;
+    size_t free = 0;
     for (size_t i = 0; i < SESSION_MAX_DEVICE_WRITES; i++) {
         struct session_device_write *c = &s->device_writes[i];
         bool busy = c->w.writing || c->w.handle >= 0;
@@ -649,8 +652,10 @@ static struct session_write *device_write(struct session *s, const uint8_t devic
             return &c->w; /* its last write still out: this one replaces it */
         if (!busy && !free_slot)
             free_slot = c;
+        free += !busy;
     }
-    if (!free_slot)
+    bool bulk = kind == SESSION_WRITE_CONFIG || kind == SESSION_WRITE_SCHEDULE;
+    if (!free_slot || (bulk && free < 2))
         return NULL;
     free_slot->kind = kind;
     return &free_slot->w;

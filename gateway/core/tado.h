@@ -218,6 +218,26 @@ size_t tado_block_answer(uint8_t *out, size_t cap, const struct coap_msg *reques
 #define TADO_FLOW_LIMIT_MAX_C 75
 size_t tado_circuit_document(uint8_t *out, size_t cap, uint8_t flow_limit_c);
 
+/* A week as a device reads it for its own program (h/<home>/z/<N>/sched,
+ * freedo PROTOCOL.md "Weekly schedule"): nanopb, a Schedule of DayPrograms
+ * (field 2), each its days (field 1, bit 0 Monday) and its entries (field
+ * 2): the minute of the day (1), centi-degrees (2) and on (3, copied to 61e0).
+ * An entry not on carries 5 C, the device's fallback. Each program's entries
+ * from minute 0, increasing; the programs' days together the week, none
+ * twice. 0 when it does not fit, or a program is over 255 bytes. */
+#define TADO_WEEK_OFF_SETPOINT 500
+struct tado_week_entry {
+    uint16_t minute;
+    uint16_t setpoint; /* centi-degrees C, when on */
+    bool on;
+};
+struct tado_week_program {
+    uint8_t days;
+    uint8_t n;
+    const struct tado_week_entry *entries;
+};
+size_t tado_week_document(uint8_t *out, size_t cap, const struct tado_week_program *programs, size_t n);
+
 /* The d/pair CON POST that hands a joiner the network key, sent under the
  * pairing key; session is the single-use value of option 2048. */
 size_t tado_pair_request(uint8_t *out, size_t cap, const uint8_t key[16], uint16_t mid, const uint8_t session[8],

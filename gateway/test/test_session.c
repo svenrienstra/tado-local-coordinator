@@ -1126,6 +1126,25 @@ static void a_lock_write_without_an_ack_gives_up(void)
     CHECK(!session_write_lock(&s, other, now));
 }
 
+/* Fetches and config writes to many devices leave the last slot to a lock
+ * or a reboot; a device's newer fetch replaces its own. */
+static void bulk_writes_leave_a_slot_free(void)
+{
+    static struct session s;
+    serving_zone11(&s, SESSION_DEFAULT_OVERLAY_MS);
+    uint8_t dev[8];
+    memcpy(dev, joiner(), 8);
+    for (int i = 0; i < SESSION_MAX_DEVICE_WRITES - 1; i++) {
+        dev[0] = (uint8_t)(0x10 + i);
+        CHECK(session_fetch_schedule(&s, dev, now));
+    }
+    CHECK(session_fetch_schedule(&s, dev, now)); /* the last one again: its own slot */
+    dev[0] = 0x30;
+    CHECK(!session_fetch_schedule(&s, dev, now));
+    CHECK(session_write_config(&s, joiner(), TADO_DOC_VALVE, now) == SESSION_CONFIG_BUSY);
+    CHECK(session_write_lock(&s, dev, now));
+}
+
 /* --- the zone plane ---------------------------------------------------------- */
 
 static const uint8_t PEER[8] = {0x87, 0x65, 0x43, 0x21, 0x07, 0xc5, 0x1b, 0x00};
@@ -2023,6 +2042,7 @@ void run_session_tests(void)
     forwards_a_zones_traffic_to_and_from_the_heat_source();
     writes_a_valves_child_lock();
     a_lock_write_without_an_ack_gives_up();
+    bulk_writes_leave_a_slot_free();
     forwards_a_zone_datagram_to_its_peer();
     the_forward_queue_keeps_the_newest_and_puts_acks_first();
     answers_an_echo_request();

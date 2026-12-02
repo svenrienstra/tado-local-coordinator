@@ -50,11 +50,9 @@ size_t schedule_format(const struct schedule *s, char *out, size_t cap);
 /* A setpoint as the text form writes it: "21", "20.5", "20.25" or "off". */
 void schedule_degrees(char out[8], uint16_t setpoint);
 
-/* The week as a device reads it on h/<home>/z/<N>/sched for its offline
- * program (freedo PROTOCOL.md "Weekly schedule"): nanopb, a program per set
- * of days with the same blocks (field 2: day mask bit 0 Monday on field 1,
- * entries on field 2), an entry minute (1), centi-degrees (2) and on (3);
- * an off block is 5 C and not on. The length, 0 when it does not fit. */
+/* The week as a device reads it for its own program (tado_week_document):
+ * one program per set of days with the same blocks, an off block not on.
+ * The length, 0 when it does not fit. */
 #define SCHEDULE_DEVICE_MAX (SCHEDULE_DAYS * (4 + SCHEDULE_DAY_BLOCKS * 10))
 size_t schedule_device_document(const struct schedule *s, uint8_t *out, size_t cap);
 

@@ -4,6 +4,7 @@
 
 #include "harness.h"
 #include "schedule.h"
+#include "tado.h"
 
 /* A workday and a weekend, as one would set them. */
 static const char WEEK[] = "00:00=17,06:30=21,08:30=18,17:00=21,22:30=17;"
@@ -109,6 +110,9 @@ static void the_device_document_as_freedo_encodes_it(void)
     uint8_t doc[SCHEDULE_DEVICE_MAX];
     size_t n = schedule_device_document(&s, doc, sizeof doc);
     CHECK_VEC(doc, n, "sched.week");
+    uint8_t tag[TADO_ETAG_LEN]; /* its ETag as freedo's */
+    tado_etag(doc, n, tag);
+    CHECK_VEC(tag, sizeof tag, "sched.week_etag");
     CHECK(schedule_device_document(&s, doc, n - 1) == 0);
 
     /* Seven different days of six blocks fit SCHEDULE_DEVICE_MAX. */

@@ -4,6 +4,7 @@
 #include <string.h>
 
 #include "ha.h"
+#include "tado.h"
 
 static bool setpoint_ok(uint16_t s) { return s == SCHEDULE_OFF || ha_setpoint_ok(s); }
 
@@ -159,54 +160,26 @@ static bool same_day(const struct schedule_day *a, const struct schedule_day *b)
     return true;
 }
 
-/* A varint field (wire type 0) or a length-delimited one's header. */
-static size_t put_varint(uint8_t *out, uint8_t key, uint32_t v)
-{
-    size_t n = 0;
-    out[n++] = key;
-    do {
-        out[n++] = (uint8_t)((v & 0x7f) | (v > 0x7f ? 0x80 : 0));
-        v >>= 7;
-    } while (v);
-    return n;
-}
-
-#define OFF_SETPOINT 500 /* what an off block carries: the device's 5 C fallback */
-
 size_t schedule_device_document(const struct schedule *s, uint8_t *out, size_t cap)
 {
+    struct tado_week_entry entries[SCHEDULE_DAYS][SCHEDULE_DAY_BLOCKS];
+    struct tado_week_program programs[SCHEDULE_DAYS];
     size_t n = 0;
     uint8_t done = 0;
     for (size_t d = 0; d < SCHEDULE_DAYS; d++) {
         if (done & (1u << d))
             continue;
-        uint8_t mask = 0;
+        struct tado_week_program *p = &programs[n];
+        *p = (struct tado_week_program){.n = s->day[d].n, .entries = entries[n]};
         for (size_t o = d; o < SCHEDULE_DAYS; o++)
             if (same_day(&s->day[d], &s->day[o]))
-                mask |= (uint8_t)(1u << o);
-        done |= mask;
-        /* The program, then its header in front of it: its length is one
-         * byte, as no program reaches 128. */
-        uint8_t p[2 + SCHEDULE_DAY_BLOCKS * 10];
-        size_t pn = put_varint(p, 0x08, mask);
+                p->days |= (uint8_t)(1u << o);
+        done |= p->days;
         for (size_t i = 0; i < s->day[d].n; i++) {
             const struct schedule_block *b = &s->day[d].b[i];
-            bool on = b->setpoint != SCHEDULE_OFF;
-            uint8_t e[10];
-            size_t en = put_varint(e, 0x08, b->start);
-            en += put_varint(&e[en], 0x10, on ? b->setpoint : OFF_SETPOINT);
-            en += put_varint(&e[en], 0x18, on);
-            p[pn++] = 0x12;
-            p[pn++] = (uint8_t)en;
-            memcpy(&p[pn], e, en);
-            pn += en;
+            entries[n][i] = (struct tado_week_entry){b->start, b->setpoint, b->setpoint != SCHEDULE_OFF};
         }
-        if (cap - n < pn + 2)
-            return 0;
-        out[n++] = 0x12;
-        out[n++] = (uint8_t)pn;
-        memcpy(&out[n], p, pn);
-        n += pn;
+        n++;
     }
-    return n;
+    return tado_week_document(out, cap, programs, n);
 }

@@ -1151,11 +1151,20 @@ static void a_wall_thermostat_becomes_the_heat_source(void)
  * 80 is learned, it is asked to read its config again, and the same GET now
  * gets the document with 015d = 80. */
 /* Whether the answer's payload holds these bytes (a TLV). */
-static bool holds(const struct coap_msg *a, const uint8_t *tlv, size_t n)
+#define holds(a, tlv, n) (memmem((a)->payload, (a)->payload_len, (tlv), (n)) != NULL)
+
+/* The device's GET under mid, answered: the answer with that mid, past a
+ * re-read trigger that may go out first. */
+static bool answered_get(const uint8_t *eui, const struct coap_msg *get, uint8_t seq, uint32_t counter,
+                         struct coap_msg *a)
 {
-    for (size_t i = 0; i + n <= a->payload_len; i++)
-        if (memcmp(&a->payload[i], tlv, n) == 0)
+    int before = jobs;
+    coap_from(eui, get, seq, counter);
+    for (int i = 0; i < 4 && a_job_within(before); i++) {
+        before = jobs;
+        if (radio_job_coap_to(network_key(), eui, a) && a->type == COAP_ACK && a->mid == get->mid)
             return true;
+    }
     return false;
 }
 
@@ -1204,14 +1213,7 @@ static void a_moved_thermostat_keeps_its_id_and_gets_it_served(void)
     CHECK(times_logged("RU1234567890: asked to read its config again") == rereads + 1);
 
     get.mid = 0x3b04;
-    jobs_before = jobs;
-    coap_from(ru, &get, 0x13, 0x103);
-    bool answered = false; /* the re-read trigger may go out first */
-    for (int i = 0; i < 4 && !answered && a_job_within(jobs_before); i++) {
-        jobs_before = jobs;
-        answered = radio_job_coap_to(network_key(), ru, &a) && a.type == COAP_ACK && a.mid == 0x3b04;
-    }
-    CHECK(answered && a.code == COAP_CODE(2, 5));
+    CHECK(answered_get(ru, &get, 0x13, 0x103, &a) && a.code == COAP_CODE(2, 5));
     /* Its id, its own week on (02b3) and the home's clock (02b2, UTC here). */
     static const uint8_t module80[] = {0x01, 0x5d, 0x02, 0x00, 0x50}, week_on[] = {0x02, 0xb3, 0x01, 0x01},
                          utc[] = {0x02, 0xb2, 0x02, 0x00, 0x00};
@@ -1224,15 +1226,8 @@ static void a_moved_thermostat_keeps_its_id_and_gets_it_served(void)
     CHECK(logged("the devices' clock: UTC+60 min") &&
           times_logged("RU1234567890: asked to read its config again") == rereads + 1);
     get.mid = 0x3b05;
-    jobs_before = jobs;
-    coap_from(ru, &get, 0x14, 0x104);
-    answered = false;
-    for (int i = 0; i < 4 && !answered && a_job_within(jobs_before); i++) {
-        jobs_before = jobs;
-        answered = radio_job_coap_to(network_key(), ru, &a) && a.type == COAP_ACK && a.mid == 0x3b05;
-    }
     static const uint8_t cet[] = {0x02, 0xb2, 0x02, 0x00, 0x3c};
-    CHECK(answered && a.code == COAP_CODE(2, 5) && holds(&a, module80, sizeof module80) && holds(&a, cet, sizeof cet));
+    CHECK(answered_get(ru, &get, 0x14, 0x104, &a) && a.code == COAP_CODE(2, 5) && holds(&a, module80, sizeof module80) && holds(&a, cet, sizeof cet));
     CHECK(gateway_set_timezone(&gw, ""));
     memset(&inst.timezone, 0, sizeof inst.timezone);
 
@@ -1280,6 +1275,15 @@ static bool week_fetch_taken(uint8_t seq, uint32_t counter)
     device_sends_coap(&ack, seq, counter);
     run(1);
     return true;
+}
+
+/* Past a week's settle time: exactly one job, the fetch, which the device ACKs. */
+static bool a_week_fetch_after_settling(uint8_t seq, uint32_t counter)
+{
+    int before = jobs;
+    for (uint32_t i = 0; i < (GATEWAY_WEEK_SETTLE_MS + 2 * GATEWAY_WEEK_CHECK_MS) / 10 && jobs == before; i++)
+        run(1);
+    return jobs == before + 1 && week_fetch_taken(seq, counter);
 }
 
 static void run_minutes(int minutes)
@@ -1366,10 +1370,7 @@ static void a_room_in_auto_follows_its_schedule(void)
     gateway_set_away(&gw, true);
     run(100);
     CHECK(zone_write_taken(&r, 0x56, 0x7006));
-    jobs_before = jobs;
-    for (int i = 0; i < 4000 && jobs == jobs_before; i++) /* the settle time and a check */
-        run(1);
-    CHECK(jobs == jobs_before + 1 && week_fetch_taken(0x57, 0x7007));
+    CHECK(a_week_fetch_after_settling(0x57, 0x7007));
     jobs_before = jobs;
     run_minutes(3);
     CHECK(jobs == jobs_before && gateway_room(&gw, 11)->sched_setpoint == 1950);
@@ -1620,10 +1621,7 @@ static void the_devices_hold_the_rooms_week(void)
     size_t wn = tado_device_document(want, sizeof want, &sd);
     CHECK(a_job_within(before) && radio_job_coap(network_key(), &a) && a.code == COAP_CODE(2, 5));
     CHECK_BYTES(a.payload, a.payload_len, want, wn);
-    before = jobs;
-    for (int i = 0; i < 4000 && jobs == before; i++)
-        run(1);
-    CHECK(jobs == before + 1 && week_fetch_taken(0x56, 0x7006));
+    CHECK(a_week_fetch_after_settling(0x56, 0x7006));
     get.mid = 0x3206;
     before = jobs;
     device_sends_coap(&get, 0x57, 0x7007);
@@ -1637,10 +1635,7 @@ static void the_devices_hold_the_rooms_week(void)
     struct schedule heat;
     schedule_all_day(&heat, 1800);
     CHECK(week_read("z/11/sched", NULL, 0x3207, 0x59, 0x7009, &a) && answers_week(&a, &heat, tag));
-    before = jobs;
-    for (int i = 0; i < 4000 && jobs == before; i++)
-        run(1);
-    CHECK(jobs == before + 1 && week_fetch_taken(0x5a, 0x700a));
+    CHECK(a_week_fetch_after_settling(0x5a, 0x700a));
     /* Off: off all week. */
     gateway_set_off(&gw, 11, true);
     struct schedule off;

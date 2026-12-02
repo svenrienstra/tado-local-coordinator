@@ -347,6 +347,48 @@ static size_t answer(uint8_t *out, size_t cap, const struct coap_msg *request, u
     return datagram(out, cap, &m, from->dst_port, from->src_port, coordinator, device);
 }
 
+/* A protobuf key and varint at out; its length. */
+static size_t pb_varint(uint8_t *out, uint8_t key, uint32_t v)
+{
+    size_t n = 0;
+    out[n++] = key;
+    do {
+        out[n++] = (uint8_t)((v & 0x7f) | (v > 0x7f ? 0x80 : 0));
+        v >>= 7;
+    } while (v);
+    return n;
+}
+
+size_t tado_week_document(uint8_t *out, size_t cap, const struct tado_week_program *programs, size_t n)
+{
+    size_t len = 0;
+    for (size_t k = 0; k < n; k++) {
+        const struct tado_week_program *p = &programs[k];
+        uint8_t body[255 + 16];
+        size_t bn = pb_varint(body, 0x08, p->days);
+        for (size_t i = 0; i < p->n; i++) {
+            const struct tado_week_entry *e = &p->entries[i];
+            uint8_t entry[16];
+            size_t en = pb_varint(entry, 0x08, e->minute);
+            en += pb_varint(&entry[en], 0x10, e->on ? e->setpoint : TADO_WEEK_OFF_SETPOINT);
+            en += pb_varint(&entry[en], 0x18, e->on);
+            if (bn + 2 + en > 255)
+                return 0;
+            bn += pb_varint(&body[bn], 0x12, (uint32_t)en);
+            memcpy(&body[bn], entry, en);
+            bn += en;
+        }
+        uint8_t head[4];
+        size_t hn = pb_varint(head, 0x12, (uint32_t)bn);
+        if (cap - len < hn + bn)
+            return 0;
+        memcpy(&out[len], head, hn);
+        memcpy(&out[len + hn], body, bn);
+        len += hn + bn;
+    }
+    return len;
+}
+
 size_t tado_circuit_document(uint8_t *out, size_t cap, uint8_t flow_limit_c)
 {
     struct out o = {.p = out, .cap = cap};

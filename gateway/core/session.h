@@ -256,11 +256,11 @@ void session_set_heat_source(struct session *s, const uint8_t eui[8]);
 void session_set_flow_limit(struct session *s, uint8_t flow_limit_c);
 
 /* The home's offset from UTC in minutes, served as 02b2 in every device's
- * d/config: the devices run their offline week on UTC plus this, and hold no
- * DST rules of their own (freedo PROTOCOL.md). known false leaves it out. A
+ * d/config (left out until set): the devices run their offline week on UTC
+ * plus this, and hold no DST rules of their own (freedo PROTOCOL.md). A
  * device takes a new one at its next config read (a valve hourly), the
  * thermostat at once on session_write_config. */
-void session_set_utc_offset(struct session *s, bool known, int16_t minutes);
+void session_set_utc_offset(struct session *s, int16_t minutes);
 
 
 /* The zone's members, its owner first (1..SESSION_MAX_MEMBERS). The owner
@@ -307,7 +307,7 @@ enum session_config_write session_write_config(struct session *s, const uint8_t 
 
 /* Asks the device to read its zone's week again (POST d/sched,
  * tado_sched_fetch) on its next sample, repeated until it ACKs. False when
- * every slot is busy. */
+ * no slot is free for it (the last is kept for a lock or reboot). */
 bool session_fetch_schedule(struct session *s, const uint8_t device[8], uint32_t now_ms);
 
 /* Restarts the device: POST d/reboot?id=<zone> (tado_reboot_request) on its

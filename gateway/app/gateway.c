@@ -1172,8 +1172,6 @@ static void block_changed(struct gateway *g, struct gateway_room *r, bool first,
     notice(g, "room %s: schedule, %s%s", r->name, t, r->sched_setpoint ? " C" : "");
 }
 
-/* Once a minute, and when forced: what each room's schedule has in force in
- * the home's local time, and when it next changes. Nothing without a clock. */
 /* The home's offset from UTC, served to the devices for their own week (they
  * hold no DST rules): set when the clock is known, again at each DST change.
  * The thermostat is asked to read it; the others take it at their hourly
@@ -1184,17 +1182,17 @@ static void watch_utc_offset(struct gateway *g, time_t now_t, const struct tm *l
     gmtime_r(&now_t, &utc);
     int days = local->tm_year != utc.tm_year ? local->tm_year - utc.tm_year : local->tm_yday - utc.tm_yday;
     int16_t offset = (int16_t)(days * 1440 + (local->tm_hour - utc.tm_hour) * 60 + local->tm_min - utc.tm_min);
-    if (g->has_utc_offset && offset == g->utc_offset_min)
+    if (g->session.has_utc_offset && offset == g->session.utc_offset_min)
         return;
-    g->has_utc_offset = true;
-    g->utc_offset_min = offset;
-    session_set_utc_offset(&g->session, true, offset);
+    session_set_utc_offset(&g->session, offset);
     notice(g, "the devices' clock: UTC%+d min, for their own week", offset);
     struct gateway_device *source = heat_source(g);
     if (source)
         source->config_due = true;
 }
 
+/* Once a minute, and when forced: what each room's schedule has in force in
+ * the home's local time, and when it next changes. Nothing without a clock. */
 static void run_schedules(struct gateway *g, bool force)
 {
     uint32_t unix = g->ops.unix_time(g->ops.ctx);
@@ -1441,9 +1439,11 @@ bool gateway_assign(struct gateway *g, const uint8_t eui[8], uint8_t zone)
     bool source_changed = sync_session(g);
     save_install(g);
     char e[17];
-    if (zone)
+    if (zone) {
+        week_due(g, d); /* its new room's week, whatever it held before */
         notice(g, "%s %s put in room %s, %s", d->d.serial, eui_str(eui, e), gateway_room(g, zone)->name,
                owner_of(g, zone) == d ? "which it measures" : "following its owner");
+    }
     else
         notice(g, "%s %s taken out of its room", d->d.serial, eui_str(eui, e));
     /* Each valve and sensor in the rooms that changed gets its config written

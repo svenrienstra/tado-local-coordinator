@@ -176,8 +176,6 @@ struct gateway {
         uint8_t week_etag[TADO_ETAG_LEN];
     } rooms[INSTALL_MAX_ROOMS];
     uint32_t weeks_checked_ms;
-    bool has_utc_offset;      /* the home's offset from UTC now, which the devices run their week on */
-    int16_t utc_offset_min;
     uint32_t sched_minute;    /* the Unix minute the schedules were last looked at */
     char timezone[INSTALL_TIMEZONE_MAX + 1]; /* POSIX TZ of the home, which schedules run in; "" for UTC */
     char topic[96], payload[1536]; /* publishing scratch; a climate config is about 1.3 KB */
