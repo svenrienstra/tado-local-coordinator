@@ -450,30 +450,29 @@ static bool keeps_its_config(struct session *s, const uint8_t device[8], const s
     return (b2 ? coap_uint(b2) >> 4 : 0) == 0 && !thermostat_module(s, device);
 }
 
-/* What moves a wall thermostat's d/config ETag beside its document: circuit
- * 1's flow limit, which it reads (c/1/config) only after a changed d/config
- * (freedo flowETagInput). Appended to the document in s->doc, hashed, not
- * served: the length with it, or doc_len when there is none or no room. */
-static size_t thermostat_etag_input(struct session *s, size_t doc_len)
+/* A wall thermostat's d/config ETag also moves with circuit 1's flow limit,
+ * which it reads (c/1/config) only after a changed d/config (freedo
+ * flowETagInput): the document's hash carried on over the circuit's. */
+static void thermostat_etag(struct session *s, size_t doc_len, uint8_t tag[TADO_ETAG_LEN])
 {
-    if (!s->flow_limit_c || doc_len + 6 > sizeof s->doc)
-        return doc_len;
-    uint8_t *x = &s->doc[doc_len];
-    x[0] = 0x20, x[1] = 0x40, x[2] = 2, x[3] = 0;
-    x[4] = (uint8_t)(s->flow_limit_c * 100u >> 8), x[5] = (uint8_t)(s->flow_limit_c * 100u);
-    return doc_len + 6;
+    tado_etag(s->doc, doc_len, tag);
+    uint8_t circuit[8];
+    size_t n = s->flow_limit_c ? tado_circuit_document(circuit, sizeof circuit, s->flow_limit_c) : 0;
+    tado_etag_extend(tag, circuit, n);
 }
 
-/* *hashed: the length the ETag hashes (thermostat_etag_input). */
+/* *etag: set when the document's ETag is not the hash of the document alone. */
 static size_t document_for(struct session *s, const uint8_t device[8], const struct path *p, uint32_t now,
-                           size_t *hashed)
+                           uint8_t etag[TADO_ETAG_LEN], bool *has_etag)
 {
-    *hashed = 0;
+    *has_etag = false;
     if (p->n == 3 && seg_is(p->seg[0], "d") && seg_is(p->seg[2], "config")) {
         enum tado_doc_shape shape = shape_of(p->seg[1]);
         size_t n = device_document(s, device, shape);
-        if (n && shape == TADO_DOC_THERMOSTAT)
-            *hashed = thermostat_etag_input(s, n);
+        if (n && shape == TADO_DOC_THERMOSTAT) {
+            thermostat_etag(s, n, etag);
+            *has_etag = true;
+        }
         return n;
     }
     if (p->n == 5 && seg_is(p->seg[0], "h") && seg_number(p->seg[1]) == s->home_id && seg_is(p->seg[2], "c") &&
@@ -1082,8 +1081,9 @@ static void on_coap(struct session *s, const struct link_event *ev, const struct
     }
     struct path p = path_of(&m);
     bool keep = keeps_its_config(s, src, &m, &p);
-    size_t hashed = 0;
-    size_t doc_len = m.code == COAP_GET && !keep ? document_for(s, src, &p, now, &hashed) : 0;
+    uint8_t etag[TADO_ETAG_LEN];
+    bool has_etag = false;
+    size_t doc_len = m.code == COAP_GET && !keep ? document_for(s, src, &p, now, etag, &has_etag) : 0;
     size_t n;
     if (keep) {
         say(s, "GET %s from %s: no interface module id held, answering 2.03 so it keeps its own", path,
@@ -1094,7 +1094,8 @@ static void on_coap(struct session *s, const struct link_event *ev, const struct
         const struct coap_option *b = coap_find(&m, COAP_OPT_BLOCK2);
         say(s, "GET %s from %s, block %s", path, eui_str(src, e), b ? hex_str(b->value, b->len, hex, sizeof hex) : "-");
         a = answer_slot(s, now);
-        n = tado_block_answer(a->packet, sizeof a->packet, &m, s->doc, doc_len, hashed, d, s->coordinator, src);
+        n = tado_block_answer(a->packet, sizeof a->packet, &m, s->doc, doc_len, has_etag ? etag : NULL, d,
+                              s->coordinator, src);
     } else if (m.code == COAP_GET && p.n == 5 && seg_is(p.seg[0], "h") && seg_is(p.seg[2], "c") &&
                seg_is(p.seg[4], "config")) {
         /* The circuit's config with no flow limit (2040) set: the thermostat

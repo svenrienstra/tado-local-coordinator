@@ -95,9 +95,9 @@ static void put_state(struct gateway *g, struct out *o)
             continue;
         put(o, "%s{\"eui\":\"%s\",\"serial\":\"%s\",\"zone\":%u,\"waiting\":%s,", first ? "" : ",",
             eui_str(d->eui, e), d->d.serial, d->zone, d->waiting ? "true" : "false");
-        if (strncmp(d->d.serial, "RU", 2) == 0) /* the interface module id held, 0 for none */
-            put(o, "\"module\":%u,\"module_family\":\"%s\",", d->module,
-                d->module ? tado_module_family(d->module) : "none");
+        if (d->d.kind == HA_KIND_THERMOSTAT) /* the interface module id held, 0 for none */
+            put(o, "\"module\":%u,\"module_family\":\"%s\",", d->d.module,
+                d->d.module ? tado_module_family(d->d.module) : "none");
         put(o, "\"state\":");
         if (!o->full)
             wrote(o, ha_device_state(o->buf + o->len, o->cap - o->len, &d->d));
@@ -253,7 +253,9 @@ static int devices(struct gateway *g, const char *rest, const char *body, size_t
 {
     uint8_t eui[8];
     char value[8];
-    if (*rest++ != '/' || !eui_parse(rest, strlen(rest), eui) || !gateway_device(g, eui))
+    const struct gateway_device *dev =
+        *rest++ == '/' && eui_parse(rest, strlen(rest), eui) ? gateway_device(g, eui) : NULL;
+    if (!dev)
         return answer(o, 404, "no such device");
     bool lock = false, config = false, reboot = false;
     if (form_flag(body, len, "reboot", &reboot) == WEB_FIELD_OK && reboot)
@@ -278,7 +280,7 @@ static int devices(struct gateway *g, const char *rest, const char *body, size_t
             return answer(o, 400, "module: an id that drives no boiler (0, 112, 200, 202, 7fff or unknown)");
         case GATEWAY_MODULE_CONFLICT: {
             char error[64];
-            snprintf(error, sizeof error, "module: current must be the id held, %u", gateway_device(g, eui)->module);
+            snprintf(error, sizeof error, "module: current must be the id held, %u", dev->d.module);
             return answer(o, 409, error);
         }
         }
@@ -290,7 +292,7 @@ static int devices(struct gateway *g, const char *rest, const char *body, size_t
         return answer(o, 400, zoned == WEB_FIELD_MISSING ? "zone or lock required" : "bad zone");
     if (locking == WEB_FIELD_BAD || (zoned != WEB_FIELD_MISSING && zone < 0))
         return answer(o, 400, locking == WEB_FIELD_BAD ? "lock: 1 or 0" : "bad zone");
-    if (locking == WEB_FIELD_OK && !gateway_device(g, eui)->d.lockable)
+    if (locking == WEB_FIELD_OK && dev->d.kind != HA_KIND_VALVE)
         return answer(o, 409, "lock: not a valve");
     if (zone >= 0 && !gateway_assign(g, eui, (uint8_t)zone))
         return answer(o, 409, "no such room, or it is full");

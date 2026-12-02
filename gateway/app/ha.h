@@ -86,16 +86,20 @@ bool ha_lock_command(const char *topic, char *serial, size_t cap);
 static inline bool ha_setpoint_ok(int32_t centi) { return centi >= HA_SETPOINT_MIN && centi <= HA_SETPOINT_MAX; }
 
 /* What the gateway knows of a device: every report merged, newest wins. */
+/* What a device is, from its serial's two letters (freedo's naming): the one
+ * place that reads them in the application. */
+enum ha_kind { HA_KIND_UNKNOWN, HA_KIND_SENSOR, HA_KIND_VALVE, HA_KIND_THERMOSTAT };
+enum ha_kind ha_kind_of(const char *serial);
+
 struct ha_device {
     char serial[16];         /* from d/<serial>/...; "" until one came */
     struct tado_report r;
     bool has_rssi;
     int8_t rssi;
     uint32_t last_seen;      /* Unix seconds, 0 when the clock was not set */
-    bool lockable;           /* a valve: it has a child lock */
+    enum ha_kind kind;       /* from its serial; a valve has a child lock */
     bool locked;             /* its child lock, as the gateway keeps it */
-    bool thermostat;         /* a wall thermostat: its boiler interface shows */
-    uint16_t module;         /* its interface module id as the gateway holds it, 0 for none */
+    uint16_t module;         /* a wall thermostat's interface module id, held, served and kept; 0: none */
     bool module_missing;     /* none held for GATEWAY_MODULE_MISSING_MS: it drives no boiler */
 };
 

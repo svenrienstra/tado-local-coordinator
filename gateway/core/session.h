@@ -54,7 +54,7 @@
 #define SESSION_HOPS_IN_FLIGHT 2
 /* A hop not sent by then is dropped: zone state is a running value. */
 #define SESSION_HOP_LIFETIME_MS 30000u
-#define SESSION_MAX_DEVICE_WRITES 4 /* lock and config writes to devices at once */
+#define SESSION_MAX_DEVICE_WRITES 4 /* lock, config and reboot requests to devices at once */
 #define SESSION_MAX_PACKET  MAC_UNICAST_MAX_PACKET /* what one unicast frame carries */
 /* The zone document is the largest: about 230 bytes with one member and
  * about 150 more per valve member (its z/cpe, z/p and z/s URIs). */
@@ -189,7 +189,7 @@ struct session {
         uint8_t packet[SESSION_MAX_PACKET];
     } hops[SESSION_MAX_HOPS];
     uint32_t hop_order;
-    /* PUT d/lock and d/config, one slot per device and kind; a slot is free
+    /* PUT d/lock, d/config and POST d/reboot, one slot per device and kind; a slot is free
      * when it is not writing and has no frame on the CC1312. */
     struct session_device_write {
         enum session_write_kind { SESSION_WRITE_LOCK, SESSION_WRITE_CONFIG, SESSION_WRITE_REBOOT } kind;

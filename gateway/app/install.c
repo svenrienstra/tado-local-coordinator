@@ -195,7 +195,7 @@ static bool decode(const uint8_t *blob, size_t len, struct install *in)
                 return false;
             d->locked = k < n && (v[k] & INSTALL_DEVICE_LOCKED); /* other bits: a later version's */
             k++;
-            d->module = k + 2 <= n ? (uint16_t)(v[k] | v[k + 1] << 8) : 0;
+            d->module = k + 2 <= n ? get16(&v[k]) : 0;
             break;
         }
         default:

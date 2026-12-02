@@ -49,9 +49,6 @@
 /* Counters the CC1312 may use on its own (beacon answers) between two TXs. */
 #define GATEWAY_COUNTER_MARGIN  256u
 
-/* A POSIX TZ string for the home's local time, which schedules run in. */
-#define GATEWAY_TIMEZONE_MAX 47
-
 /* What the gateway keeps in flash, loaded at boot. */
 struct gateway_identity {
     uint8_t coordinator[8];
@@ -134,10 +131,9 @@ struct gateway {
         uint8_t zone;         /* its room, 0 for none */
         bool waiting;         /* asked for its config, which needs a room */
         bool config_due;      /* its config changed: to be written (or reread) when a slot is free */
-        uint16_t module;      /* a wall thermostat's interface module id, held and served, 0: none */
         bool module_reported; /* module_heard holds the id it last reported, for one notice per change */
         uint16_t module_heard;
-        bool module_reread;   /* asked to read its config again for a report unlike module */
+        bool module_reread;   /* asked to read its config again for a report unlike d.module */
         uint32_t module_reread_ms;
         uint32_t known_ms;    /* when its serial became known (or the gateway started) */
         struct ha_device d;   /* with its serial, "" until a request named it */
@@ -167,7 +163,7 @@ struct gateway {
         uint16_t sched_next_setpoint;
     } rooms[INSTALL_MAX_ROOMS];
     uint32_t sched_minute;    /* the Unix minute the schedules were last looked at */
-    char timezone[GATEWAY_TIMEZONE_MAX + 1]; /* POSIX TZ of the home, "" for UTC */
+    char timezone[INSTALL_TIMEZONE_MAX + 1]; /* POSIX TZ of the home, which schedules run in; "" for UTC */
     char topic[96], payload[1536]; /* publishing scratch; a climate config is about 1.3 KB */
 };
 
@@ -313,9 +309,9 @@ struct gateway_room *gateway_room(struct gateway *g, uint8_t zone);
 
 /* An MQTT message for the gateway: tado/gateway/pair/set opens a pair window,
  * tado/home/set takes home or away, tado/zone/<n>/setpoint/set a room's
- * setpoint (degrees C), tado/zone/<n>/mode/set heat or off,
- * tado/zone/<n>/preset/set boost or none and tado/device/<serial>/lock/set
- * ON or OFF. Empty and
+ * setpoint (degrees C), tado/zone/<n>/mode/set heat, auto or off,
+ * tado/zone/<n>/preset/set boost or none, tado/zone/<n>/schedule/set its week
+ * (schedule.h) and tado/device/<serial>/lock/set ON or OFF. Empty and
  * retained messages are ignored: an old command, or its clearing. */
 void gateway_command(struct gateway *g, const char *topic, const char *payload, size_t len, bool retained);
 

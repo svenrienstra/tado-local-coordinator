@@ -290,15 +290,32 @@ bool tado_report_decode(const uint8_t *body, size_t len, struct tado_report *r)
     return i == len;
 }
 
-void tado_etag(const uint8_t *doc, size_t len, uint8_t out[TADO_ETAG_LEN])
+static uint64_t fnv64(uint64_t h, const uint8_t *p, size_t len)
 {
-    uint64_t h = 0xcbf29ce484222325u;
     for (size_t i = 0; i < len; i++) {
-        h ^= doc[i];
+        h ^= p[i];
         h *= 0x100000001b3u;
     }
+    return h;
+}
+
+static void put64(uint64_t h, uint8_t out[TADO_ETAG_LEN])
+{
     for (int i = 7; i >= 0; i--, h >>= 8)
         out[i] = (uint8_t)h;
+}
+
+void tado_etag_extend(uint8_t tag[TADO_ETAG_LEN], const uint8_t *more, size_t len)
+{
+    uint64_t h = 0;
+    for (int i = 0; i < 8; i++)
+        h = h << 8 | tag[i];
+    put64(fnv64(h, more, len), tag);
+}
+
+void tado_etag(const uint8_t *doc, size_t len, uint8_t out[TADO_ETAG_LEN])
+{
+    put64(fnv64(0xcbf29ce484222325u, doc, len), out);
 }
 
 /* A Block2 value in its shortest form (0 is empty). */
@@ -353,11 +370,14 @@ size_t tado_circuit_document(uint8_t *out, size_t cap, uint8_t flow_limit_c)
 }
 
 size_t tado_block_answer(uint8_t *out, size_t cap, const struct coap_msg *request, const uint8_t *doc,
-                         size_t doc_len, size_t hashed_len, const struct lowpan_datagram *from,
+                         size_t doc_len, const uint8_t *etag, const struct lowpan_datagram *from,
                          const uint8_t coordinator[8], const uint8_t device[8])
 {
     uint8_t tag[TADO_ETAG_LEN];
-    tado_etag(doc, hashed_len > doc_len ? hashed_len : doc_len, tag);
+    if (etag)
+        memcpy(tag, etag, sizeof tag);
+    else
+        tado_etag(doc, doc_len, tag);
     const struct coap_option *b2 = coap_find(request, COAP_OPT_BLOCK2);
     uint32_t block = b2 ? coap_uint(b2) : TADO_MAX_SZX;
     unsigned asked = block & 7, szx = asked < TADO_MAX_SZX ? asked : TADO_MAX_SZX;

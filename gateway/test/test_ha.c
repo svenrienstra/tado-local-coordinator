@@ -163,7 +163,7 @@ static void reads_a_zone_command_topic(void)
 static void a_valves_child_lock_switch(void)
 {
     char topic[96], payload[1536], serial[16];
-    struct ha_device d = {.serial = "VA9876543210", .lockable = true, .locked = true};
+    struct ha_device d = {.serial = "VA9876543210", .kind = HA_KIND_VALVE, .locked = true};
     CHECK(ha_device_entities(&d) == 1u << HA_CHILD_LOCK);
     CHECK(ha_device_discovery(topic, sizeof topic, payload, sizeof payload, d.serial, HA_CHILD_LOCK));
     CHECK(strcmp(topic, "homeassistant/switch/tado_VA9876543210/child_lock/config") == 0);
@@ -172,7 +172,7 @@ static void a_valves_child_lock_switch(void)
     CHECK(strstr(payload, "\"identifiers\":[\"tado_VA9876543210\"]")); /* on the valve's device */
     char out[128];
     CHECK(ha_device_state(out, sizeof out, &d) && strcmp(out, "{\"child_lock\":true}") == 0);
-    d.lockable = false; /* a sensor */
+    d.kind = HA_KIND_SENSOR;
     CHECK(ha_device_entities(&d) == 0 && ha_device_state(out, sizeof out, &d) && strcmp(out, "{}") == 0);
 
     CHECK(ha_lock_command("tado/device/VA9876543210/lock/set", serial, sizeof serial) &&
@@ -190,7 +190,7 @@ static void a_valves_status_and_calibration(void)
 {
     static const uint8_t err_ok[] = {0x01, 0xa3, 0x04, 0x00, 0x00, 0x00, 0x00};
     static const uint8_t mnt_started[] = {0x01, 0xfa, 0x01, 0x01, 0x01, 0xfb, 0x01, 0x00, 0x01, 0xb8, 0x01, 0x01};
-    struct ha_device d = {.serial = "VA9876543210", .lockable = true};
+    struct ha_device d = {.serial = "VA9876543210", .kind = HA_KIND_VALVE};
     struct tado_report r;
     CHECK(tado_report_decode(err_ok, sizeof err_ok, &r) && r.fields == TADO_FAULT && r.fault == 0);
     ha_merge(&d.r, &r);
@@ -234,7 +234,7 @@ static void a_valves_status_and_calibration(void)
  * module and a boiler fault. */
 static void the_boiler_on_the_thermostats_device(void)
 {
-    struct ha_device d = {.serial = "RU1234567890", .thermostat = true, .module = 80}; /* as the gateway holds it */
+    struct ha_device d = {.serial = "RU1234567890", .kind = HA_KIND_THERMOSTAT, .module = 80}; /* as the gateway holds it */
     const char *bodies[] = {"045202002e04570101", "044c02166c", "045a0210b8", "4040020a5340000207d04080010020900100",
                             "015d020050046004ffff0000046004001cffff"};
     for (size_t i = 0; i < 5; i++) {
@@ -284,7 +284,7 @@ static void the_boiler_on_the_thermostats_device(void)
 
     /* A thermostat with no id held drives no boiler: once the gateway rates
      * that missing, it is a boiler problem and the setup page is named. */
-    struct ha_device lost = {.serial = "RU1234567890", .thermostat = true};
+    struct ha_device lost = {.serial = "RU1234567890", .kind = HA_KIND_THERMOSTAT};
     CHECK(ha_device_state(out, sizeof out, &lost) &&
           strcmp(out, "{\"boiler_problem\":false,\"module\":\"not set: set it on the setup page\"}") == 0);
     CHECK(ha_device_entities(&lost) == (1u << HA_MODULE | 1u << HA_BOILER_PROBLEM));

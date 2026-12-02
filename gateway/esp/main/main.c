@@ -458,6 +458,17 @@ static void gateway_task(void *arg)
             if (c.kind == COMMAND_ANNOUNCE) {
                 gateway_announce(&gw);
             } else if (c.kind == COMMAND_WEB) {
+                /* Taken here, when a request may show them: the largest-block
+                 * walk holds the heap lock, not something for every run. */
+                gw.resources = (struct gateway_resources){
+                    .heap_free = heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+                    .heap_min_free = heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL),
+                    .heap_largest = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL),
+                    .stack_min_free = uxTaskGetStackHighWaterMark(NULL) * sizeof(StackType_t),
+                    .psram_free = heap_caps_get_free_size(MALLOC_CAP_SPIRAM),
+                    .uptime_s = (uint32_t)(esp_timer_get_time() / 1000000),
+                    .reset_reason = reset_reason,
+                };
                 call.status = web_handle(&gw, call.method, call.path, call.body, call.len, call.out, sizeof call.out);
                 xSemaphoreGive(call.done);
             } else {
@@ -465,15 +476,6 @@ static void gateway_task(void *arg)
             }
         }
         gateway_run(&gw, 50);
-        gw.resources = (struct gateway_resources){
-            .heap_free = heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
-            .heap_min_free = heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL),
-            .heap_largest = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL),
-            .stack_min_free = uxTaskGetStackHighWaterMark(NULL) * sizeof(StackType_t),
-            .psram_free = heap_caps_get_free_size(MALLOC_CAP_SPIRAM),
-            .uptime_s = (uint32_t)(esp_timer_get_time() / 1000000),
-            .reset_reason = reset_reason,
-        };
     }
 }
 

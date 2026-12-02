@@ -502,7 +502,7 @@ static void test_tado_block_answers(void)
         struct lowpan_datagram d;
         struct coap_msg m;
         request(names[i][0], &d, &m);
-        size_t n = tado_block_answer(out, sizeof out, &m, doc, doc_len, 0, &d, coord(), device());
+        size_t n = tado_block_answer(out, sizeof out, &m, doc, doc_len, NULL, &d, coord(), device());
         CHECK_VEC(out, n, names[i][1]);
         CHECK(n <= MAC_UNICAST_MAX_PACKET); /* one frame each */
     }

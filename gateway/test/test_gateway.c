@@ -145,15 +145,6 @@ static const char *last_on(const char *topic)
     return NULL;
 }
 
-/* Whether a tado/gateway/log line holds text. */
-static bool logged(const char *text)
-{
-    for (size_t i = 0; i < n_published; i++)
-        if (strcmp(published[i].topic, HA_LOG_TOPIC) == 0 && strstr(published[i].payload, text))
-            return true;
-    return false;
-}
-
 /* How many tado/gateway/log lines hold text. */
 static int times_logged(const char *text)
 {
@@ -162,6 +153,9 @@ static int times_logged(const char *text)
         n += strcmp(published[i].topic, HA_LOG_TOPIC) == 0 && strstr(published[i].payload, text);
     return n;
 }
+
+/* Whether a tado/gateway/log line holds text. */
+static bool logged(const char *text) { return times_logged(text) > 0; }
 
 static const uint8_t *coordinator(void) { return V("in.coord_eui")->data; }
 static const uint8_t *device(void) { return V("in.joiner_eui")->data; }
@@ -958,7 +952,7 @@ static void a_valves_child_lock(void)
     device_sends_coap(&get, 0x90, 0x5000);
     run(1);
     struct gateway_device *d = gateway_device(&gw, device());
-    CHECK(d && d->d.lockable && !d->d.locked);
+    CHECK(d && d->d.kind == HA_KIND_VALVE && !d->d.locked);
     CHECK(last_on("homeassistant/switch/tado_VA9876543210/child_lock/config") != NULL);
     CHECK(strstr(last_on("tado/device/VA9876543210/state"), "\"child_lock\":false"));
 
@@ -989,7 +983,8 @@ static void a_valves_child_lock(void)
     jobs_before = jobs;
     run(SESSION_WRITE_TIMEOUT_MS / 10 + 10);
     CHECK(jobs == jobs_before); /* taken: not written again */
-    CHECK(saved.n_devices == 1 && saved.devices[0].locked); /* at once, as a room assignment */
+    run_past_save();
+    CHECK(saved.n_devices == 1 && saved.devices[0].locked); /* saved with the next batch of changes */
 
     restart_from_flash();
     d = gateway_device(&gw, device());
@@ -1081,7 +1076,7 @@ static void a_wall_thermostat_becomes_the_heat_source(void)
     coap_from(ru, &report, 0x11, 0x101);
     run(2);
     CHECK(logged("boiler interface module 80 (ebus_a), kept and served"));
-    CHECK(gateway_device(&gw, ru)->module == 80);
+    CHECK(gateway_device(&gw, ru)->d.module == 80);
 
     /* A report only echoes its memory: another id never replaces the one
      * held. It is asked to read its config again, at most every 10 min. */
@@ -1092,13 +1087,13 @@ static void a_wall_thermostat_becomes_the_heat_source(void)
     coap_from(ru, &report, 0x12, 0x102);
     run(2);
     CHECK(logged("reports boiler interface module 112 (unknown), not the 80 held: kept 80"));
-    CHECK(gateway_device(&gw, ru)->module == 80 && times_logged(reread) == rereads + 1);
+    CHECK(gateway_device(&gw, ru)->d.module == 80 && times_logged(reread) == rereads + 1);
     static const uint8_t codes83[] = {0x01, 0x5d, 0x01, 0x53};
     report.mid = 0x3a04, report.payload = codes83, report.payload_len = sizeof codes83;
     coap_from(ru, &report, 0x13, 0x103);
     run(2);
     CHECK(logged("reports boiler interface module 83 (ebus_a), not the 80 held: kept 80"));
-    CHECK(gateway_device(&gw, ru)->module == 80 && times_logged(reread) == rereads + 1);
+    CHECK(gateway_device(&gw, ru)->d.module == 80 && times_logged(reread) == rereads + 1);
 
     /* Set by hand, naming the id held; never one that drives no boiler. */
     char out[256], path[40], e[17];
@@ -1110,20 +1105,20 @@ static void a_wall_thermostat_becomes_the_heat_source(void)
                                           "module=999&current=80", "module=x&current=80", "module=80&current=y"};
     for (size_t i = 0; i < sizeof refused / sizeof refused[0]; i++)
         CHECK(web("POST", path, refused[i], out, sizeof out) == 400);
-    CHECK(gateway_device(&gw, ru)->module == 80);
+    CHECK(gateway_device(&gw, ru)->d.module == 80);
     snprintf(path, sizeof path, "/api/devices/%s", eui_str(device(), e)); /* the sensor */
     CHECK(web("POST", path, "module=80", out, sizeof out) == 409 && strstr(out, "not a wall thermostat"));
     snprintf(path, sizeof path, "/api/devices/%s", eui_str(ru, e));
     rereads = times_logged(reread);
     CHECK(web("POST", path, "module=83&current=80", out, sizeof out) == 200);
     run(2);
-    CHECK(gateway_device(&gw, ru)->module == 83 && times_logged(reread) == rereads + 1);
+    CHECK(gateway_device(&gw, ru)->d.module == 83 && times_logged(reread) == rereads + 1);
     CHECK(logged("boiler interface module set to 83 (ebus_a), was 80"));
-    CHECK(gateway_device(&gw, ru)->module == 83);
+    CHECK(gateway_device(&gw, ru)->d.module == 83);
     CHECK(web("POST", path, "module=80&current=83", out, sizeof out) == 200);
 
     restart_from_flash();
-    CHECK(gateway_device(&gw, ru) && gateway_device(&gw, ru)->module == 80);
+    CHECK(gateway_device(&gw, ru) && gateway_device(&gw, ru)->d.module == 80);
     CHECK(gw.session.ops.module(gw.session.ops.ctx, ru) == 80); /* what its document is served with */
     CHECK(gw.session.has_heat_source && memcmp(gw.session.heat_source, ru, 8) == 0);
 }
@@ -1154,7 +1149,7 @@ static void a_moved_thermostat_keeps_its_id_and_gets_it_served(void)
     CHECK(a_job_within(jobs_before) && radio_job_coap_to(network_key(), ru, &a));
     CHECK(a.code == COAP_CODE(2, 3) && a.payload_len == 0 && a.mid == 0x3b01);
     struct gateway_device *d = gateway_device(&gw, ru);
-    CHECK(d && strcmp(d->d.serial, "RU1234567890") == 0 && !d->waiting && d->module == 0);
+    CHECK(d && strcmp(d->d.serial, "RU1234567890") == 0 && !d->waiting && d->d.module == 0);
 
     static const uint8_t codes0[] = {0x01, 0x5d, 0x01, 0x00};
     struct coap_msg report = {.type = COAP_CON, .code = COAP_PUT, .mid = 0x3b02, .payload = codes0,
@@ -1163,7 +1158,7 @@ static void a_moved_thermostat_keeps_its_id_and_gets_it_served(void)
     coap_from(ru, &report, 0x11, 0x101);
     run(2);
     CHECK(logged("reports boiler interface module 0, which drives no boiler: set its id on the setup page"));
-    CHECK(d->module == 0 && d->d.thermostat && !d->d.module_missing);
+    CHECK(d->d.module == 0 && d->d.kind == HA_KIND_THERMOSTAT && !d->d.module_missing);
     /* Ten minutes on with no id: a boiler problem in Home Assistant. */
     clock_ms += GATEWAY_MODULE_MISSING_MS;
     run(2);
@@ -1174,7 +1169,7 @@ static void a_moved_thermostat_keeps_its_id_and_gets_it_served(void)
     int rereads = times_logged("RU1234567890: asked to read its config again");
     coap_from(ru, &report, 0x12, 0x102);
     run(2);
-    CHECK(logged("boiler interface module 80 (ebus_a), kept and served") && d->module == 80);
+    CHECK(logged("boiler interface module 80 (ebus_a), kept and served") && d->d.module == 80);
     CHECK(!d->d.module_missing && d->d.module == 80);
     CHECK(times_logged("RU1234567890: asked to read its config again") == rereads + 1);
 
@@ -1207,6 +1202,7 @@ static void a_moved_thermostat_keeps_its_id_and_gets_it_served(void)
     CHECK(logged("flow limit 55 C") && times_logged("RU1234567890: asked to read its config again") == rereads + 1);
     CHECK(gw.session.flow_limit_c == 55);
     CHECK(web("GET", "/api/state", "", out, sizeof out) == 200 && strstr(out, "\"flow_limit\":55"));
+    run_past_save();
     restart_from_flash();
     CHECK(gw.flow_limit_c == 55 && gw.session.flow_limit_c == 55);
 }
@@ -1258,7 +1254,7 @@ static void a_room_in_auto_waits_for_the_clock(void)
     struct tado_report r;
     CHECK(a_job_within(0) && zone_write_taken(&r, 0x50, 0x7000));
     CHECK((r.fields & TADO_SETPOINT) && r.setpoint == 1800 && r.on);
-    CHECK(logged("room Living: schedule, 18.00 C"));
+    CHECK(logged("room Living: schedule, 18 C"));
     memset(&inst.timezone, 0, sizeof inst.timezone);
 }
 
@@ -1287,7 +1283,7 @@ static void a_room_in_auto_follows_its_schedule(void)
     jobs_before = jobs;
     run_minutes(2);
     CHECK(a_job_within(jobs_before) && zone_write_taken(&r, 0x52, 0x7002));
-    CHECK(r.setpoint == 2100 && !((r.fields & TADO_OVERLAY) && r.overlay) && logged("room Living: schedule, 21.00 C"));
+    CHECK(r.setpoint == 2100 && !((r.fields & TADO_OVERLAY) && r.overlay) && logged("room Living: schedule, 21 C"));
 
     /* A boost, then 13:05's 19 C: written under the boost, which runs on. */
     jobs_before = jobs;
@@ -1297,7 +1293,7 @@ static void a_room_in_auto_follows_its_schedule(void)
     run_minutes(3);
     CHECK(a_job_within(jobs_before) && zone_write_taken(&r, 0x54, 0x7004));
     CHECK(r.setpoint == 1900 && r.overlay == TADO_OVERLAY_TIMER && r.overlay_setpoint == 2500);
-    CHECK(gateway_boost_left(&gw, 11) > 0 && logged("schedule, 19.00 C after the boost"));
+    CHECK(gateway_boost_left(&gw, 11) > 0 && logged("schedule, 19 C under the boost"));
     gateway_command(&gw, "tado/zone/11/preset/set", "none", 4, false);
     run(100);
     CHECK(zone_write_taken(&r, 0x55, 0x7005));

@@ -117,7 +117,7 @@ uint32_t ha_device_entities(const struct ha_device *d)
         e |= 1u << HA_SIGNAL;
     if (d->last_seen)
         e |= 1u << HA_LAST_SEEN;
-    if (d->lockable)
+    if (d->kind == HA_KIND_VALVE)
         e |= 1u << HA_CHILD_LOCK;
     if (d->r.fields & TADO_FAULT)
         e |= 1u << HA_STATUS | 1u << HA_PROBLEM;
@@ -135,7 +135,7 @@ uint32_t ha_device_entities(const struct ha_device *d)
             e |= 1u << BOILER[i].e;
     if (d->r.fields & TADO_BOILER_CODE)
         e |= 1u << HA_BOILER_CODE | 1u << HA_BOILER_PROBLEM;
-    if (d->thermostat)
+    if (d->kind == HA_KIND_THERMOSTAT)
         e |= 1u << HA_MODULE | 1u << HA_BOILER_PROBLEM;
     return e;
 }
@@ -362,7 +362,7 @@ size_t ha_device_state(char *out, size_t cap, const struct ha_device *d)
         put_fixed(&o, "rssi", d->rssi, 0);
     if (d->last_seen)
         put_time(&o, "last_seen", d->last_seen);
-    if (d->lockable)
+    if (d->kind == HA_KIND_VALVE)
         put_bool(&o, "child_lock", d->locked);
     if (d->r.fields & TADO_FAULT) {
         put(&o, "%s\"status\":\"%s\"", o.len > 1 ? "," : "", ha_fault_name(d->r.fault));
@@ -371,9 +371,10 @@ size_t ha_device_state(char *out, size_t cap, const struct ha_device *d)
     if (d->r.fields & TADO_CALIBRATION)
         put_calibration(&o, &d->r);
     put_boiler(&o, &d->r);
-    if ((d->r.fields & TADO_BOILER_CODE) || d->thermostat)
+    bool thermostat = d->kind == HA_KIND_THERMOSTAT;
+    if ((d->r.fields & TADO_BOILER_CODE) || thermostat)
         put_bool(&o, "boiler_problem", ((d->r.fields & TADO_BOILER_CODE) && d->r.boiler_fault) || d->module_missing);
-    if (d->thermostat) {
+    if (thermostat) {
         if (d->module)
             put(&o, ",\"module\":\"%u (%s)\"", d->module, tado_module_family(d->module));
         else
@@ -449,6 +450,7 @@ static const struct entity ENTITIES[] = {
     [HA_SIGNAL] = {"rssi", "Signal", "signal_strength", "dBm", true, true, NULL, false},
     [HA_LAST_SEEN] = {"last_seen", "Last seen", "timestamp", NULL, false, true, NULL, false},
     [HA_STATUS] = {"status", "Status", NULL, NULL, false, true, "mdi:alert-circle-outline", false},
+    [HA_PROBLEM] = {"problem", "Problem", "problem", NULL, false, true, NULL, true},
     [HA_CALIBRATION] = {"calibration", "Calibration", NULL, NULL, false, true, "mdi:tune-vertical", false},
     [HA_BURNER] = {"burner", "Burner", "heat", NULL, false, false, "mdi:fire", true},
     [HA_HEATING] = {"heating", "Heating", "heat", NULL, false, false, "mdi:radiator", true},
@@ -540,16 +542,24 @@ static void put_sensor(struct out *o, const struct entity *e, const char *uid, c
     put(o, ",\"availability_topic\":\"" HA_STATUS_TOPIC "\",\"device\":%s}", device);
 }
 
-/* What the serial's two letters say the device is (freedo's naming). */
-static const char *model_of(const char *serial)
+enum ha_kind ha_kind_of(const char *serial)
 {
     if (strncmp(serial, "VA", 2) == 0)
-        return "Smart Radiator Thermostat";
+        return HA_KIND_VALVE;
     if (strncmp(serial, "RU", 2) == 0)
-        return "Smart Thermostat";
+        return HA_KIND_THERMOSTAT;
     if (strncmp(serial, "SU", 2) == 0)
-        return "Wireless Temperature Sensor";
-    return "unknown";
+        return HA_KIND_SENSOR;
+    return HA_KIND_UNKNOWN;
+}
+
+static const char *model_of(const char *serial)
+{
+    static const char *const MODELS[] = {[HA_KIND_UNKNOWN] = "unknown",
+                                         [HA_KIND_SENSOR] = "Wireless Temperature Sensor",
+                                         [HA_KIND_VALVE] = "Smart Radiator Thermostat",
+                                         [HA_KIND_THERMOSTAT] = "Smart Thermostat"};
+    return MODELS[ha_kind_of(serial)];
 }
 
 bool ha_device_discovery(char *topic, size_t tcap, char *payload, size_t pcap, const char *serial,
@@ -575,13 +585,6 @@ bool ha_device_discovery(char *topic, size_t tcap, char *payload, size_t pcap, c
                 "\"command_topic\":\"tado/device/%s/lock/set\",\"availability_topic\":\"" HA_STATUS_TOPIC "\","
                 "\"device\":%s}",
             uid, state, serial, device);
-    } else if (e == HA_PROBLEM) {
-        put(&t, "homeassistant/binary_sensor/%s/problem/config", uid);
-        put(&p, "{\"name\":\"Problem\",\"unique_id\":\"%s_problem\",\"device_class\":\"problem\","
-                "\"entity_category\":\"diagnostic\",\"state_topic\":\"%s\","
-                "\"value_template\":\"{{ 'ON' if value_json.problem | default(false) else 'OFF' }}\","
-                "\"availability_topic\":\"" HA_STATUS_TOPIC "\",\"device\":%s}",
-            uid, state, device);
     } else if (ENTITIES[e].binary) {
         const struct entity *b = &ENTITIES[e];
         put(&t, "homeassistant/binary_sensor/%s/%s/config", uid, b->key);

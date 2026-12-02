@@ -16,6 +16,7 @@ static const uint8_t EUI_SUFFIX[3] = {0xc5, 0x1b, 0x00};
 
 static void run_schedules(struct gateway *g, bool force);
 static void apply_timezone(const struct gateway *g);
+static bool on_schedule(const struct gateway *g, const struct gateway_room *r);
 
 /* --- small helpers ---------------------------------------------------------- */
 
@@ -131,10 +132,10 @@ static void configure(struct gateway *g)
             if (!g->session.zones[i].used)
                 continue;
             /* A room in Auto waits for the clock: its schedule writes it then. */
-            /* A room in Auto: run_schedules wrote it, or the clock is not
-             * known yet and its schedule writes it then. */
+            /* A room on its schedule: run_schedules wrote it, or the clock is
+             * not known yet and its schedule writes it then. */
             const struct gateway_room *r = gateway_room(g, g->session.zones[i].zone);
-            if (r && r->auto_mode && !r->off && !g->away)
+            if (r && on_schedule(g, r))
                 continue;
             session_restate_zone(&g->session, g->session.zones[i].zone, false, now(g));
         }
@@ -211,17 +212,16 @@ static struct gateway_device *device_by_serial(struct gateway *g, const char *se
  * the sensor has none (freedo PROTOCOL.md). */
 static void learn_kind(struct gateway_device *d, uint32_t now_ms)
 {
-    d->d.lockable = strncmp(d->d.serial, "VA", 2) == 0;
-    d->d.thermostat = strncmp(d->d.serial, "RU", 2) == 0;
+    d->d.kind = ha_kind_of(d->d.serial);
     d->known_ms = now_ms;
 }
 
-static bool is_thermostat(const struct gateway_device *d) { return strncmp(d->d.serial, "RU", 2) == 0; }
-static bool is_sensor(const struct gateway_device *d) { return strncmp(d->d.serial, "SU", 2) == 0; }
+static bool is_thermostat(const struct gateway_device *d) { return d->d.kind == HA_KIND_THERMOSTAT; }
+static bool is_valve(const struct gateway_device *d) { return d->d.kind == HA_KIND_VALVE; }
 
 static enum tado_doc_shape shape_of(const struct gateway_device *d)
 {
-    return d->d.lockable ? TADO_DOC_VALVE : is_thermostat(d) ? TADO_DOC_THERMOSTAT : TADO_DOC_SENSOR;
+    return is_valve(d) ? TADO_DOC_VALVE : is_thermostat(d) ? TADO_DOC_THERMOSTAT : TADO_DOC_SENSOR;
 }
 
 /* The heat source: the first wall thermostat in the device table, NULL for none. */
@@ -245,11 +245,9 @@ struct gateway_room *gateway_room(struct gateway *g, uint8_t zone)
  * then a wireless sensor, then a valve; lower is better. */
 static int measure_rank(const struct gateway_device *d)
 {
-    static const char *const KINDS[] = {"RU", "SU", "VA"};
-    for (int i = 0; i < 3; i++)
-        if (strncmp(d->d.serial, KINDS[i], 2) == 0)
-            return i;
-    return 3;
+    static const int RANK[] = {[HA_KIND_THERMOSTAT] = 0, [HA_KIND_SENSOR] = 1, [HA_KIND_VALVE] = 2,
+                               [HA_KIND_UNKNOWN] = 3};
+    return RANK[d->d.kind];
 }
 
 /* The room's devices, its owner first (the one that measures it best, the
@@ -312,7 +310,7 @@ static void save_install(struct gateway *g)
         o->zone = d->zone;
         memcpy(o->serial, d->d.serial, sizeof o->serial);
         o->locked = d->d.locked;
-        o->module = d->module;
+        o->module = d->d.module;
     }
     g->save_pending = false;
     size_t n = install_encode(&in, blob, sizeof blob);
@@ -344,7 +342,7 @@ static bool sync_session(struct gateway *g)
         size_t n = members_of(g, r->zone, m);
         for (size_t k = 0; k < n; k++) {
             memcpy(members[k].eui, m[k]->eui, 8);
-            members[k].valve = m[k]->d.lockable;
+            members[k].valve = is_valve(m[k]);
         }
         const struct session_zone *z = session_zone(&g->session, r->zone);
         bool same = z ? z->n_members == n && memcmp(z->members, members, n * sizeof *members) == 0 : n == 0;
@@ -378,8 +376,8 @@ static void pump_configs(struct gateway *g)
         if (!d->used || !d->config_due)
             continue;
         bool thermostat = is_thermostat(d);
-        if ((!d->d.lockable && !is_sensor(d) && !thermostat) || (!d->zone && !thermostat)) {
-            d->config_due = false; /* nothing to write, or no document: it reads one when it has a room */
+        if (d->d.kind == HA_KIND_UNKNOWN) {
+            d->config_due = false; /* not known what it is: it reads its config when it asks */
             continue;
         }
         enum session_config_write w = session_write_config(&g->session, d->eui, shape_of(d), now(g));
@@ -430,6 +428,12 @@ static void publish_device(struct gateway *g, struct gateway_device *dev)
 }
 
 /* What the room follows: the session serves and writes what this says. */
+/* The room follows its schedule now: Auto, on, and the home not away. */
+static bool on_schedule(const struct gateway *g, const struct gateway_room *r)
+{
+    return r->auto_mode && !r->off && !g->away;
+}
+
 static struct session_program program_of(const struct gateway_room *r, bool away)
 {
     if (r->off)
@@ -448,9 +452,6 @@ static bool target_moved(struct session_program a, struct session_program b)
     return a.on != b.on || (a.on && a.setpoint != b.setpoint);
 }
 
-/* What the room heats to now, by the gateway's word, and whether its device
- * confirmed it: no write is waiting for its ACK and it reported that setpoint
- * (an overlay's, else its own). */
 /* What Home Assistant shows of the room's schedule: Auto, and in it the next
  * change. */
 static void schedule_target(const struct gateway_room *r, struct ha_target *t)
@@ -463,6 +464,9 @@ static void schedule_target(const struct gateway_room *r, struct ha_target *t)
     }
 }
 
+/* What the room heats to now, by the gateway's word, and whether its device
+ * confirmed it: no write is waiting for its ACK and it reported that setpoint
+ * (an overlay's, else its own). */
 static struct ha_target target_of(struct gateway *g, struct gateway_room *r)
 {
     struct tado_zone_block b;
@@ -698,18 +702,19 @@ static void heard_module(struct gateway *g, struct gateway_device *d, uint16_t m
     bool news = !d->module_reported || module != d->module_heard;
     d->module_reported = true;
     d->module_heard = module;
-    if (d->module && module == d->module)
+    if (d->d.module && module == d->d.module)
         return;
     const char *family = tado_module_family(module);
-    if (!d->module && tado_thermostat_module_ok(module)) {
+    if (!d->d.module && tado_thermostat_module_ok(module)) {
         notice(g, "%s %s: boiler interface module %u (%s), kept and served", d->d.serial, eui_str(d->eui, e), module,
                family);
-        d->module = module;
+        d->d.module = module;
+        d->dirty = true;
         d->config_due = true; /* its document carries it now: read it again */
         save_install(g);
         return;
     }
-    if (!d->module) {
+    if (!d->d.module) {
         /* 0 (a factory reset), 200, 202, 112 or 7fff: it drives no boiler. */
         if (news)
             notice(g, "%s %s reports boiler interface module %u, which drives no boiler: set its id on the setup "
@@ -718,8 +723,8 @@ static void heard_module(struct gateway *g, struct gateway_device *d, uint16_t m
     }
     if (news)
         notice(g, "%s %s reports boiler interface module %u (%s), not the %u held: kept %u, and it is asked to "
-                  "read it again", d->d.serial, eui_str(d->eui, e), module, family ? family : "unknown", d->module,
-               d->module);
+                  "read it again", d->d.serial, eui_str(d->eui, e), module, family ? family : "unknown", d->d.module,
+               d->d.module);
     if (!d->module_reread || now(g) - d->module_reread_ms >= GATEWAY_MODULE_REREAD_MS) {
         d->module_reread = true;
         d->module_reread_ms = now(g);
@@ -734,15 +739,14 @@ static void watch_modules(struct gateway *g)
 {
     for (size_t i = 0; i < INSTALL_MAX_DEVICES; i++) {
         struct gateway_device *d = &g->devices[i];
-        if (!d->used || !d->d.thermostat)
+        if (!d->used || !is_thermostat(d))
             continue;
-        bool missing = !d->module && now(g) - d->known_ms >= GATEWAY_MODULE_MISSING_MS;
-        if (d->d.module == d->module && d->d.module_missing == missing)
+        bool missing = !d->d.module && now(g) - d->known_ms >= GATEWAY_MODULE_MISSING_MS;
+        if (d->d.module_missing == missing)
             continue;
         if (missing && !d->d.module_missing)
             notice(g, "%s: no boiler interface module id after %u min, so it drives no boiler: set it on the setup "
                       "page", d->d.serial, GATEWAY_MODULE_MISSING_MS / 60000u);
-        d->d.module = d->module;
         d->d.module_missing = missing;
         d->dirty = true;
     }
@@ -771,7 +775,7 @@ static void session_report(void *ctx, const uint8_t device[8], const char *path,
 static uint16_t session_module(void *ctx, const uint8_t device[8])
 {
     const struct gateway_device *d = gateway_device(ctx, device);
-    return d ? d->module : 0;
+    return d ? d->d.module : 0;
 }
 
 static bool session_locked(void *ctx, const uint8_t device[8])
@@ -846,8 +850,8 @@ void gateway_init(struct gateway *g, const struct gateway_identity *id, const st
         d->zone = gateway_room(g, in->devices[i].zone) ? in->devices[i].zone : 0;
         memcpy(d->d.serial, in->devices[i].serial, sizeof d->d.serial);
         learn_kind(d, now(g));
-        d->d.locked = d->d.lockable && in->devices[i].locked;
-        d->module = is_thermostat(d) ? in->devices[i].module : 0;
+        d->d.locked = is_valve(d) && in->devices[i].locked;
+        d->d.module = is_thermostat(d) ? in->devices[i].module : 0;
     }
     g->next_zone = in->next_zone;
     g->away = in->away;
@@ -941,13 +945,13 @@ bool gateway_set_setpoint(struct gateway *g, uint8_t zone, uint16_t centi)
         notice(g, "room %s: setpoint %u.%02u C, for when it is on again", r->name, centi / 100u, centi % 100u);
         return true;
     }
-    if (r->auto_mode && !g->away && !r->off && !z) {
-        notice(g, "room %s is in Auto with no device: no setpoint to hold", r->name);
-        return false; /* its Heat setpoint stays */
-    }
-    if (r->auto_mode && !g->away && z) {
+    if (on_schedule(g, r)) {
         /* In Auto a setpoint holds until the schedule's next change, as the
          * tado app's; the room's own (Heat) setpoint stays. */
+        if (!z) {
+            notice(g, "room %s is in Auto with no device: no setpoint to hold", r->name);
+            return false;
+        }
         session_hold(&g->session, zone, centi, now(g));
         notice(g, "room %s: %u.%02u C until the schedule's next change", r->name, centi / 100u, centi % 100u);
         return true;
@@ -1060,25 +1064,22 @@ static uint32_t unix_of(const struct tm *tm, struct schedule_point p, struct sch
  * note it. */
 static void block_changed(struct gateway *g, struct gateway_room *r, bool first, uint16_t before)
 {
-    if (!r->auto_mode || r->off || g->away)
+    if (!on_schedule(g, r))
         return;
-    char t[16];
-    if (r->sched_setpoint)
-        snprintf(t, sizeof t, "%u.%02u C", r->sched_setpoint / 100u, r->sched_setpoint % 100u);
-    else
-        snprintf(t, sizeof t, "off");
+    char t[8];
+    schedule_degrees(t, r->sched_setpoint);
     bool boost = session_boost_left_ms(&g->session, r->zone, now(g)) > 0;
     if (first || boost) {
         /* The first block with the clock known, or a boost on: keep what
          * overlays the room, write the block under it. */
         session_restate_zone(&g->session, r->zone, true, now(g));
-        notice(g, "room %s: schedule, %s%s", r->name, t, boost ? " after the boost" : "");
+        notice(g, "room %s: schedule, %s%s%s", r->name, t, r->sched_setpoint ? " C" : "", boost ? " under the boost" : "");
         return;
     }
     if (before == r->sched_setpoint)
         return; /* the same temperature: no change, a hold runs on to the next one */
     session_write_zone(&g->session, r->zone, now(g));
-    notice(g, "room %s: schedule, %s", r->name, t);
+    notice(g, "room %s: schedule, %s%s", r->name, t, r->sched_setpoint ? " C" : "");
 }
 
 /* Once a minute, and when forced: what each room's schedule has in force in
@@ -1135,7 +1136,7 @@ bool gateway_set_auto(struct gateway *g, uint8_t zone, bool auto_mode)
     r->auto_mode = auto_mode;
     r->off = false;
     r->dirty = true;
-    save_install(g);
+    save_soon(g);
     bool written = session_write_zone(&g->session, zone, now(g));
     notice(g, "room %s: %s%s", r->name, auto_mode ? "auto, on its schedule" : "heat, at its own setpoint",
            written ? "" : " (no device yet: it gets it when it joins the room)");
@@ -1169,7 +1170,7 @@ bool gateway_set_timezone(struct gateway *g, const char *tz)
         return true;
     memcpy(g->timezone, tz, len + 1);
     apply_timezone(g);
-    save_install(g);
+    save_soon(g);
     notice(g, "time zone %s", tz[0] ? tz : "UTC");
     run_schedules(g, true);
     return true;
@@ -1216,7 +1217,7 @@ bool gateway_set_flow_limit(struct gateway *g, uint8_t flow_limit_c)
         return true;
     g->flow_limit_c = flow_limit_c;
     session_set_flow_limit(&g->session, flow_limit_c);
-    save_install(g);
+    save_soon(g);
     struct gateway_device *source = heat_source(g);
     if (flow_limit_c)
         notice(g, "flow limit %u C%s", flow_limit_c, source ? "" : " (no wall thermostat yet)");
@@ -1235,13 +1236,13 @@ uint32_t gateway_boost_left(struct gateway *g, uint8_t zone)
 bool gateway_set_lock(struct gateway *g, const uint8_t eui[8], bool on)
 {
     struct gateway_device *d = gateway_device(g, eui);
-    if (!d || !d->d.lockable)
+    if (!d || !is_valve(d))
         return false;
     if (d->d.locked == on)
         return true;
     d->d.locked = on;
     d->dirty = true;
-    save_install(g);
+    save_soon(g);
     /* Served from now on too: a valve that misses the write reads it after
      * its next config read. */
     if (!session_write_lock(&g->session, eui, now(g)))
@@ -1265,11 +1266,11 @@ bool gateway_reboot(struct gateway *g, const uint8_t eui[8])
 bool gateway_write_config(struct gateway *g, const uint8_t eui[8])
 {
     struct gateway_device *d = gateway_device(g, eui);
-    if (!d || (!d->d.lockable && !is_sensor(d) && !is_thermostat(d)) ||
+    if (!d || d->d.kind == HA_KIND_UNKNOWN ||
         session_write_config(&g->session, eui, shape_of(d), now(g)) != SESSION_CONFIG_SENT)
         return false;
     notice(g, "%s: config %s%s", d->d.serial, is_thermostat(d) ? "to be read again" : "written to it",
-           d->d.lockable ? " (it homes its motor)" : "");
+           is_valve(d) ? " (it homes its motor)" : "");
     return true;
 }
 
@@ -1281,12 +1282,13 @@ enum gateway_module_set gateway_set_module(struct gateway *g, const uint8_t eui[
         return GATEWAY_MODULE_NO_THERMOSTAT;
     if (!tado_thermostat_module_ok(module))
         return GATEWAY_MODULE_REFUSED;
-    if (current != d->module)
+    if (current != d->d.module)
         return GATEWAY_MODULE_CONFLICT;
     char e[17];
     notice(g, "%s %s: boiler interface module set to %u (%s), was %u; it is asked to read its config again",
-           d->d.serial, eui_str(eui, e), module, tado_module_family(module), d->module);
-    d->module = module;
+           d->d.serial, eui_str(eui, e), module, tado_module_family(module), d->d.module);
+    d->d.module = module;
+    d->dirty = true;
     d->module_reread = false;
     d->config_due = true;
     save_install(g);

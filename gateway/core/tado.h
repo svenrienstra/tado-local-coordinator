@@ -206,14 +206,16 @@ bool tado_report_decode(const uint8_t *body, size_t len, struct tado_report *r);
 
 /* The document's ETag: FNV-1a 64, big-endian. The device only compares it. */
 void tado_etag(const uint8_t *doc, size_t len, uint8_t out[TADO_ETAG_LEN]);
+/* The same hash carried on over more bytes: an ETag that also moves with
+ * what a document depends on but does not carry. */
+void tado_etag_extend(uint8_t tag[TADO_ETAG_LEN], const uint8_t *more, size_t len);
 
 /* The answer to a GET of doc: 2.03 with the ETag when the request holds it for
  * block 0, else 2.05 with the ETag and the block asked for, at most 64 bytes.
  * NUM counts 64-byte blocks whatever size the device asks in, as the sensor
- * numbers them. The ETag hashes doc[0..hashed_len): hashed_len >= doc_len,
- * the bytes after the document are what else moves it (0: doc_len). */
+ * numbers them. etag: the document's, NULL for tado_etag of doc. */
 size_t tado_block_answer(uint8_t *out, size_t cap, const struct coap_msg *request, const uint8_t *doc,
-                         size_t doc_len, size_t hashed_len, const struct lowpan_datagram *from,
+                         size_t doc_len, const uint8_t *etag, const struct lowpan_datagram *from,
                          const uint8_t coordinator[8], const uint8_t device[8]);
 
 /* A heating circuit's config (h/<home>/c/<n>/config): its flow limit, tag
