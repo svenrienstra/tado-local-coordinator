@@ -196,9 +196,11 @@ static struct gateway_device *device_by_serial(struct gateway *g, const char *se
 
 /* Valves (VA...) have a child lock; the wall thermostat answers d/lock 4.04,
  * the sensor has none (freedo PROTOCOL.md). */
-static void learn_kind(struct gateway_device *d)
+static void learn_kind(struct gateway_device *d, uint32_t now_ms)
 {
     d->d.lockable = strncmp(d->d.serial, "VA", 2) == 0;
+    d->d.thermostat = strncmp(d->d.serial, "RU", 2) == 0;
+    d->known_ms = now_ms;
 }
 
 static bool is_thermostat(const struct gateway_device *d) { return strncmp(d->d.serial, "RU", 2) == 0; }
@@ -562,7 +564,7 @@ static struct gateway_device *known(struct gateway *g, const uint8_t eui[8], con
     }
     struct gateway_device *d = &g->devices[i];
     if (!d->d.serial[0] && serial_of(path, d->d.serial, sizeof d->d.serial)) {
-        learn_kind(d);
+        learn_kind(d, now(g));
         d->dirty = true;
         fresh = true;
         if (is_thermostat(d))
@@ -686,6 +688,27 @@ static void heard_module(struct gateway *g, struct gateway_device *d, uint16_t m
     }
 }
 
+/* What Home Assistant shows of a wall thermostat's interface module id: the
+ * one held, and a problem once it has gone GATEWAY_MODULE_MISSING_MS without
+ * one (a factory reset, or no hvac/codes yet), since it then drives no boiler. */
+static void watch_modules(struct gateway *g)
+{
+    for (size_t i = 0; i < INSTALL_MAX_DEVICES; i++) {
+        struct gateway_device *d = &g->devices[i];
+        if (!d->used || !d->d.thermostat)
+            continue;
+        bool missing = !d->module && now(g) - d->known_ms >= GATEWAY_MODULE_MISSING_MS;
+        if (d->d.module == d->module && d->d.module_missing == missing)
+            continue;
+        if (missing && !d->d.module_missing)
+            notice(g, "%s: no boiler interface module id after %u min, so it drives no boiler: set it on the setup "
+                      "page", d->d.serial, GATEWAY_MODULE_MISSING_MS / 60000u);
+        d->d.module = d->module;
+        d->d.module_missing = missing;
+        d->dirty = true;
+    }
+}
+
 static void session_report(void *ctx, const uint8_t device[8], const char *path, const struct tado_report *r)
 {
     struct gateway *g = ctx;
@@ -781,7 +804,7 @@ void gateway_init(struct gateway *g, const struct gateway_identity *id, const st
         memcpy(d->eui, in->devices[i].eui, 8);
         d->zone = gateway_room(g, in->devices[i].zone) ? in->devices[i].zone : 0;
         memcpy(d->d.serial, in->devices[i].serial, sizeof d->d.serial);
-        learn_kind(d);
+        learn_kind(d, now(g));
         d->d.locked = d->d.lockable && in->devices[i].locked;
         d->module = is_thermostat(d) ? in->devices[i].module : 0;
     }
@@ -1210,6 +1233,7 @@ void gateway_run(struct gateway *g, uint32_t timeout_ms)
             configs_due(g, true, 0, 0);
     }
     pump_configs(g);
+    watch_modules(g);
     session_tick(&g->session, now(g));
     watch_pairing(g);
     publish_dirty(g);

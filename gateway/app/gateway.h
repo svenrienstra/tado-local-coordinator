@@ -41,6 +41,10 @@
 /* A thermostat that reports another interface module id than the one held is
  * asked to read its config again at most this often (freedo). */
 #define GATEWAY_MODULE_REREAD_MS (10u * 60000u)
+/* A wall thermostat with no interface module id this long after it became
+ * known is a problem in Home Assistant (in freedo #37 the report came 6 to 8
+ * minutes after the join). */
+#define GATEWAY_MODULE_MISSING_MS (10u * 60000u)
 /* Counters the CC1312 may use on its own (beacon answers) between two TXs. */
 #define GATEWAY_COUNTER_MARGIN  256u
 
@@ -121,6 +125,7 @@ struct gateway {
         uint16_t module_heard;
         bool module_reread;   /* asked to read its config again for a report unlike module */
         uint32_t module_reread_ms;
+        uint32_t known_ms;    /* when its serial became known (or the gateway started) */
         struct ha_device d;   /* with its serial, "" until a request named it */
         uint32_t discovered;  /* entities whose discovery config went out */
     } devices[INSTALL_MAX_DEVICES];

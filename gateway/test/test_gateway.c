@@ -1159,7 +1159,11 @@ static void a_moved_thermostat_keeps_its_id_and_gets_it_served(void)
     coap_from(ru, &report, 0x11, 0x101);
     run(2);
     CHECK(logged("reports boiler interface module 0, which drives no boiler: set its id on the setup page"));
-    CHECK(d->module == 0);
+    CHECK(d->module == 0 && d->d.thermostat && !d->d.module_missing);
+    /* Ten minutes on with no id: a boiler problem in Home Assistant. */
+    clock_ms += GATEWAY_MODULE_MISSING_MS;
+    run(2);
+    CHECK(d->d.module_missing && logged("RU1234567890: no boiler interface module id after 10 min"));
 
     static const uint8_t codes80[] = {0x01, 0x5d, 0x01, 0x50};
     report.mid = 0x3b03, report.payload = codes80, report.payload_len = sizeof codes80;
@@ -1167,6 +1171,7 @@ static void a_moved_thermostat_keeps_its_id_and_gets_it_served(void)
     coap_from(ru, &report, 0x12, 0x102);
     run(2);
     CHECK(logged("boiler interface module 80 (ebus_a), kept and served") && d->module == 80);
+    CHECK(!d->d.module_missing && d->d.module == 80);
     CHECK(times_logged("RU1234567890: asked to read its config again") == rereads + 1);
 
     get.mid = 0x3b04;

@@ -590,8 +590,19 @@ are relay modules).
   at most every 10 min. Set by hand on the setup page or `POST
   /api/devices/<eui>` `module=<id>` (`current=<held>` to replace one); 0,
   200, 202, 112, `7fff` and unknown ids are refused.
-- Open: a warning in Home Assistant when a thermostat has no id or no boiler
-  report after some minutes (today the log and the setup page show it).
+- In Home Assistant the thermostat's Boiler interface shows the id held, or
+  "not set"; 10 minutes after it became known with none, Boiler problem
+  turns on and the log names the setup page.
+- **Run on our plant (2026-12-02):** the RU02 joined after a battery reseat
+  with the pair window open (the pairing reset menu alone did not), asked
+  for `d/config` with the cloud's ETag and got `2.03`, then reported
+  `015d`=80 itself in `hvac/codes` once back on its dock (D07 is 80); the
+  gateway learned it, the thermostat read our document and the boiler ran
+  on Living room's demand: flow setpoint 66 C, then 63.5 and 58 C as the
+  demand fell, burner off and setpoint 0 when the room was switched off.
+  Before our document it asked for the cloud home's `z/N/config` and pushed
+  to a tado device not on our network (`37486a…`); after it, only a few
+  `z/s` GETs to that device, thinning out.
 - Answer a thermostat's `d/config` before it has a room: it holds back every
   report after `d/config`, `hvac/codes` included, until that is answered.
 - Serve the thermostat's shape of the document: no `021a`, no `0149`, `0158`
@@ -634,6 +645,13 @@ settings (heating curve, pump, anti-cycling) stay on its menu.
   last value of each; an energy estimate (as freedo's) needs the boiler's
   output entered by hand (no tag carries the capacity) and cannot tell
   heating from hot water.
+- On our Vaillant over eBUS (2026-12-02 burn): the diagnostic in `0460` is the
+  boiler's status code, S.08 anti-cycling, S.02 pump pre-run, S.04 burner
+  on, S.05 and S.07 after the burn (Home Assistant: Boiler status `S.xx`).
+  `0458` reads 80 to 96 with the burner off and 18 to 24 during the burn:
+  not a flame current as named, shown raw ("Flame signal (raw)") until
+  known. No `0452` modulation or `2090` heat active came. `044c` rose 48 to
+  54 C during the burn (flow, likely), `044d` return.
 - Faults: `hvac/codes` tag `0460`, one TLV per code, a big-endian u32 of 1 to
   4 bytes. High half `ffff`: a diagnostic code in the low half; `ff00`: a
   fault with an unknown code; else a fault with its code in the high half; 0
@@ -662,6 +680,18 @@ Pairing and device removal from Home Assistant, more device features (battery,
 window state, child lock), hot water (a room type, its Home Assistant entity,
 the thermostat's hot-water role), whether schedules should move into the gateway, and
 rooms that heat only while the boiler runs (3.8).
+- **Virtual devices** (asked 2026-12-02): any Home Assistant temperature
+  sensor as a room's measure, in place of a tado sensor. The gateway owns
+  such a room itself (freedo's "coordinator as zone owner": the zone
+  document names the coordinator as owner and measuring endpoint, it serves
+  the measure on `z<N>` and pushes it to the members every minute; on one
+  freedo plant the valves and the wall thermostat followed it).
+- **Air conditioning as a room's heat** (asked 2026-12-02): a room heated by
+  a Home Assistant climate entity (heat pump / AC) instead of valves and the
+  boiler. The gateway would run the room's demand itself and drive the AC
+  through Home Assistant (MQTT), so the room is left out of the boiler's
+  demand. To settle: whether such a room stays a tado zone at all, and the
+  control (AC on its own thermostat vs. our demand).
 
 ## 6. Testing strategy
 - **Golden fixtures** from freedo `testdata` + our captures; CCM* test vectors

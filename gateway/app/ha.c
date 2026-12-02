@@ -125,13 +125,15 @@ uint32_t ha_device_entities(const struct ha_device *d)
         {TADO_FLOW, HA_FLOW}, {TADO_RETURN, HA_RETURN}, {TADO_OUTSIDE, HA_OUTSIDE},
         {TADO_CONTROL_SETPOINT, HA_FLOW_SETPOINT}, {TADO_DHW_TEMPERATURE, HA_DHW_TEMPERATURE},
         {TADO_DHW_SETPOINT, HA_DHW_SETPOINT}, {TADO_FLAME_CURRENT, HA_FLAME_CURRENT},
-        {TADO_CIRCUIT_DEMAND, HA_BOILER_DEMAND}, {TADO_MODULE, HA_MODULE},
+        {TADO_CIRCUIT_DEMAND, HA_BOILER_DEMAND},
     };
     for (size_t i = 0; i < sizeof BOILER / sizeof BOILER[0]; i++)
         if (d->r.fields & BOILER[i].field)
             e |= 1u << BOILER[i].e;
     if (d->r.fields & TADO_BOILER_CODE)
         e |= 1u << HA_BOILER_CODE | 1u << HA_BOILER_PROBLEM;
+    if (d->thermostat)
+        e |= 1u << HA_MODULE | 1u << HA_BOILER_PROBLEM;
     return e;
 }
 
@@ -264,25 +266,21 @@ static void put_boiler(struct out *o, const struct tado_report *r)
         put_fixed(o, "dhw_temperature", r->dhw_temperature, 2);
     if (f & TADO_DHW_SETPOINT)
         put_fixed(o, "dhw_setpoint", r->dhw_setpoint, 2);
-    if (f & TADO_FLAME_CURRENT)
-        put_fixed(o, "flame_current", r->flame_current, 1);
+    if (f & TADO_FLAME_CURRENT) /* raw: high with the burner off, low in a burn, on our Vaillant */
+        put_fixed(o, "flame_current", r->flame_current, 0);
     if (f & TADO_CIRCUIT_DEMAND)
         put_fixed(o, "boiler_demand", r->circuit_demand, 0);
     if (f & TADO_BOILER_CODE) {
+        /* A diagnostic is the boiler's status (on our Vaillant its S.xx:
+         * S.02 pump pre-run, S.04 burner on, S.07 pump overrun, S.08
+         * anti-cycling, seen through a burn). */
         const char *sep = o->len > 1 ? "," : "";
         if (r->boiler_fault && r->boiler_code)
             put(o, "%s\"boiler_code\":\"fault %u\"", sep, r->boiler_code);
         else if (r->boiler_fault)
             put(o, "%s\"boiler_code\":\"fault\"", sep);
-        else if (r->boiler_code)
-            put(o, "%s\"boiler_code\":\"diagnostic %u\"", sep, r->boiler_code);
         else
-            put(o, "%s\"boiler_code\":\"ok\"", sep);
-        put_bool(o, "boiler_problem", r->boiler_fault);
-    }
-    if (f & TADO_MODULE) {
-        const char *family = tado_module_family(r->module);
-        put(o, "%s\"module\":\"%u (%s)\"", o->len > 1 ? "," : "", r->module, family ? family : "unknown");
+            put(o, "%s\"boiler_code\":\"S.%02u\"", sep, r->boiler_code);
     }
 }
 
@@ -359,6 +357,14 @@ size_t ha_device_state(char *out, size_t cap, const struct ha_device *d)
     if (d->r.fields & TADO_CALIBRATION)
         put_calibration(&o, &d->r);
     put_boiler(&o, &d->r);
+    if ((d->r.fields & TADO_BOILER_CODE) || d->thermostat)
+        put_bool(&o, "boiler_problem", ((d->r.fields & TADO_BOILER_CODE) && d->r.boiler_fault) || d->module_missing);
+    if (d->thermostat) {
+        if (d->module)
+            put(&o, ",\"module\":\"%u (%s)\"", d->module, tado_module_family(d->module));
+        else
+            put(&o, ",\"module\":\"not set: set it on the setup page\"");
+    }
     put(&o, "}");
     return done(&o);
 }
@@ -428,9 +434,9 @@ static const struct entity ENTITIES[] = {
     [HA_FLOW_SETPOINT] = {"flow_setpoint", "Flow setpoint", "temperature", DEGREES_C, true, false, NULL, false},
     [HA_DHW_TEMPERATURE] = {"dhw_temperature", "Hot water temperature", "temperature", DEGREES_C, true, false, NULL, false},
     [HA_DHW_SETPOINT] = {"dhw_setpoint", "Hot water setpoint", "temperature", DEGREES_C, true, false, NULL, false},
-    [HA_FLAME_CURRENT] = {"flame_current", "Flame current", NULL, "\xc2\xb5" "A", true, true, NULL, false},
+    [HA_FLAME_CURRENT] = {"flame_current", "Flame signal (raw)", NULL, NULL, true, true, NULL, false},
     [HA_BOILER_DEMAND] = {"boiler_demand", "Boiler demand", NULL, "%", true, false, "mdi:water-boiler", false},
-    [HA_BOILER_CODE] = {"boiler_code", "Boiler code", NULL, NULL, false, true, "mdi:alert-circle-outline", false},
+    [HA_BOILER_CODE] = {"boiler_code", "Boiler status", NULL, NULL, false, true, "mdi:alert-circle-outline", false},
     [HA_BOILER_PROBLEM] = {"boiler_problem", "Boiler problem", "problem", NULL, false, true, NULL, true},
     [HA_MODULE] = {"module", "Boiler interface", NULL, NULL, false, true, "mdi:chip", false},
     [HA_ZONE_TEMPERATURE] = {"temperature", "Temperature", "temperature", DEGREES_C, true, false, NULL, false},

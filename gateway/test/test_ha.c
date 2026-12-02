@@ -234,7 +234,7 @@ static void a_valves_status_and_calibration(void)
  * module and a boiler fault. */
 static void the_boiler_on_the_thermostats_device(void)
 {
-    struct ha_device d = {.serial = "RU1234567890"};
+    struct ha_device d = {.serial = "RU1234567890", .thermostat = true, .module = 80}; /* as the gateway holds it */
     const char *bodies[] = {"045202002e04570101", "044c02166c", "045a0210b8", "4040020a5340000207d04080010020900100",
                             "015d020050046004ffff0000046004001cffff"};
     for (size_t i = 0; i < 5; i++) {
@@ -275,7 +275,21 @@ static void the_boiler_on_the_thermostats_device(void)
     struct tado_report r;
     CHECK(tado_report_decode(cleared, sizeof cleared, &r));
     ha_merge(&d.r, &r);
-    CHECK(ha_device_state(out, sizeof out, &d) && strstr(out, "\"boiler_code\":\"ok\",\"boiler_problem\":false"));
+    CHECK(ha_device_state(out, sizeof out, &d) && strstr(out, "\"boiler_code\":\"S.00\",\"boiler_problem\":false"));
+    /* A diagnostic is the boiler's status: S.04 with the burner on. */
+    static const uint8_t s04[] = {0x04, 0x60, 0x04, 0xff, 0xff, 0x00, 0x04};
+    CHECK(tado_report_decode(s04, sizeof s04, &r));
+    ha_merge(&d.r, &r);
+    CHECK(ha_device_state(out, sizeof out, &d) && strstr(out, "\"boiler_code\":\"S.04\""));
+
+    /* A thermostat with no id held drives no boiler: once the gateway rates
+     * that missing, it is a boiler problem and the setup page is named. */
+    struct ha_device lost = {.serial = "RU1234567890", .thermostat = true};
+    CHECK(ha_device_state(out, sizeof out, &lost) &&
+          strcmp(out, "{\"boiler_problem\":false,\"module\":\"not set: set it on the setup page\"}") == 0);
+    CHECK(ha_device_entities(&lost) == (1u << HA_MODULE | 1u << HA_BOILER_PROBLEM));
+    lost.module_missing = true;
+    CHECK(ha_device_state(out, sizeof out, &lost) && strstr(out, "\"boiler_problem\":true"));
 }
 
 /* The whole home's Away switch, and a boost as the device reports it. */

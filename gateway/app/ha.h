@@ -85,6 +85,9 @@ struct ha_device {
     uint32_t last_seen;      /* Unix seconds, 0 when the clock was not set */
     bool lockable;           /* a valve: it has a child lock */
     bool locked;             /* its child lock, as the gateway keeps it */
+    bool thermostat;         /* a wall thermostat: its boiler interface shows */
+    uint16_t module;         /* its interface module id as the gateway holds it, 0 for none */
+    bool module_missing;     /* none held for GATEWAY_MODULE_MISSING_MS: it drives no boiler */
 };
 
 /* A setpoint as Home Assistant and the page send it: degrees C ("21",
