@@ -623,7 +623,7 @@ static void a_paired_device_waits_for_a_room_then_takes_it(void)
     /* After a restart the room is served from flash. */
     restart_from_flash();
     CHECK(gw.session.zones[0].used && gw.session.zones[0].zone == 1 &&
-          memcmp(gw.session.zones[0].owner, device(), 8) == 0);
+          memcmp(session_zone_owner(&gw.session.zones[0]), device(), 8) == 0);
 }
 
 /* One device per room until zones get members; a device leaves a room for
@@ -644,7 +644,7 @@ static void rooms_and_devices_on_the_setup_page(void)
     /* A second device joins the sensor's room and follows it; the sensor
      * stays its owner. Then out again. */
     CHECK(web("POST", "/api/devices/1bb1cefa07c51b00", "zone=11", out, sizeof out) == 200);
-    CHECK(gw.session.zones[0].n_members == 2 && memcmp(gw.session.zones[0].owner, device(), 8) == 0);
+    CHECK(gw.session.zones[0].n_members == 2 && memcmp(session_zone_owner(&gw.session.zones[0]), device(), 8) == 0);
     CHECK(gateway_assign(&gw, other, 0) && gw.session.zones[0].n_members == 1);
     CHECK(web("POST", "/api/devices/1bb1cefa07c51b00", "zone=7", out, sizeof out) == 409); /* no room 7 */
     CHECK(web("POST", "/api/devices/ffb1cefa07c51b00", "zone=0", out, sizeof out) == 404);
@@ -668,7 +668,7 @@ static void rooms_and_devices_on_the_setup_page(void)
     run(1);
     CHECK(strcmp(last_on("tado/zone/11/state"), "{\"mode\":\"heat\",\"target\":18.00,\"confirmed\":false}") == 0);
     CHECK(gateway_assign(&gw, other, 11) && gw.session.zones[0].used &&
-          memcmp(gw.session.zones[0].owner, other, 8) == 0);
+          memcmp(session_zone_owner(&gw.session.zones[0]), other, 8) == 0);
 
     /* Rename: discovery again under the new name. A report gives the room a
      * state first, from its owner. */
@@ -1477,7 +1477,7 @@ static void a_valve_joins_the_sensors_room(void)
     CHECK(gateway_assign(&gw, valve, 11));
     CHECK(logged("put in room Living, following its owner") && logged("VA9876543210: its config written to it"));
     const struct session_zone *z = session_zone(&gw.session, 11);
-    CHECK(z && z->n_members == 2 && memcmp(z->owner, device(), 8) == 0 && z->members[1].valve);
+    CHECK(z && z->n_members == 2 && memcmp(session_zone_owner(z), device(), 8) == 0 && z->members[1].valve);
     CHECK(a_job_within(jobs_before));
 
     /* Its temperature is its own, not the room's. */

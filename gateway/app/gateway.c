@@ -362,7 +362,7 @@ static bool sync_session(struct gateway *g)
         bool same = z ? z->n_members == n && memcmp(z->members, members, n * sizeof *members) == 0 : n == 0;
         if (same)
             continue;
-        bool new_owner = !z || !n || memcmp(z->owner, members[0].eui, 8) != 0;
+        bool new_owner = !z || !n || memcmp(session_zone_owner(z), members[0].eui, 8) != 0;
         if (n)
             session_set_zone_members(&g->session, r->zone, members, n);
         else

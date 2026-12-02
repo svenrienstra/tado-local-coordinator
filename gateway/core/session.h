@@ -143,7 +143,6 @@ struct session_write {
 struct session_zone {
     bool used;
     uint8_t zone;
-    uint8_t owner[8];               /* members[0]: it measures, reports and takes the writes */
     struct tado_zone_member members[SESSION_MAX_MEMBERS];
     uint8_t n_members;
     /* An overlay the zone follows until it ends: a setpoint set on the owner
@@ -159,6 +158,9 @@ struct session_zone {
     uint8_t state[64];              /* the z/s block that write carries */
     uint8_t state_len;
 };
+
+/* The zone's owner, members[0]: it measures, reports and takes the writes. */
+static inline const uint8_t *session_zone_owner(const struct session_zone *z) { return z->members[0].eui; }
 
 struct session {
     uint8_t coordinator[8];
@@ -241,9 +243,6 @@ void session_set_heat_source(struct session *s, const uint8_t eui[8]);
  * once on session_write_config. */
 void session_set_flow_limit(struct session *s, uint8_t flow_limit_c);
 
-/* Makes owner the zone's owner and measuring device (its setpoint comes from
- * session_ops.setpoint), its only member. False when the zone table is full. */
-bool session_set_zone(struct session *s, uint8_t zone, const uint8_t owner[8]);
 
 /* The zone's members, its owner first (1..SESSION_MAX_MEMBERS). The owner
  * measures, reports the zone and takes its writes, with role 0x0d in its

@@ -81,13 +81,6 @@ size_t tado_device_lock(uint8_t *out, size_t cap, bool locked)
     return done(&o);
 }
 
-size_t tado_device_config(uint8_t *out, size_t cap, uint32_t home_id, const struct tado_zone_role *roles,
-                          size_t n_roles)
-{
-    struct tado_device_doc d = {.shape = TADO_DOC_SENSOR, .home_id = home_id, .roles = roles, .n_roles = n_roles};
-    return tado_device_document(out, cap, &d);
-}
-
 const char *tado_module_family(uint16_t module)
 {
     static const struct {
@@ -190,13 +183,6 @@ size_t tado_zone_document(uint8_t *out, size_t cap, const struct tado_zone_doc *
     return ok ? done(&o) : 0;
 }
 
-size_t tado_zone_with_owner(uint8_t *out, size_t cap, const uint8_t owner[8])
-{
-    struct tado_zone_member m = {.valve = false};
-    memcpy(m.eui, owner, 8);
-    struct tado_zone_doc z = {.members = &m, .n_members = 1};
-    return tado_zone_document(out, cap, &z);
-}
 
 size_t tado_zone_block(uint8_t *out, size_t cap, const struct tado_zone_block *b)
 {

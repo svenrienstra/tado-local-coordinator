@@ -1571,7 +1571,7 @@ static void a_zone_with_an_owner_and_a_member(void)
     CHECK(session_zone(&s, 11)->write.writing);
     struct tado_zone_member swapped[2] = {m[1], m[0]};
     CHECK(session_set_zone_members(&s, 11, swapped, 2));
-    CHECK(!session_zone(&s, 11)->write.writing && memcmp(session_zone(&s, 11)->owner, PEER, 8) == 0);
+    CHECK(!session_zone(&s, 11)->write.writing && memcmp(session_zone_owner(session_zone(&s, 11)), PEER, 8) == 0);
 }
 
 static void keeps_a_setpoint_set_on_the_device_for_the_overlay_time_then_writes_the_zone_back(void)

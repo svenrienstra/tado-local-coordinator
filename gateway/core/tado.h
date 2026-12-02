@@ -44,11 +44,6 @@ struct tado_zone_role {
 /* A valve's child lock (d/<serial>/lock): 0290, 1 locked, 0 not. */
 size_t tado_device_lock(uint8_t *out, size_t cap, bool locked);
 
-/* A device's configuration: trace off, home_id (1..2^32-1), no offline
- * schedule, its zone roles, notification on remote overlay changes. */
-size_t tado_device_config(uint8_t *out, size_t cap, uint32_t home_id, const struct tado_zone_role *roles,
-                          size_t n_roles);
-
 /* A device's d/config document in each shape, in the captured tag order
  * (freedo PROTOCOL.md "d/config write"):
  *   0143 [015d] 015c 02b3 [02b2] [021a 0149] 015e.. 0158
@@ -85,9 +80,6 @@ const char *tado_module_family(uint16_t module);
 bool tado_thermostat_module_ok(uint16_t module);
 #define TADO_VALVE_MODULE 112
 
-/* A heating zone with owner as owner and measuring endpoint, no circuit,
- * freedo's PID defaults and open-window detection on. */
-size_t tado_zone_with_owner(uint8_t *out, size_t cap, const uint8_t owner[8]);
 
 /* A zone document (h/<home>/z/<n>/config), as freedo builds it and a capture
  * of the bridge's pins (freedo tado/build_zone_config.go, zone 10, 313 bytes):

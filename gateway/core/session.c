@@ -110,7 +110,7 @@ bool session_set_zone_members(struct session *s, uint8_t zone, const struct tado
     if (n == 0 || n > SESSION_MAX_MEMBERS)
         return false;
     struct session_zone *z = zone_find(s, zone);
-    if (!z || memcmp(z->owner, members[0].eui, 8) != 0) {
+    if (!z || memcmp(session_zone_owner(z), members[0].eui, 8) != 0) {
         for (size_t i = 0; !z && i < SESSION_MAX_ZONES; i++)
             if (!s->zones[i].used)
                 z = &s->zones[i];
@@ -119,19 +119,11 @@ bool session_set_zone_members(struct session *s, uint8_t zone, const struct tado
         memset(z, 0, sizeof *z);
         z->used = true;
         z->zone = zone;
-        memcpy(z->owner, members[0].eui, 8);
         z->write.handle = -1;
     }
     memcpy(z->members, members, n * sizeof *members);
     z->n_members = (uint8_t)n;
     return true;
-}
-
-bool session_set_zone(struct session *s, uint8_t zone, const uint8_t owner[8])
-{
-    struct tado_zone_member m = {.valve = false};
-    memcpy(m.eui, owner, 8);
-    return session_set_zone_members(s, zone, &m, 1);
 }
 
 static bool zone_has_member(const struct session_zone *z, const uint8_t eui[8])
@@ -672,7 +664,7 @@ static size_t device_document(struct session *s, const uint8_t device[8], enum t
         uint8_t role = 0;
         if (zone_has_member(z, device)) {
             role = source ? TADO_ROLE_HEAT_SOURCE | 1 : TADO_ROLE_MEMBER;
-            if (memcmp(z->owner, device, 8) == 0)
+            if (memcmp(session_zone_owner(z), device, 8) == 0)
                 role |= TADO_ROLE_ELECTED;
         } else if (source) {
             role = TADO_ROLE_HEAT_SOURCE;
@@ -762,7 +754,7 @@ static void write_zone(struct session *s, struct session_zone *z, uint32_t now, 
     z->state_len = (uint8_t)tado_zone_block(z->state, sizeof z->state, &b);
     struct session_write *w = &z->write;
     w->len = (uint8_t)tado_zone_state_write(w->packet, sizeof w->packet, z->zone, z->state, z->state_len,
-                                            write_to(s, w, z->owner), s->coordinator, z->owner);
+                                            write_to(s, w, session_zone_owner(z)), s->coordinator, session_zone_owner(z));
     write_start(s, w, now);
 }
 
@@ -842,7 +834,7 @@ static void repeat_zone_writes(struct session *s, uint32_t now)
         struct session_zone *z = &s->zones[i];
         if (z->used && write_repeat(s, &z->write, now))
             say(s, "zone %u state write: no ACK from %s after %u attempts; it reads the state again within 20 min",
-                 z->zone, eui_str(z->owner, e), z->write.attempts);
+                 z->zone, eui_str(session_zone_owner(z), e), z->write.attempts);
     }
     for (size_t i = 0; i < SESSION_MAX_DEVICE_WRITES; i++) {
         struct session_device_write *d = &s->device_writes[i];
