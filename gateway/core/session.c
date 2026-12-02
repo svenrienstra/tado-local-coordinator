@@ -574,6 +574,13 @@ static void write_send(struct session *s, struct session_write *w, uint32_t now)
 }
 
 /* Sends w, whose dst, mid, packet and len the caller just set. */
+/* A write to dst under the next MID, which it returns for the packet. */
+static uint16_t write_to(struct session *s, struct session_write *w, const uint8_t dst[8])
+{
+    memcpy(w->dst, dst, 8);
+    return w->mid = s->next_mid++;
+}
+
 static void write_start(struct session *s, struct session_write *w, uint32_t now)
 {
     w->writing = true;
@@ -693,17 +700,16 @@ enum session_config_write session_write_config(struct session *s, const uint8_t 
     if (!w)
         return SESSION_CONFIG_BUSY;
     char e[17];
-    memcpy(w->dst, device, 8);
-    w->mid = s->next_mid++;
+    uint16_t mid = write_to(s, w, device);
     if (shape == TADO_DOC_THERMOSTAT) {
         /* It takes its config only by reading it: the empty PUT makes it read now. */
         say(s, "config: asking %s to read it again", eui_str(device, e));
-        w->len = (uint8_t)tado_config_reread(w->packet, sizeof w->packet, w->mid, s->coordinator, device);
+        w->len = (uint8_t)tado_config_reread(w->packet, sizeof w->packet, mid, s->coordinator, device);
         write_start(s, w, now);
         return SESSION_CONFIG_SENT;
     }
     say(s, "config: writing it to %s", eui_str(device, e));
-    w->len = (uint8_t)tado_config_write(w->packet, sizeof w->packet, s->doc, n, w->mid, s->coordinator, device);
+    w->len = (uint8_t)tado_config_write(w->packet, sizeof w->packet, s->doc, n, mid, s->coordinator, device);
     if (!w->len) {
         say(s, "config for %s does not fit one frame: not written", eui_str(device, e));
         return SESSION_CONFIG_NONE;
@@ -719,9 +725,8 @@ bool session_reboot(struct session *s, const uint8_t device[8], uint8_t zone, ui
         return false;
     char e[17];
     say(s, "reboot: asking %s to restart", eui_str(device, e));
-    memcpy(w->dst, device, 8);
-    w->mid = s->next_mid++;
-    w->len = (uint8_t)tado_reboot_request(w->packet, sizeof w->packet, zone, w->mid, s->coordinator, device);
+    w->len = (uint8_t)tado_reboot_request(w->packet, sizeof w->packet, zone, write_to(s, w, device), s->coordinator,
+                                          device);
     write_start(s, w, now);
     return true;
 }
@@ -734,9 +739,8 @@ bool session_write_lock(struct session *s, const uint8_t device[8], uint32_t now
     bool locked = s->ops.locked && s->ops.locked(s->ops.ctx, device);
     char e[17];
     say(s, "child lock %s: writing it to %s", locked ? "on" : "off", eui_str(device, e));
-    memcpy(w->dst, device, 8);
-    w->mid = s->next_mid++;
-    w->len = (uint8_t)tado_lock_write(w->packet, sizeof w->packet, locked, w->mid, s->coordinator, device);
+    w->len = (uint8_t)tado_lock_write(w->packet, sizeof w->packet, locked, write_to(s, w, device), s->coordinator,
+                                      device);
     write_start(s, w, now);
     return true;
 }
@@ -757,10 +761,8 @@ static void write_zone(struct session *s, struct session_zone *z, uint32_t now, 
         say(s, "zone %u: %s, writing off to its owner", z->zone, why);
     z->state_len = (uint8_t)tado_zone_block(z->state, sizeof z->state, &b);
     struct session_write *w = &z->write;
-    memcpy(w->dst, z->owner, 8);
-    w->mid = s->next_mid++;
-    w->len = (uint8_t)tado_zone_state_write(w->packet, sizeof w->packet, z->zone, z->state, z->state_len, w->mid,
-                                            s->coordinator, z->owner);
+    w->len = (uint8_t)tado_zone_state_write(w->packet, sizeof w->packet, z->zone, z->state, z->state_len,
+                                            write_to(s, w, z->owner), s->coordinator, z->owner);
     write_start(s, w, now);
 }
 

@@ -76,10 +76,9 @@ size_t tado_device_document(uint8_t *out, size_t cap, const struct tado_device_d
 
 size_t tado_device_lock(uint8_t *out, size_t cap, bool locked)
 {
-    if (cap < 4)
-        return 0;
-    out[0] = 0x02, out[1] = 0x90, out[2] = 1, out[3] = locked;
-    return 4;
+    struct out o = {.p = out, .cap = cap};
+    tlv_u8(&o, 0x0290, locked);
+    return done(&o);
 }
 
 size_t tado_device_config(uint8_t *out, size_t cap, uint32_t home_id, const struct tado_zone_role *roles,
@@ -506,15 +505,31 @@ size_t tado_valid_answer(uint8_t *out, size_t cap, const struct coap_msg *reques
     return datagram(out, cap, &m, from->dst_port, from->src_port, coordinator, device);
 }
 
+/* A request from the bridge's port to a device, as the bridge sends them:
+ * CON, Uri-Port ffff, the path, Content-Format octets for a PUT, and
+ * "id=<zone>" as its query when zone >= 0. */
+static size_t bridge_request(uint8_t *out, size_t cap, uint8_t code, const char *path, int zone,
+                             const uint8_t *payload, size_t payload_len, uint16_t mid,
+                             const uint8_t coordinator[8], const uint8_t device[8])
+{
+    static const uint8_t port[2] = {0xff, 0xff}, cf = CONTENT_FORMAT_OCTETS;
+    struct coap_msg m = {.type = COAP_CON, .code = code, .mid = mid, .payload = payload, .payload_len = payload_len};
+    coap_add_option(&m, COAP_OPT_URI_PORT, port, 2);
+    coap_add_path(&m, path);
+    if (code == COAP_PUT)
+        coap_add_option(&m, COAP_OPT_CONTENT_FORMAT, &cf, 1);
+    char query[8]; /* the message points at it until it is encoded */
+    if (zone >= 0) {
+        int qn = snprintf(query, sizeof query, "id=%d", zone);
+        coap_add_option(&m, COAP_OPT_URI_QUERY, query, (size_t)qn);
+    }
+    return datagram(out, cap, &m, TADO_BRIDGE_PORT, LOWPAN_COAP_PORT, coordinator, device);
+}
+
 size_t tado_config_reread(uint8_t *out, size_t cap, uint16_t mid, const uint8_t coordinator[8],
                           const uint8_t device[8])
 {
-    static const uint8_t port[2] = {0xff, 0xff}, cf = CONTENT_FORMAT_OCTETS;
-    struct coap_msg m = {.type = COAP_CON, .code = COAP_PUT, .mid = mid};
-    coap_add_option(&m, COAP_OPT_URI_PORT, port, 2);
-    coap_add_path(&m, "d/config");
-    coap_add_option(&m, COAP_OPT_CONTENT_FORMAT, &cf, 1);
-    return datagram(out, cap, &m, TADO_BRIDGE_PORT, LOWPAN_COAP_PORT, coordinator, device);
+    return bridge_request(out, cap, COAP_PUT, "d/config", -1, NULL, 0, mid, coordinator, device);
 }
 
 size_t tado_content_answer(uint8_t *out, size_t cap, const struct coap_msg *request,
@@ -526,58 +541,31 @@ size_t tado_content_answer(uint8_t *out, size_t cap, const struct coap_msg *requ
 size_t tado_config_write(uint8_t *out, size_t cap, const uint8_t *doc, size_t doc_len, uint16_t mid,
                          const uint8_t coordinator[8], const uint8_t device[8])
 {
-    static const uint8_t port[2] = {0xff, 0xff}, cf = CONTENT_FORMAT_OCTETS;
-    uint8_t body[96];
-    if (doc_len + 3 + TADO_ETAG_LEN > sizeof body)
-        return 0;
-    memcpy(body, doc, doc_len);
-    body[doc_len] = 0x01, body[doc_len + 1] = 0x5a, body[doc_len + 2] = TADO_ETAG_LEN;
-    tado_etag(doc, doc_len, &body[doc_len + 3]);
-    struct coap_msg m = {.type = COAP_CON, .code = COAP_PUT, .mid = mid, .payload = body,
-                         .payload_len = doc_len + 3 + TADO_ETAG_LEN};
-    coap_add_option(&m, COAP_OPT_URI_PORT, port, 2);
-    coap_add_path(&m, "d/config");
-    coap_add_option(&m, COAP_OPT_CONTENT_FORMAT, &cf, 1);
-    return datagram(out, cap, &m, TADO_BRIDGE_PORT, LOWPAN_COAP_PORT, coordinator, device);
+    uint8_t body[96], tag[TADO_ETAG_LEN];
+    struct out o = {.p = body, .cap = sizeof body};
+    put(&o, doc, doc_len);
+    tado_etag(doc, doc_len, tag);
+    tlv(&o, 0x015a, tag, sizeof tag);
+    size_t n = done(&o);
+    return n ? bridge_request(out, cap, COAP_PUT, "d/config", -1, body, n, mid, coordinator, device) : 0;
 }
 
 size_t tado_reboot_request(uint8_t *out, size_t cap, uint8_t zone, uint16_t mid, const uint8_t coordinator[8],
                            const uint8_t device[8])
 {
-    static const uint8_t port[2] = {0xff, 0xff};
-    char query[8];
-    int qn = snprintf(query, sizeof query, "id=%u", zone);
-    struct coap_msg m = {.type = COAP_CON, .code = COAP_POST, .mid = mid};
-    coap_add_option(&m, COAP_OPT_URI_PORT, port, 2);
-    coap_add_path(&m, "d/reboot");
-    coap_add_option(&m, COAP_OPT_URI_QUERY, query, (size_t)qn);
-    return datagram(out, cap, &m, TADO_BRIDGE_PORT, LOWPAN_COAP_PORT, coordinator, device);
+    return bridge_request(out, cap, COAP_POST, "d/reboot", zone, NULL, 0, mid, coordinator, device);
 }
 
 size_t tado_lock_write(uint8_t *out, size_t cap, bool locked, uint16_t mid, const uint8_t coordinator[8],
                        const uint8_t device[8])
 {
-    static const uint8_t port[2] = {0xff, 0xff}, cf = CONTENT_FORMAT_OCTETS;
     uint8_t body[4];
     size_t n = tado_device_lock(body, sizeof body, locked);
-    struct coap_msg m = {.type = COAP_CON, .code = COAP_PUT, .mid = mid, .payload = body, .payload_len = n};
-    coap_add_option(&m, COAP_OPT_URI_PORT, port, 2);
-    coap_add_path(&m, "d/lock");
-    coap_add_option(&m, COAP_OPT_CONTENT_FORMAT, &cf, 1);
-    return datagram(out, cap, &m, TADO_BRIDGE_PORT, LOWPAN_COAP_PORT, coordinator, device);
+    return bridge_request(out, cap, COAP_PUT, "d/lock", -1, body, n, mid, coordinator, device);
 }
 
 size_t tado_zone_state_write(uint8_t *out, size_t cap, uint8_t zone, const uint8_t *state, size_t state_len,
                              uint16_t mid, const uint8_t coordinator[8], const uint8_t device[8])
 {
-    static const uint8_t port[2] = {0xff, 0xff}, cf = CONTENT_FORMAT_OCTETS;
-    char query[8];
-    int qn = snprintf(query, sizeof query, "id=%u", zone);
-    struct coap_msg m = {.type = COAP_CON, .code = COAP_PUT, .mid = mid, .payload = state,
-                         .payload_len = state_len};
-    coap_add_option(&m, COAP_OPT_URI_PORT, port, 2);
-    coap_add_path(&m, "z/s");
-    coap_add_option(&m, COAP_OPT_CONTENT_FORMAT, &cf, 1);
-    coap_add_option(&m, COAP_OPT_URI_QUERY, query, (size_t)qn);
-    return datagram(out, cap, &m, TADO_BRIDGE_PORT, LOWPAN_COAP_PORT, coordinator, device);
+    return bridge_request(out, cap, COAP_PUT, "z/s", zone, state, state_len, mid, coordinator, device);
 }
