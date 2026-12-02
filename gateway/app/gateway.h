@@ -224,8 +224,15 @@ void gateway_set_away(struct gateway *g, bool away);
 bool gateway_set_away_setpoint(struct gateway *g, uint8_t zone, uint16_t centi);
 
 /* Starts the room's boost (GATEWAY_BOOST_SETPOINT for GATEWAY_BOOST_MS), or
- * ends it. False when the room has no device, or no boost runs to end. */
-bool gateway_boost(struct gateway *g, uint8_t zone, bool on);
+ * ends it. */
+enum gateway_boost {
+    GATEWAY_BOOST_OK,
+    GATEWAY_BOOST_NO_ROOM,
+    GATEWAY_BOOST_OFF,       /* the room is off: no boost */
+    GATEWAY_BOOST_NO_DEVICE, /* the room has no device to write */
+    GATEWAY_BOOST_NONE,      /* no boost runs to end */
+};
+enum gateway_boost gateway_boost(struct gateway *g, uint8_t zone, bool on);
 
 /* After how many minutes a room whose device has not confirmed its target
  * shows as unavailable in Home Assistant (0: never, at most
@@ -238,6 +245,17 @@ bool gateway_set_stale_minutes(struct gateway *g, uint16_t minutes);
  * to read its config again, and takes it with its circuit's. False when out
  * of range. */
 bool gateway_set_flow_limit(struct gateway *g, uint8_t flow_limit_c);
+
+/* Settings from the page, any of them: all are checked, then all applied,
+ * so a bad one changes nothing. A number field that did not parse is -1.
+ * Returns NULL, or what was wrong. */
+struct gateway_settings {
+    bool has_stale_minutes, has_flow_limit, has_timezone;
+    long stale_minutes; /* 0-INSTALL_STALE_MINUTES_MAX */
+    long flow_limit_c;  /* 0, or TADO_FLOW_LIMIT_MIN_C to _MAX_C */
+    const char *timezone;
+};
+const char *gateway_apply_settings(struct gateway *g, const struct gateway_settings *s);
 
 /* Seconds the room's boost has left, 0 when none runs. */
 uint32_t gateway_boost_left(struct gateway *g, uint8_t zone);

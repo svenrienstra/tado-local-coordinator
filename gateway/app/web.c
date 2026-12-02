@@ -231,10 +231,15 @@ static int rooms(struct gateway *g, const char *rest, const char *body, size_t l
         if (boosting == WEB_FIELD_OK && setpoint == WEB_FIELD_OK)
             return answer(o, 400, "boost and setpoint: one at a time");
         /* The boost first: the only change that can still be refused. */
-        if (boosting == WEB_FIELD_OK && boost && gateway_room(g, (uint8_t)zone)->off)
-            return answer(o, 409, "boost: the room is off");
-        if (boosting == WEB_FIELD_OK && !gateway_boost(g, (uint8_t)zone, boost))
-            return answer(o, 409, boost ? "boost: the room has no device" : "boost: none runs");
+        if (boosting == WEB_FIELD_OK) {
+            static const char *const WHY[] = {[GATEWAY_BOOST_NO_ROOM] = "boost: no such room",
+                                              [GATEWAY_BOOST_OFF] = "boost: the room is off",
+                                              [GATEWAY_BOOST_NO_DEVICE] = "boost: the room has no device",
+                                              [GATEWAY_BOOST_NONE] = "boost: none runs"};
+            enum gateway_boost b = gateway_boost(g, (uint8_t)zone, boost);
+            if (b != GATEWAY_BOOST_OK)
+                return answer(o, 409, WHY[b]);
+        }
         if (named == WEB_FIELD_OK)
             gateway_rename_room(g, (uint8_t)zone, name);
         if (setpoint == WEB_FIELD_OK)
@@ -324,35 +329,19 @@ int web_handle(struct gateway *g, const char *method, const char *path, const ch
         return ok(&o);
     }
     if (strcmp(path, "/api/settings") == 0) {
-        /* Either or both, all checked before any changes. */
-        char value[8];
-        enum web_field stale = web_form(body, body_len, "stale_minutes", value, sizeof value);
-        long minutes = stale == WEB_FIELD_OK ? number(value, INSTALL_STALE_MINUTES_MAX) : -1;
-        enum web_field flowed = web_form(body, body_len, "flow_limit", value, sizeof value);
-        long flow = flowed == WEB_FIELD_OK ? number(value, 255) : -1;
-        char tz[INSTALL_TIMEZONE_MAX + 2];
-        enum web_field zoned = web_form(body, body_len, "timezone", tz, sizeof tz);
-        if (stale == WEB_FIELD_MISSING && flowed == WEB_FIELD_MISSING && zoned == WEB_FIELD_MISSING)
-            return answer(&o, 400, "stale_minutes, flow_limit or timezone required");
-        if (zoned != WEB_FIELD_MISSING && (zoned == WEB_FIELD_BAD || !install_timezone_ok(tz, strlen(tz))))
-            return answer(&o, 400, "timezone: a POSIX TZ such as CET-1CEST,M3.5.0,M10.5.0/3, empty for UTC");
-        char error[64];
-        if (stale != WEB_FIELD_MISSING && minutes < 0) {
-            snprintf(error, sizeof error, "stale_minutes: 0-%u", INSTALL_STALE_MINUTES_MAX);
-            return answer(&o, 400, error);
-        }
-        if (flowed != WEB_FIELD_MISSING && (flow < 0 || !install_flow_limit_ok((uint8_t)flow))) {
-            snprintf(error, sizeof error, "flow_limit: 0 (none) or %u-%u degrees C", TADO_FLOW_LIMIT_MIN_C,
-                     TADO_FLOW_LIMIT_MAX_C);
-            return answer(&o, 400, error);
-        }
-        if (minutes >= 0)
-            gateway_set_stale_minutes(g, (uint16_t)minutes);
-        if (flow >= 0)
-            gateway_set_flow_limit(g, (uint8_t)flow);
-        if (zoned == WEB_FIELD_OK)
-            gateway_set_timezone(g, tz);
-        return ok(&o);
+        char value[8], tz[INSTALL_TIMEZONE_MAX + 2];
+        struct gateway_settings set = {0};
+        enum web_field f = web_form(body, body_len, "stale_minutes", value, sizeof value);
+        set.has_stale_minutes = f != WEB_FIELD_MISSING;
+        set.stale_minutes = f == WEB_FIELD_OK ? number(value, 65535) : -1;
+        f = web_form(body, body_len, "flow_limit", value, sizeof value);
+        set.has_flow_limit = f != WEB_FIELD_MISSING;
+        set.flow_limit_c = f == WEB_FIELD_OK ? number(value, 255) : -1;
+        f = web_form(body, body_len, "timezone", tz, sizeof tz);
+        set.has_timezone = f != WEB_FIELD_MISSING;
+        set.timezone = f == WEB_FIELD_OK ? tz : NULL;
+        const char *error = gateway_apply_settings(g, &set);
+        return error ? answer(&o, 400, error) : ok(&o);
     }
     if (strcmp(path, "/api/home") == 0) {
         bool away;

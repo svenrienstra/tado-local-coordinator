@@ -998,6 +998,14 @@ static void publish_home(struct gateway *g)
     g->ops.publish(g->ops.ctx, HA_HOME_STATE_TOPIC, g->away ? HA_AWAY : HA_HOME, true);
 }
 
+/* The program a room heats to changed from `before` (home and away, its away
+ * temperature, a schedule block under a boost): its state goes to the device
+ * with what overlays it kept, marked when the target moved. */
+static void restate_room(struct gateway *g, const struct gateway_room *r, struct session_program before)
+{
+    session_restate_zone(&g->session, r->zone, target_moved(before, program_of(r, g->away)), now(g));
+}
+
 void gateway_set_away(struct gateway *g, bool away)
 {
     if (g->away == away)
@@ -1007,12 +1015,9 @@ void gateway_set_away(struct gateway *g, bool away)
     notice(g, "the home is %s", away ? "away" : "home");
     publish_home(g);
     /* Every room, as the bridge writes them all at the switch. */
-    for (size_t i = 0; i < INSTALL_MAX_ROOMS; i++) {
-        const struct gateway_room *r = &g->rooms[i];
-        if (r->used)
-            session_restate_zone(&g->session, r->zone,
-                                 target_moved(program_of(r, !away), program_of(r, away)), now(g));
-    }
+    for (size_t i = 0; i < INSTALL_MAX_ROOMS; i++)
+        if (g->rooms[i].used)
+            restate_room(g, &g->rooms[i], program_of(&g->rooms[i], !away));
 }
 
 bool gateway_set_away_setpoint(struct gateway *g, uint8_t zone, uint16_t centi)
@@ -1022,10 +1027,11 @@ bool gateway_set_away_setpoint(struct gateway *g, uint8_t zone, uint16_t centi)
         return false;
     if (r->away_setpoint == centi)
         return true;
+    struct session_program before = program_of(r, g->away);
     r->away_setpoint = centi;
     save_soon(g);
-    if (g->away && !r->off)
-        session_restate_zone(&g->session, zone, true, now(g));
+    if (target_moved(before, program_of(r, g->away)))
+        restate_room(g, r, before);
     return true;
 }
 
@@ -1192,26 +1198,26 @@ bool gateway_set_timezone(struct gateway *g, const char *tz)
     return true;
 }
 
-bool gateway_boost(struct gateway *g, uint8_t zone, bool on)
+enum gateway_boost gateway_boost(struct gateway *g, uint8_t zone, bool on)
 {
     struct gateway_room *r = gateway_room(g, zone);
     if (!r)
-        return false;
+        return GATEWAY_BOOST_NO_ROOM;
     if (on) {
         if (r->off) {
             notice(g, "room %s is off: no boost", r->name);
-            return false;
+            return GATEWAY_BOOST_OFF;
         }
         if (!session_boost(&g->session, zone, GATEWAY_BOOST_SETPOINT, GATEWAY_BOOST_MS, now(g)))
-            return false;
+            return GATEWAY_BOOST_NO_DEVICE;
         notice(g, "room %s: boost to %u C for %u min", r->name, GATEWAY_BOOST_SETPOINT / 100u, GATEWAY_BOOST_MS / 60000u);
     } else {
         /* Ending it is writing the room's own state, which ends an overlay. */
         if (!gateway_boost_left(g, zone) || !session_write_zone(&g->session, zone, now(g)))
-            return false;
+            return GATEWAY_BOOST_NONE;
         notice(g, "room %s: boost ended", r->name);
     }
-    return true;
+    return GATEWAY_BOOST_OK;
 }
 
 bool gateway_set_stale_minutes(struct gateway *g, uint16_t minutes)
@@ -1242,6 +1248,28 @@ bool gateway_set_flow_limit(struct gateway *g, uint8_t flow_limit_c)
     if (source)
         source->config_due = true; /* its d/config ETag moved: read it, then c/1/config */
     return true;
+}
+
+#define STR_(x) #x
+#define STR(x) STR_(x)
+
+const char *gateway_apply_settings(struct gateway *g, const struct gateway_settings *s)
+{
+    if (!s->has_stale_minutes && !s->has_flow_limit && !s->has_timezone)
+        return "stale_minutes, flow_limit or timezone required";
+    if (s->has_stale_minutes && (s->stale_minutes < 0 || s->stale_minutes > INSTALL_STALE_MINUTES_MAX))
+        return "stale_minutes: 0-" STR(INSTALL_STALE_MINUTES_MAX);
+    if (s->has_flow_limit && (s->flow_limit_c < 0 || s->flow_limit_c > 255 || !install_flow_limit_ok((uint8_t)s->flow_limit_c)))
+        return "flow_limit: 0 (none) or " STR(TADO_FLOW_LIMIT_MIN_C) "-" STR(TADO_FLOW_LIMIT_MAX_C) " degrees C";
+    if (s->has_timezone && (!s->timezone || !install_timezone_ok(s->timezone, strlen(s->timezone))))
+        return "timezone: a POSIX TZ such as CET-1CEST,M3.5.0,M10.5.0/3, empty for UTC";
+    if (s->has_stale_minutes)
+        gateway_set_stale_minutes(g, (uint16_t)s->stale_minutes);
+    if (s->has_flow_limit)
+        gateway_set_flow_limit(g, (uint8_t)s->flow_limit_c);
+    if (s->has_timezone)
+        gateway_set_timezone(g, s->timezone);
+    return NULL;
 }
 
 uint32_t gateway_boost_left(struct gateway *g, uint8_t zone)
@@ -1533,7 +1561,7 @@ void gateway_command(struct gateway *g, const char *topic, const char *payload, 
         }
         case HA_ZONE_PRESET_SET: {
             bool boost = payload_is(payload, len, "boost");
-            ok = (boost || payload_is(payload, len, "none")) && gateway_boost(g, (uint8_t)zone, boost);
+            ok = (boost || payload_is(payload, len, "none")) && gateway_boost(g, (uint8_t)zone, boost) == GATEWAY_BOOST_OK;
             break;
         }
         case HA_ZONE_NO_COMMAND:

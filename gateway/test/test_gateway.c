@@ -1582,7 +1582,7 @@ static void a_boost_from_home_assistant(void)
     start(&id);
     run(3);
     zone_without = gateway_add_room(&gw, "Empty");
-    CHECK(!gateway_boost(&gw, zone_without, true));
+    CHECK(gateway_boost(&gw, zone_without, true) == GATEWAY_BOOST_NO_DEVICE);
 
     int jobs_before = jobs;
     gateway_command(&gw, "tado/zone/11/preset/set", "boost", 5, false);
