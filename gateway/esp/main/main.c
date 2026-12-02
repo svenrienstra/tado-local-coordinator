@@ -247,7 +247,9 @@ enum command_kind { COMMAND_ANNOUNCE, COMMAND_MESSAGE, COMMAND_WEB };
 struct command {
     enum command_kind kind;
     char topic[48];
-    char payload[32]; /* "20.200000000000003": Home Assistant sends floats as Python prints them */
+    /* The longest is a room's week (schedule/set); a setpoint is short but
+     * may come as Python prints floats, "20.200000000000003". */
+    char payload[SCHEDULE_TEXT_MAX];
     size_t len;
     bool retained;
 };
