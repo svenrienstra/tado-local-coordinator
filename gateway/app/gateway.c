@@ -769,6 +769,10 @@ static void session_request(void *ctx, const uint8_t device[8], uint8_t code, co
             d->week_asked = true;
             week_due(g, d);
         }
+    } else if (code == COAP_GET && leaf && strcmp(leaf, "/sched") == 0 &&
+               (!d->week_read_ms || now(g) - d->week_read_ms > 60000u)) { /* once per read, not per block */
+        d->week_read_ms = now(g);
+        notice(g, "%s reads its room's week, which it runs when the gateway is gone", d->d.serial);
     }
 }
 

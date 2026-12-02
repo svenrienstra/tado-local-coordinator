@@ -146,6 +146,7 @@ struct gateway {
          * week_asked: once since the start, after its first config read. */
         bool week_due, week_asked;
         uint32_t week_due_ms;
+        uint32_t week_read_ms; /* when it last read the week, 0 never */
         struct ha_device d;   /* with its serial, "" until a request named it */
         uint32_t discovered;  /* entities whose discovery config went out */
     } devices[INSTALL_MAX_DEVICES];

@@ -1600,6 +1600,7 @@ static void the_devices_hold_the_rooms_week(void)
     struct coap_msg a;
     uint8_t tag[TADO_ETAG_LEN];
     CHECK(week_read("z/11/sched", NULL, 0x3201, 0x51, 0x7001, &a) && answers_week(&a, &gateway_room(&gw, 11)->schedule, tag));
+    CHECK(logged("SU9876543210 reads its room's week"));
     CHECK(week_read("d/SU9876543210/sched", NULL, 0x3202, 0x52, 0x7002, &a) &&
           answers_week(&a, &gateway_room(&gw, 11)->schedule, tag));
     /* It holds that one: 2.03, keep it. */

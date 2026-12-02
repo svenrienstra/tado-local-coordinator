@@ -695,7 +695,7 @@ rooms that heat only while the boiler runs (3.8).
   text form, for a Home Assistant integration later. On Living room a
   16 / 17 / 16 C week changed block at 16:24 and 16:27 local, each written
   and confirmed by the wall thermostat on the minute.
-- **The devices' own week: built (2026-12-02), not yet seen on the air.**
+- **The devices' own week: built (2026-12-02); the thermostat reads it.**
   Every device's `d/config` carries `02b3`=1 and the home's offset from UTC
   (`02b2`, recomputed each minute, so DST moves it; the thermostat is asked
   to read it, the others take it at their hourly read). The gateway serves
@@ -706,9 +706,13 @@ rooms that heat only while the boiler runs (3.8).
   since the gateway started. The week is what the room does now: in Auto its
   schedule, else all week its setpoint, its away temperature while away, or
   off (the user's choice, 2026-12-02). After 25 minutes without answers a
-  device should run it. To verify on the plant: the `GET .../sched` in the
-  log after a fetch, then the gateway off for 30+ minutes across a block
-  change, starting with a valve or the sensor, not the thermostat.
+  device should run it. On the plant (2026-12-02): after the flash the
+  thermostat was asked to read its config (the new `02b2`), read its zone
+  configs and then `GET h/<home>/z/3/sched` on its own, 16 s later, so a
+  `02b3` taken at runtime turns the program on without a restart; our `POST
+  d/sched` got its 2.05. Still to see: a valve's and the sensor's read (at
+  their hourly config read), and the gateway off for 30+ minutes across a
+  block change, starting with a valve, not the thermostat.
 - **Virtual devices** (asked 2026-12-02): any Home Assistant temperature
   sensor as a room's measure, in place of a tado sensor. The gateway owns
   such a room itself (freedo's "coordinator as zone owner": the zone
