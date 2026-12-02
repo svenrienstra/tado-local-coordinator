@@ -14,6 +14,7 @@
 #include "driver/gpio.h"
 #include "driver/uart.h"
 #include "esp_event.h"
+#include "esp_heap_caps.h"
 #include "esp_http_server.h"
 #include "esp_log.h"
 #include "esp_netif.h"
@@ -441,6 +442,13 @@ static void gateway_task(void *arg)
             }
         }
         gateway_run(&gw, 50);
+        gw.resources = (struct gateway_resources){
+            .heap_free = heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+            .heap_min_free = heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL),
+            .heap_largest = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL),
+            .stack_min_free = uxTaskGetStackHighWaterMark(NULL) * sizeof(StackType_t),
+            .psram_free = heap_caps_get_free_size(MALLOC_CAP_SPIRAM),
+        };
     }
 }
 

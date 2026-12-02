@@ -109,6 +109,13 @@ struct gateway {
     bool away;                /* the whole home */
     uint16_t stale_minutes;   /* a room unconfirmed this long shows as unavailable; 0: never */
     uint8_t flow_limit_c;     /* circuit 1's flow limit, 0: none */
+    /* What the platform reports of its resources, shown in /api/state; 0 where
+     * it reports none (the Mac build). */
+    struct gateway_resources {
+        uint32_t heap_free, heap_min_free, heap_largest; /* bytes */
+        uint32_t stack_min_free;                         /* the gateway task's, bytes */
+        uint32_t psram_free;
+    } resources;
     bool save_pending;        /* setpoints changed and not yet saved */
     uint32_t save_due_ms;
 

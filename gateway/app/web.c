@@ -60,6 +60,11 @@ static void put_state(struct gateway *g, struct out *o)
     put(o, "{\"cc1312\":%s,\"clock\":%s,\"home\":%lu,\"away\":%s,\"stale_minutes\":%u,\"flow_limit\":%u,\"boost_setpoint\":%u,\"boost_minutes\":%u,\"setpoint_min\":%u,\"setpoint_max\":%u,",
         g->configured ? "true" : "false", g->ops.unix_time(g->ops.ctx) ? "true" : "false",
         (unsigned long)g->id.home_id, g->away ? "true" : "false", g->stale_minutes, g->flow_limit_c, GATEWAY_BOOST_SETPOINT, GATEWAY_BOOST_MS / 60000u, HA_SETPOINT_MIN, HA_SETPOINT_MAX);
+    const struct gateway_resources *res = &g->resources;
+    put(o, "\"resources\":{\"heap_free\":%lu,\"heap_min_free\":%lu,\"heap_largest\":%lu,\"stack_min_free\":%lu,"
+           "\"psram_free\":%lu},",
+        (unsigned long)res->heap_free, (unsigned long)res->heap_min_free, (unsigned long)res->heap_largest,
+        (unsigned long)res->stack_min_free, (unsigned long)res->psram_free);
     put(o, "\"pair\":{\"state\":\"%s\",\"left\":%lu", pair_state(g->pair), (unsigned long)gateway_pair_left(g));
     if (g->pair == GATEWAY_PAIR_JOINED)
         put(o, ",\"joined\":\"%s\"", eui_str(g->pair_joined, e));
