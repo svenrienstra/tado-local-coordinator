@@ -86,6 +86,18 @@ bool schedule_parse(const char *text, size_t len, struct schedule *out)
     return true;
 }
 
+void schedule_degrees(char out[8], uint16_t setpoint)
+{
+    if (setpoint == SCHEDULE_OFF)
+        snprintf(out, 8, "off");
+    else if (setpoint % 10)
+        snprintf(out, 8, "%u.%02u", setpoint / 100u, setpoint % 100u);
+    else if (setpoint % 100)
+        snprintf(out, 8, "%u.%u", setpoint / 100u, setpoint % 100u / 10u);
+    else
+        snprintf(out, 8, "%u", setpoint / 100u);
+}
+
 size_t schedule_format(const struct schedule *s, char *out, size_t cap)
 {
     size_t n = 0;
@@ -93,14 +105,7 @@ size_t schedule_format(const struct schedule *s, char *out, size_t cap)
         for (size_t i = 0; i < s->day[d].n; i++) {
             const struct schedule_block *b = &s->day[d].b[i];
             char t[8];
-            if (b->setpoint == SCHEDULE_OFF)
-                snprintf(t, sizeof t, "off");
-            else if (b->setpoint % 100)
-                snprintf(t, sizeof t, "%u.%02u", b->setpoint / 100u, b->setpoint % 100u);
-            else
-                snprintf(t, sizeof t, "%u", b->setpoint / 100u);
-            if (t[0] != 'o' && b->setpoint % 10 == 0 && b->setpoint % 100) /* 20.50 -> 20.5 */
-                t[strlen(t) - 1] = '\0';
+            schedule_degrees(t, b->setpoint);
             int w = snprintf(out + n, cap - n, "%s%02u:%02u=%s", i ? "," : (d ? ";" : ""), b->start / 60u,
                              b->start % 60u, t);
             if (w < 0 || (size_t)w >= cap - n)

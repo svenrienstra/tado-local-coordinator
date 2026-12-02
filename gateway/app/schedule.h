@@ -47,6 +47,9 @@ void schedule_all_day(struct schedule *s, uint16_t setpoint);
 bool schedule_parse(const char *text, size_t len, struct schedule *out);
 size_t schedule_format(const struct schedule *s, char *out, size_t cap);
 
+/* A setpoint as the text form writes it: "21", "20.5", "20.25" or "off". */
+void schedule_degrees(char out[8], uint16_t setpoint);
+
 /* A point in the week: day 0 Monday, minute after midnight. */
 struct schedule_point {
     uint8_t day;

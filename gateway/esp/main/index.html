@@ -173,6 +173,14 @@
     <input id="stale-minutes" type="number" min="0" max="1440" step="1" required>
     <button type="submit">Save</button>
   </form>
+  <form class="device setting" id="timezone-form">
+    <div class="who">
+      <b>Time zone</b>
+      <span>The home's time zone, which room schedules run in, as a POSIX TZ: Central Europe is CET-1CEST,M3.5.0,M10.5.0/3. Empty: UTC.</span>
+    </div>
+    <input id="timezone" type="text" maxlength="47" spellcheck="false">
+    <button type="submit">Save</button>
+  </form>
   <form class="device setting" id="flow-limit-form">
     <div class="who">
       <b>Flow limit</b>
@@ -428,6 +436,7 @@ function render() {
   const none = state.devices.filter((d) => !state.rooms.some((r) => r.zone === d.zone));
   $("stale-minutes").value = state.stale_minutes;
   $("flow-limit").value = state.flow_limit;
+  $("timezone").value = state.timezone;
   $("unassigned-count").textContent = none.length ? `${none.length}` : "";
   $("unassigned").replaceChildren(...(none.length ? none.map(deviceCard)
     : [el("div", { className: "empty", textContent: "Every device has a room." })]));
@@ -448,6 +457,7 @@ async function refresh() {
 $("pair").onclick = () => act("/api/pair");
 $("at-home").onclick = () => act("/api/home", { away: "0" });
 $("settings").onsubmit = (e) => { e.preventDefault(); act("/api/settings", { stale_minutes: $("stale-minutes").value }); };
+$("timezone-form").onsubmit = (e) => { e.preventDefault(); act("/api/settings", { timezone: $("timezone").value.trim() }); };
 $("flow-limit-form").onsubmit = (e) => { e.preventDefault(); act("/api/settings", { flow_limit: $("flow-limit").value }); };
 $("away").onclick = () => act("/api/home", { away: "1" });
 $("pair-cancel").onclick = () => act("/api/pair/close");

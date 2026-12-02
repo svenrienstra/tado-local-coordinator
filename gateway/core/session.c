@@ -684,12 +684,15 @@ static size_t device_document(struct session *s, const uint8_t device[8], enum t
     return tado_device_document(s->doc, sizeof s->doc, &d);
 }
 
-bool session_write_config(struct session *s, const uint8_t device[8], enum tado_doc_shape shape, uint32_t now)
+enum session_config_write session_write_config(struct session *s, const uint8_t device[8], enum tado_doc_shape shape,
+                                               uint32_t now)
 {
     size_t n = device_document(s, device, shape);
-    struct session_write *w = n ? device_write(s, device, SESSION_WRITE_CONFIG) : NULL;
+    if (!n)
+        return SESSION_CONFIG_NONE;
+    struct session_write *w = device_write(s, device, SESSION_WRITE_CONFIG);
     if (!w)
-        return false;
+        return SESSION_CONFIG_BUSY;
     char e[17];
     memcpy(w->dst, device, 8);
     w->mid = s->next_mid++;
@@ -698,16 +701,16 @@ bool session_write_config(struct session *s, const uint8_t device[8], enum tado_
         say(s, "config: asking %s to read it again", eui_str(device, e));
         w->len = (uint8_t)tado_config_reread(w->packet, sizeof w->packet, w->mid, s->coordinator, device);
         write_start(s, w, now);
-        return true;
+        return SESSION_CONFIG_SENT;
     }
     say(s, "config: writing it to %s", eui_str(device, e));
     w->len = (uint8_t)tado_config_write(w->packet, sizeof w->packet, s->doc, n, w->mid, s->coordinator, device);
     if (!w->len) {
         say(s, "config for %s does not fit one frame: not written", eui_str(device, e));
-        return false;
+        return SESSION_CONFIG_NONE;
     }
     write_start(s, w, now);
-    return true;
+    return SESSION_CONFIG_SENT;
 }
 
 bool session_reboot(struct session *s, const uint8_t device[8], uint8_t zone, uint32_t now)
@@ -1001,11 +1004,13 @@ static void on_coap(struct session *s, const struct link_event *ev, const struct
         return;
     }
     /* A zone-plane datagram addressed to a peer we serve is forwarded, not
-     * ours. One to any other address stays ours: the devices send the copy
-     * meant for the cloud to the commercial bridge they knew (2026-12-01). */
+     * ours: from a member of ours, under our key (the pairing key is public,
+     * and a frame under it must never reach a device as ours). One to any
+     * other address stays ours: the devices send the copy meant for the
+     * cloud to the commercial bridge they knew (2026-12-01). */
     uint8_t to[8];
-    if (d->has_dst && lowpan_eui_of(d->dst, to) && memcmp(to, s->coordinator, 8) != 0 &&
-        memcmp(to, src, 8) != 0 && is_member(s, to)) {
+    if (!ev->rx.pairing_key && is_member(s, src) && d->has_dst && lowpan_eui_of(d->dst, to) &&
+        memcmp(to, s->coordinator, 8) != 0 && memcmp(to, src, 8) != 0 && is_member(s, to)) {
         forward_hop(s, src, to, d, &m, now);
         return;
     }
@@ -1168,17 +1173,13 @@ static void on_icmp(struct session *s, const struct link_event *ev, const struct
     size_t len = d->payload_len;
     if (ev->rx.pairing_key || len < 4 || !d->has_src || !d->has_dst)
         return;
-    uint8_t self[16], zeroed[64], eui[8];
+    uint8_t self[16], eui[8];
     lowpan_link_local(s->coordinator, self);
     bool to_self = memcmp(d->dst, self, 16) == 0;
-    if (len <= sizeof zeroed) {
-        memcpy(zeroed, msg, len);
-        zeroed[2] = zeroed[3] = 0;
-        uint16_t ck = lowpan_checksum(d->src, d->dst, LOWPAN_NH_ICMPV6, zeroed, len);
-        if (ck != (uint16_t)(msg[2] << 8 | msg[3])) {
-            say(s, "icmpv6 %u from %s: bad checksum, dropped", msg[0], eui_str(src, e));
-            return;
-        }
+    /* Summed with its own checksum in place, a sound message comes to 0. */
+    if (lowpan_checksum(d->src, d->dst, LOWPAN_NH_ICMPV6, msg, len) != 0) {
+        say(s, "icmpv6 %u from %s: bad checksum, dropped", msg[0], eui_str(src, e));
+        return;
     }
     uint8_t out[64], answer[48];
     size_t n = 0;

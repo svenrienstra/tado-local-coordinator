@@ -1273,7 +1273,7 @@ static void a_room_in_auto_follows_its_schedule(void)
     struct tado_report r;
     CHECK(a_job_within(0) && zone_write_taken(&r, 0x50, 0x7000) && r.setpoint == 1800);
     CHECK(strstr(last_on("tado/zone/11/state"), "\"mode\":\"auto\"") &&
-          strstr(last_on("tado/zone/11/state"), "\"next_change\":\"2026-11-06T12:02:00Z\",\"next_target\":\"21.0"));
+          strstr(last_on("tado/zone/11/state"), "\"next_change\":\"2026-11-06T12:02:00Z\",\"next_target\":\"21 \xc2\xb0" "C\""));
     CHECK(last_on("homeassistant/sensor/tado_zone_11/next_change/config"));
 
     /* A setpoint in Auto: held, the Heat setpoint stays 18. */
@@ -1321,6 +1321,73 @@ static void a_room_in_auto_follows_its_schedule(void)
     restart_from_flash();
     CHECK(gateway_room(&gw, 11)->auto_mode && gateway_room(&gw, 11)->schedule.day[4].n == 4);
     CHECK(strcmp(gw.timezone, "CET-1CEST,M3.5.0,M10.5.0/3") == 0);
+    memset(&inst.timezone, 0, sizeof inst.timezone);
+}
+
+/* A device put in a room before its serial was known: once a request names
+ * it, the session learns its kind too (a valve's peers depend on it). */
+static void a_member_s_kind_reaches_the_session_when_its_serial_does(void)
+{
+    struct gateway_identity id = identity_with_room(5000);
+    uint8_t valve[8];
+    memcpy(valve, device(), 8);
+    valve[0] ^= 0x20;
+    inst.n_devices = 2;
+    inst.devices[1] = (struct install_device){.zone = 11, .serial = ""};
+    memcpy(inst.devices[1].eui, valve, 8);
+    start(&id);
+    run(3);
+    const struct session_zone *z = session_zone(&gw.session, 11);
+    CHECK(z && z->n_members == 2 && memcmp(z->members[1].eui, valve, 8) == 0 && !z->members[1].valve);
+    struct coap_msg get = {.type = COAP_CON, .code = COAP_GET, .mid = 0x3c01};
+    coap_add_path(&get, "d/VA1111111111/config");
+    coap_from(valve, &get, 0x10, 0x100);
+    run(3);
+    z = session_zone(&gw.session, 11);
+    CHECK(z && z->n_members == 2 && memcmp(z->members[1].eui, valve, 8) == 0 && z->members[1].valve);
+    inst.n_devices = 1;
+}
+
+/* A setpoint held in Auto runs on over a block of the same temperature (a
+ * midnight block, or two neighbours alike): it ends at the next block of
+ * another temperature, the change Home Assistant shows. */
+static void a_hold_runs_on_over_a_block_of_the_same_temperature(void)
+{
+    struct gateway_identity id = identity_in_auto();
+    static const char WEEK[] = "00:00=17;00:00=17;00:00=17;00:00=17;00:00=18,13:02=18,13:04=21;00:00=17;00:00=17";
+    CHECK(schedule_parse(WEEK, strlen(WEEK), &inst.rooms[0].schedule));
+    start(&id);
+    run(3);
+    struct tado_report r;
+    CHECK(a_job_within(0) && zone_write_taken(&r, 0x50, 0x7000) && r.setpoint == 1800);
+    CHECK(strstr(last_on("tado/zone/11/state"), "\"next_change\":\"2026-11-06T12:04:00Z\""));
+    int jobs_before = jobs;
+    gateway_command(&gw, "tado/zone/11/setpoint/set", "23", 2, false);
+    CHECK(a_job_within(jobs_before) && zone_write_taken(&r, 0x51, 0x7001) && r.overlay_setpoint == 2300);
+    jobs_before = jobs;
+    run_minutes(3); /* past 13:02 */
+    CHECK(jobs == jobs_before && session_zone(&gw.session, 11)->overlay);
+    run_minutes(1); /* 13:04: 21 C, the hold ends */
+    CHECK(a_job_within(jobs_before) && zone_write_taken(&r, 0x52, 0x7002) && r.setpoint == 2100);
+    CHECK(!((r.fields & TADO_OVERLAY) && r.overlay));
+    memset(&inst.timezone, 0, sizeof inst.timezone);
+}
+
+/* An Auto room with no device: a setpoint is refused, its Heat one stays. The
+ * time zone is set over the API, refused when it would need escaping. */
+static void auto_without_a_device_and_the_time_zone_setting(void)
+{
+    struct gateway_identity id = identity_in_auto();
+    start(&id);
+    run(3);
+    uint8_t empty = gateway_add_room(&gw, "Empty");
+    CHECK(gateway_set_auto(&gw, empty, true));
+    CHECK(!gateway_set_setpoint(&gw, empty, 2300) && gateway_room(&gw, empty)->setpoint == SESSION_DEFAULT_SETPOINT);
+    static char out[8192];
+    CHECK(web("POST", "/api/settings", "timezone=UTC0", out, sizeof out) == 200 && strcmp(gw.timezone, "UTC0") == 0);
+    CHECK(web("POST", "/api/settings", "timezone=a%22b", out, sizeof out) == 400 && strcmp(gw.timezone, "UTC0") == 0);
+    CHECK(web("GET", "/api/state", "", out, sizeof out) == 200 && strstr(out, "\"timezone\":\"UTC0\""));
+    gateway_set_timezone(&gw, "");
     memset(&inst.timezone, 0, sizeof inst.timezone);
 }
 
@@ -1748,6 +1815,9 @@ void run_gateway_tests(void)
     a_room_in_auto_waits_for_the_clock();
     a_room_in_auto_follows_its_schedule();
     a_schedule_comes_over_mqtt();
+    a_member_s_kind_reaches_the_session_when_its_serial_does();
+    a_hold_runs_on_over_a_block_of_the_same_temperature();
+    auto_without_a_device_and_the_time_zone_setting();
     the_next_change_counts_summer_time();
     a_valves_config_written_when_it_gets_a_room();
     a_boost_from_home_assistant();

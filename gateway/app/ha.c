@@ -1,4 +1,5 @@
 #include "ha.h"
+#include "schedule.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -414,11 +415,9 @@ size_t ha_zone_state(char *out, size_t cap, const struct tado_report *z, const s
         if (target->auto_mode && !target->off) {
             if (target->has_next) {
                 put_time(&o, "next_change", target->next_unix);
-                if (target->next_setpoint)
-                    put(&o, ",\"next_target\":\"%u.%u \xc2\xb0" "C\"", target->next_setpoint / 100u,
-                        target->next_setpoint % 100u / 10u);
-                else
-                    put(&o, ",\"next_target\":\"off\"");
+                char t[8];
+                schedule_degrees(t, target->next_setpoint);
+                put(&o, ",\"next_target\":\"%s%s\"", t, target->next_setpoint ? " \xc2\xb0" "C" : "");
             } else {
                 put(&o, ",\"next_change\":null,\"next_target\":\"none\"");
             }

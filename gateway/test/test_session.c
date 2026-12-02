@@ -945,7 +945,7 @@ static void a_thermostat_gets_its_circuit_schedule_and_reread(void)
 
     /* The re-read trigger, against freedo's: path, options, no payload. */
     size_t before = n_sent;
-    CHECK(session_write_config(&s, ru, TADO_DOC_THERMOSTAT, now));
+    CHECK(session_write_config(&s, ru, TADO_DOC_THERMOSTAT, now) == SESSION_CONFIG_SENT);
     CHECK(n_sent == before + 1 && memcmp(sent[before].tx.dst, ru, 8) == 0);
     struct lowpan_datagram fd, od;
     struct coap_msg f, o2;
@@ -1184,6 +1184,19 @@ static void forwards_a_zone_datagram_to_its_peer(void)
     to_peer(&s, OLD_BRIDGE, &m);
     CHECK(n_sent == 2 && memcmp(sent[1].tx.dst, joiner(), 8) == 0 && coap_of(1).code == COAP_CODE(2, 4));
     CHECK(reported.count == reports + 1);
+
+    /* Under the pairing key, which anyone may know, or from a device that is
+     * no member of ours: never forwarded to the peer. */
+    uint8_t packet[256];
+    m.mid = 0x0903;
+    size_t pn = peer_datagram(packet, PEER, &m);
+    struct link_event ev = rx_event(true, false, joiner(), packet, pn);
+    session_on_event(&s, &ev, now);
+    static const uint8_t stranger[8] = {0x77, 0x01, 0x02, 0x03, 0x04, 0xc5, 0x1b, 0x00};
+    ev = rx_event(false, false, stranger, packet, pn);
+    session_on_event(&s, &ev, now);
+    for (size_t i = 2; i < n_sent; i++)
+        CHECK(memcmp(sent[i].tx.dst, PEER, 8) != 0);
 }
 
 /* The forward queue: one hop per peer on the air; its author's repeat
@@ -1319,6 +1332,31 @@ static void answers_a_neighbor_solicitation_for_us_only(void)
     lowpan_link_local(PEER, other);
     n = neighbor_solicitation(ns, other);
     ev = rx_event(false, true, joiner(), ns, n);
+    session_on_event(&s, &ev, now);
+    CHECK(n_sent == 1);
+}
+
+/* The checksum is checked at any length: a solicitation with more options
+ * than 64 bytes is answered when sound and dropped when one byte is off. */
+static void checks_the_sum_of_a_long_neighbor_solicitation(void)
+{
+    static struct session s;
+    serving_zone11(&s, SESSION_DEFAULT_OVERLAY_MS);
+    uint8_t self[16], dev[16], ns[128];
+    lowpan_link_local(coordinator(), self);
+    lowpan_link_local(joiner(), dev);
+    size_t n = neighbor_solicitation(ns, self);
+    uint8_t group[16] = {0xff, 0x02, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x01, 0xff, self[13], self[14], self[15]};
+    uint8_t *msg = &ns[n - 40];
+    memset(&ns[n], 0, 40); /* five more 8-byte options of an unknown type 99 */
+    for (int k = 0; k < 5; k++)
+        ns[n + 8 * k] = 99, ns[n + 8 * k + 1] = 1;
+    icmp_sum(msg, 80, dev, group);
+    struct link_event ev = rx_event(false, true, joiner(), ns, n + 40);
+    session_on_event(&s, &ev, now);
+    CHECK(n_sent == 1);
+    msg[70] ^= 1;
+    ev = rx_event(false, true, joiner(), ns, n + 40);
     session_on_event(&s, &ev, now);
     CHECK(n_sent == 1);
 }
@@ -1989,6 +2027,7 @@ void run_session_tests(void)
     the_forward_queue_keeps_the_newest_and_puts_acks_first();
     answers_an_echo_request();
     answers_a_neighbor_solicitation_for_us_only();
+    checks_the_sum_of_a_long_neighbor_solicitation();
     a_zone_with_an_owner_and_a_member();
     answers_a_fragmented_report_with_204();
     a_pair_window_does_not_interrupt_serving();

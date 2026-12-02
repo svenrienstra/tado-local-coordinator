@@ -281,8 +281,11 @@ bool session_write_lock(struct session *s, const uint8_t device[8], uint32_t now
  * each. shape: the device's (a valve's carries 021a, 0149 and interface
  * module 112). The wall thermostat ignores a written document: it gets the
  * empty PUT that makes it read its config at once (tado_config_reread).
- * False when the device has no role (no document) or every slot is busy. */
-bool session_write_config(struct session *s, const uint8_t device[8], enum tado_doc_shape shape, uint32_t now_ms);
+ * SESSION_CONFIG_NONE when the device has no role (no document) or it does
+ * not fit one frame, SESSION_CONFIG_BUSY when every slot is busy. */
+enum session_config_write { SESSION_CONFIG_SENT, SESSION_CONFIG_BUSY, SESSION_CONFIG_NONE };
+enum session_config_write session_write_config(struct session *s, const uint8_t device[8], enum tado_doc_shape shape,
+                                               uint32_t now_ms);
 
 /* Restarts the device: POST d/reboot?id=<zone> (tado_reboot_request) on its
  * next sample, repeated until it ACKs. It joins again with its key. False

@@ -131,8 +131,10 @@ static void configure(struct gateway *g)
             if (!g->session.zones[i].used)
                 continue;
             /* A room in Auto waits for the clock: its schedule writes it then. */
+            /* A room in Auto: run_schedules wrote it, or the clock is not
+             * known yet and its schedule writes it then. */
             const struct gateway_room *r = gateway_room(g, g->session.zones[i].zone);
-            if (r && r->auto_mode && !r->off && !g->away && !r->sched_known)
+            if (r && r->auto_mode && !r->off && !g->away)
                 continue;
             session_restate_zone(&g->session, g->session.zones[i].zone, false, now(g));
         }
@@ -380,11 +382,14 @@ static void pump_configs(struct gateway *g)
             d->config_due = false; /* nothing to write, or no document: it reads one when it has a room */
             continue;
         }
-        if (!session_write_config(&g->session, d->eui, shape_of(d), now(g))) {
+        enum session_config_write w = session_write_config(&g->session, d->eui, shape_of(d), now(g));
+        if (w == SESSION_CONFIG_BUSY) {
             g->configs_after_ms = now(g) + 1000; /* every slot busy: again in a second, not every run */
             return;
         }
         d->config_due = false;
+        if (w == SESSION_CONFIG_NONE)
+            continue; /* no document for it: it reads one when it has a role */
         notice(g, thermostat ? "%s: asked to read its config again" : "%s: its config written to it", d->d.serial);
     }
 }
@@ -599,8 +604,10 @@ static struct gateway_device *known(struct gateway *g, const uint8_t eui[8], con
         learn_kind(d, now(g));
         d->dirty = true;
         fresh = true;
-        if (is_thermostat(d))
-            g->sync_due = true; /* the heat source, maybe: not from inside the session's callback */
+        /* Its kind decides a room's owner and a valve's peers, and a wall
+         * thermostat may be the heat source: sync, not from inside the
+         * session's callback. */
+        g->sync_due = true;
     }
     if (fresh)
         save_install(g);
@@ -934,6 +941,10 @@ bool gateway_set_setpoint(struct gateway *g, uint8_t zone, uint16_t centi)
         notice(g, "room %s: setpoint %u.%02u C, for when it is on again", r->name, centi / 100u, centi % 100u);
         return true;
     }
+    if (r->auto_mode && !g->away && !r->off && !z) {
+        notice(g, "room %s is in Auto with no device: no setpoint to hold", r->name);
+        return false; /* its Heat setpoint stays */
+    }
     if (r->auto_mode && !g->away && z) {
         /* In Auto a setpoint holds until the schedule's next change, as the
          * tado app's; the room's own (Heat) setpoint stays. */
@@ -1043,8 +1054,10 @@ static uint32_t unix_of(const struct tm *tm, struct schedule_point p, struct sch
 }
 
 /* A room in Auto whose block changed: the new block's temperature. A change
- * made in Auto (on the device or from Home Assistant) ends here, as tado's
- * "until the next change"; a boost runs on. Away and Off rooms only note it. */
+ * made in Auto (on the device or from Home Assistant) ends at the next block
+ * of another temperature, as tado's "until the next change" and as Home
+ * Assistant's next change shows; a boost runs on. Away and Off rooms only
+ * note it. */
 static void block_changed(struct gateway *g, struct gateway_room *r, bool first, uint16_t before)
 {
     if (!r->auto_mode || r->off || g->away)
@@ -1054,7 +1067,6 @@ static void block_changed(struct gateway *g, struct gateway_room *r, bool first,
         snprintf(t, sizeof t, "%u.%02u C", r->sched_setpoint / 100u, r->sched_setpoint % 100u);
     else
         snprintf(t, sizeof t, "off");
-    const struct session_zone *z = session_zone(&g->session, r->zone);
     bool boost = session_boost_left_ms(&g->session, r->zone, now(g)) > 0;
     if (first || boost) {
         /* The first block with the clock known, or a boost on: keep what
@@ -1063,8 +1075,8 @@ static void block_changed(struct gateway *g, struct gateway_room *r, bool first,
         notice(g, "room %s: schedule, %s%s", r->name, t, boost ? " after the boost" : "");
         return;
     }
-    if (before == r->sched_setpoint && !(z && z->overlay))
-        return; /* the same temperature, nothing over it: no wake-up for nothing */
+    if (before == r->sched_setpoint)
+        return; /* the same temperature: no change, a hold runs on to the next one */
     session_write_zone(&g->session, r->zone, now(g));
     notice(g, "room %s: schedule, %s", r->name, t);
 }
@@ -1254,7 +1266,7 @@ bool gateway_write_config(struct gateway *g, const uint8_t eui[8])
 {
     struct gateway_device *d = gateway_device(g, eui);
     if (!d || (!d->d.lockable && !is_sensor(d) && !is_thermostat(d)) ||
-        !session_write_config(&g->session, eui, shape_of(d), now(g)))
+        session_write_config(&g->session, eui, shape_of(d), now(g)) != SESSION_CONFIG_SENT)
         return false;
     notice(g, "%s: config %s%s", d->d.serial, is_thermostat(d) ? "to be read again" : "written to it",
            d->d.lockable ? " (it homes its motor)" : "");
