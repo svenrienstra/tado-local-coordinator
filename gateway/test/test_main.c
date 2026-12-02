@@ -397,6 +397,16 @@ static void test_reboot_as_freedo_builds_it(void)
     same_request(ours, tado_reboot_request(ours, sizeof ours, 11, f.mid, coord(), device()), &fd, &f);
 }
 
+/* The offline schedule trigger as freedo's BuildSchedFetchCoAP, but the token. */
+static void test_sched_fetch_as_freedo_builds_it(void)
+{
+    struct lowpan_datagram fd;
+    struct coap_msg f;
+    freedo_request("sched.fetch", &fd, &f);
+    uint8_t ours[MAC_UNICAST_MAX_PACKET];
+    same_request(ours, tado_sched_fetch(ours, sizeof ours, f.mid, coord(), device()), &fd, &f);
+}
+
 static void test_tado_zone_blocks_as_freedo_writes_them(void)
 {
     /* Away at an away temperature, away and off, and home again: target changes. */
@@ -745,6 +755,7 @@ int main(int argc, char **argv)
     check_lock_write("lock.off", false);
     test_config_write_as_freedo_builds_it();
     test_reboot_as_freedo_builds_it();
+    test_sched_fetch_as_freedo_builds_it();
     test_tado_documents_as_freedo_serves_them();
     test_tado_zone_documents_as_freedo_builds_them();
     test_tado_thermostat_module_ids();

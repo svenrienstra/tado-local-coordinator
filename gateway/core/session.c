@@ -105,6 +105,12 @@ void session_set_heat_source(struct session *s, const uint8_t eui[8])
 
 void session_set_flow_limit(struct session *s, uint8_t flow_limit_c) { s->flow_limit_c = flow_limit_c; }
 
+void session_set_utc_offset(struct session *s, bool known, int16_t minutes)
+{
+    s->has_utc_offset = known;
+    s->utc_offset_min = known ? minutes : 0;
+}
+
 bool session_set_zone_members(struct session *s, uint8_t zone, const struct tado_zone_member *members, size_t n)
 {
     if (n == 0 || n > SESSION_MAX_MEMBERS)
@@ -484,6 +490,13 @@ static size_t document_for(struct session *s, const uint8_t device[8], const str
         struct tado_zone_block b = block_of(s, z, now);
         return tado_zone_block(s->doc, sizeof s->doc, &b);
     }
+    /* The week, of the zone named or of the device's own. */
+    if (p->n == 3 && seg_is(p->seg[0], "d") && seg_is(p->seg[2], "sched"))
+        for (size_t i = 0; !z && i < SESSION_MAX_ZONES; i++)
+            if (s->zones[i].used && zone_has_member(&s->zones[i], device))
+                z = &s->zones[i], leaf = p->seg[2];
+    if (z && seg_is(leaf, "sched") && s->ops.schedule)
+        return s->ops.schedule(s->ops.ctx, z->zone, s->doc, sizeof s->doc);
     return 0;
 }
 
@@ -623,7 +636,7 @@ static bool write_acked(struct session_write *w, const uint8_t src[8], const str
     return true;
 }
 
-static const char *const WRITE_KIND[] = {"child lock", "config", "reboot"};
+static const char *const WRITE_KIND[] = {"child lock", "config", "reboot", "schedule fetch"};
 
 /* The device's slot of this kind, or a free one; NULL when all are busy. */
 static struct session_write *device_write(struct session *s, const uint8_t device[8], enum session_write_kind kind)
@@ -681,8 +694,9 @@ static size_t device_document(struct session *s, const uint8_t device[8], enum t
     uint16_t module = shape == TADO_DOC_VALVE        ? TADO_VALVE_MODULE
                       : shape == TADO_DOC_THERMOSTAT ? thermostat_module(s, device)
                                                      : 0;
-    struct tado_device_doc d = {.shape = shape, .home_id = s->home_id, .module = module, .roles = roles,
-                                .n_roles = n};
+    struct tado_device_doc d = {.shape = shape, .home_id = s->home_id, .module = module,
+                                .offline_schedule = s->ops.schedule != NULL, .has_utc_offset = s->has_utc_offset,
+                                .utc_offset_min = s->utc_offset_min, .roles = roles, .n_roles = n};
     return tado_device_document(s->doc, sizeof s->doc, &d);
 }
 
@@ -723,6 +737,18 @@ bool session_reboot(struct session *s, const uint8_t device[8], uint8_t zone, ui
     say(s, "reboot: asking %s to restart", eui_str(device, e));
     w->len = (uint8_t)tado_reboot_request(w->packet, sizeof w->packet, zone, write_to(s, w, device), s->coordinator,
                                           device);
+    write_start(s, w, now);
+    return true;
+}
+
+bool session_fetch_schedule(struct session *s, const uint8_t device[8], uint32_t now)
+{
+    struct session_write *w = device_write(s, device, SESSION_WRITE_SCHEDULE);
+    if (!w)
+        return false;
+    char e[17];
+    say(s, "schedule: asking %s to read its week again", eui_str(device, e));
+    w->len = (uint8_t)tado_sched_fetch(w->packet, sizeof w->packet, write_to(s, w, device), s->coordinator, device);
     write_start(s, w, now);
     return true;
 }
@@ -1105,8 +1131,8 @@ static void on_coap(struct session *s, const struct link_event *ev, const struct
         n = tado_content_answer(a->packet, sizeof a->packet, &m, d, s->coordinator, src);
     } else if (m.code == COAP_GET && (zone_leaf_is(&p, "sched") ||
                                       (p.n == 3 && seg_is(p.seg[0], "d") && seg_is(p.seg[2], "sched")))) {
-        /* A weekly schedule: the gateway holds none (Home Assistant schedules),
-         * and answers as freedo does without one: 2.03, keep yours. */
+        /* A week for no zone of ours: 2.03, keep yours, as freedo answers
+         * when it holds none. */
         say(s, "GET %s from %s: no schedule, answering 2.03", path, eui_str(src, e));
         a = answer_slot(s, now);
         n = tado_valid_answer(a->packet, sizeof a->packet, &m, d, s->coordinator, src);

@@ -42,6 +42,10 @@
 /* A thermostat that reports another interface module id than the one held is
  * asked to read its config again at most this often (freedo). */
 #define GATEWAY_MODULE_REREAD_MS (10u * 60000u)
+/* A room's devices read its changed week again once its changes stop for
+ * this long, so a burst of setpoint clicks costs them one read. */
+#define GATEWAY_WEEK_SETTLE_MS 30000u
+#define GATEWAY_WEEK_CHECK_MS  5000u
 /* A wall thermostat with no interface module id this long after it became
  * known is a problem in Home Assistant (in freedo #37 the report came 6 to 8
  * minutes after the join). */
@@ -138,6 +142,10 @@ struct gateway {
         bool module_reread;   /* asked to read its config again for a report unlike d.module */
         uint32_t module_reread_ms;
         uint32_t known_ms;    /* when its serial became known (or the gateway started) */
+        /* Its room's week to be read again (POST d/sched) at week_due_ms;
+         * week_asked: once since the start, after its first config read. */
+        bool week_due, week_asked;
+        uint32_t week_due_ms;
         struct ha_device d;   /* with its serial, "" until a request named it */
         uint32_t discovered;  /* entities whose discovery config went out */
     } devices[INSTALL_MAX_DEVICES];
@@ -163,7 +171,13 @@ struct gateway {
         bool sched_has_next;
         uint32_t sched_next_unix;
         uint16_t sched_next_setpoint;
+        /* The ETag of the week its devices hold for their offline program. */
+        bool week_known;
+        uint8_t week_etag[TADO_ETAG_LEN];
     } rooms[INSTALL_MAX_ROOMS];
+    uint32_t weeks_checked_ms;
+    bool has_utc_offset;      /* the home's offset from UTC now, which the devices run their week on */
+    int16_t utc_offset_min;
     uint32_t sched_minute;    /* the Unix minute the schedules were last looked at */
     char timezone[INSTALL_TIMEZONE_MAX + 1]; /* POSIX TZ of the home, which schedules run in; "" for UTC */
     char topic[96], payload[1536]; /* publishing scratch; a climate config is about 1.3 KB */

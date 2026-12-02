@@ -542,6 +542,12 @@ size_t tado_reboot_request(uint8_t *out, size_t cap, uint8_t zone, uint16_t mid,
     return bridge_request(out, cap, COAP_POST, "d/reboot", zone, NULL, 0, mid, coordinator, device);
 }
 
+size_t tado_sched_fetch(uint8_t *out, size_t cap, uint16_t mid, const uint8_t coordinator[8],
+                        const uint8_t device[8])
+{
+    return bridge_request(out, cap, COAP_POST, "d/sched", -1, NULL, 0, mid, coordinator, device);
+}
+
 size_t tado_lock_write(uint8_t *out, size_t cap, bool locked, uint16_t mid, const uint8_t coordinator[8],
                        const uint8_t device[8])
 {

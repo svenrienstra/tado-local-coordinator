@@ -681,6 +681,69 @@ static uint32_t session_unix(void *ctx)
     return g->ops.unix_time(g->ops.ctx);
 }
 
+/* --- the devices' own week ------------------------------------------------ */
+
+/* The week a room's devices run on their own after 25 minutes without the
+ * gateway: what the room does now, kept. In Auto its schedule, else all week
+ * its setpoint, its away temperature while away, or off. */
+static void device_week(const struct gateway *g, const struct gateway_room *r, struct schedule *w)
+{
+    if (!r->off && !g->away && r->auto_mode) {
+        *w = r->schedule;
+        return;
+    }
+    struct session_program p = program_of(r, g->away);
+    schedule_all_day(w, p.on ? p.setpoint : SCHEDULE_OFF);
+}
+
+static size_t session_schedule(void *ctx, uint8_t zone, uint8_t *out, size_t cap)
+{
+    struct gateway *g = ctx;
+    const struct gateway_room *r = gateway_room(g, zone);
+    if (!r)
+        return 0;
+    struct schedule w;
+    device_week(g, r, &w);
+    return schedule_device_document(&w, out, cap);
+}
+
+static void week_due(struct gateway *g, struct gateway_device *d)
+{
+    d->week_due = true;
+    d->week_due_ms = now(g) + GATEWAY_WEEK_SETTLE_MS;
+}
+
+/* A room whose week moved has its devices read it again, once its changes
+ * settle; a device the gateway has not asked since it started is asked once
+ * after its first config read (it may have just turned the program on). */
+static void watch_weeks(struct gateway *g)
+{
+    if (now(g) - g->weeks_checked_ms < GATEWAY_WEEK_CHECK_MS)
+        return;
+    g->weeks_checked_ms = now(g);
+    for (size_t i = 0; i < INSTALL_MAX_ROOMS; i++) {
+        struct gateway_room *r = &g->rooms[i];
+        if (!r->used)
+            continue;
+        uint8_t doc[SCHEDULE_DEVICE_MAX], tag[TADO_ETAG_LEN];
+        tado_etag(doc, session_schedule(g, r->zone, doc, sizeof doc), tag);
+        bool moved = r->week_known && memcmp(tag, r->week_etag, sizeof tag) != 0;
+        r->week_known = true;
+        memcpy(r->week_etag, tag, sizeof tag);
+        for (size_t k = 0; moved && k < INSTALL_MAX_DEVICES; k++)
+            if (g->devices[k].used && g->devices[k].zone == r->zone)
+                week_due(g, &g->devices[k]);
+    }
+    for (size_t i = 0; i < INSTALL_MAX_DEVICES; i++) {
+        struct gateway_device *d = &g->devices[i];
+        if (!d->used || !d->week_due || (int32_t)(now(g) - d->week_due_ms) < 0 || !d->zone)
+            continue;
+        if (!session_fetch_schedule(&g->session, d->eui, now(g)))
+            return; /* every slot busy: at the next check */
+        d->week_due = false;
+    }
+}
+
 static void session_program(void *ctx, uint8_t zone, struct session_program *out)
 {
     struct gateway *g = ctx;
@@ -702,6 +765,10 @@ static void session_request(void *ctx, const uint8_t device[8], uint8_t code, co
             notice(g, "%s %s waits for a room: put it in one on the setup page", d->d.serial,
                    eui_str(device, (char[17]){0}));
         d->waiting = !answered;
+        if (answered && d->zone && !d->week_asked) {
+            d->week_asked = true;
+            week_due(g, d);
+        }
     }
 }
 
@@ -843,6 +910,7 @@ void gateway_init(struct gateway *g, const struct gateway_identity *id, const st
                             .on_request = session_request,
                             .on_joined = session_joined,
                             .locked = session_locked,
+                            .schedule = session_schedule,
                             .module = session_module};
     session_init(&g->session, id->coordinator, id->network_key, &s, now(g));
     session_set_home(&g->session, id->home_id, SESSION_DEFAULT_OVERLAY_MS);
@@ -1106,6 +1174,27 @@ static void block_changed(struct gateway *g, struct gateway_room *r, bool first,
 
 /* Once a minute, and when forced: what each room's schedule has in force in
  * the home's local time, and when it next changes. Nothing without a clock. */
+/* The home's offset from UTC, served to the devices for their own week (they
+ * hold no DST rules): set when the clock is known, again at each DST change.
+ * The thermostat is asked to read it; the others take it at their hourly
+ * config read. */
+static void watch_utc_offset(struct gateway *g, time_t now_t, const struct tm *local)
+{
+    struct tm utc;
+    gmtime_r(&now_t, &utc);
+    int days = local->tm_year != utc.tm_year ? local->tm_year - utc.tm_year : local->tm_yday - utc.tm_yday;
+    int16_t offset = (int16_t)(days * 1440 + (local->tm_hour - utc.tm_hour) * 60 + local->tm_min - utc.tm_min);
+    if (g->has_utc_offset && offset == g->utc_offset_min)
+        return;
+    g->has_utc_offset = true;
+    g->utc_offset_min = offset;
+    session_set_utc_offset(&g->session, true, offset);
+    notice(g, "the devices' clock: UTC%+d min, for their own week", offset);
+    struct gateway_device *source = heat_source(g);
+    if (source)
+        source->config_due = true;
+}
+
 static void run_schedules(struct gateway *g, bool force)
 {
     uint32_t unix = g->ops.unix_time(g->ops.ctx);
@@ -1115,6 +1204,7 @@ static void run_schedules(struct gateway *g, bool force)
     time_t now_t = (time_t)unix;
     struct tm tm;
     localtime_r(&now_t, &tm);
+    watch_utc_offset(g, now_t, &tm);
     struct schedule_point p = {(uint8_t)((tm.tm_wday + 6) % 7), (uint16_t)(tm.tm_hour * 60 + tm.tm_min)};
     for (size_t i = 0; i < INSTALL_MAX_ROOMS; i++) {
         struct gateway_room *r = &g->rooms[i];
@@ -1502,6 +1592,7 @@ void gateway_run(struct gateway *g, uint32_t timeout_ms)
     pump_configs(g);
     watch_modules(g);
     run_schedules(g, false);
+    watch_weeks(g);
     session_tick(&g->session, now(g));
     watch_pairing(g);
     publish_dirty(g);

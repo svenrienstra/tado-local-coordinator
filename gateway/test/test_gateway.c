@@ -607,9 +607,12 @@ static void a_paired_device_waits_for_a_room_then_takes_it(void)
     CHECK(a_job_within(jobs_before) && jobs == jobs_before + 1);
     struct coap_msg answer;
     CHECK(radio_job_coap(network_key(), &answer));
+    /* The gateway's own week on (02b3), on the home's clock: UTC here. */
     static const struct tado_zone_role owner1 = {TADO_ROLE_OWNER, 1};
+    struct tado_device_doc sd = {.shape = TADO_DOC_SENSOR, .home_id = 4242, .offline_schedule = 1,
+                                 .has_utc_offset = true, .roles = &owner1, .n_roles = 1};
     uint8_t want[64];
-    size_t wn = tado_device_config(want, sizeof want, 4242, &owner1, 1);
+    size_t wn = tado_device_document(want, sizeof want, &sd);
     CHECK(answer.code == COAP_CODE(2, 5) && answer.mid == 0x3102);
     CHECK_BYTES(answer.payload, answer.payload_len, want, wn);
 
@@ -1045,7 +1048,7 @@ static void a_valves_config_written_when_it_gets_a_room(void)
     CHECK(radio_job_coap(network_key(), &w) && w.code == COAP_PUT && coap_path_is(&w, "d/config"));
     static const struct tado_zone_role owner1 = {TADO_ROLE_OWNER, 1};
     struct tado_device_doc v = {.shape = TADO_DOC_VALVE, .home_id = 4242, .module = TADO_VALVE_MODULE,
-                                .roles = &owner1, .n_roles = 1};
+                                .offline_schedule = 1, .has_utc_offset = true, .roles = &owner1, .n_roles = 1};
     uint8_t doc[64];
     size_t dn = tado_device_document(doc, sizeof doc, &v);
     CHECK(w.payload_len == dn + 11 && memcmp(w.payload, doc, dn) == 0);
@@ -1147,6 +1150,15 @@ static void a_wall_thermostat_becomes_the_heat_source(void)
  * and not left waiting; a report of 0 asks for the id by hand; its report of
  * 80 is learned, it is asked to read its config again, and the same GET now
  * gets the document with 015d = 80. */
+/* Whether the answer's payload holds these bytes (a TLV). */
+static bool holds(const struct coap_msg *a, const uint8_t *tlv, size_t n)
+{
+    for (size_t i = 0; i + n <= a->payload_len; i++)
+        if (memcmp(&a->payload[i], tlv, n) == 0)
+            return true;
+    return false;
+}
+
 static void a_moved_thermostat_keeps_its_id_and_gets_it_served(void)
 {
     struct gateway_identity id = identity_with_room(5000);
@@ -1200,11 +1212,29 @@ static void a_moved_thermostat_keeps_its_id_and_gets_it_served(void)
         answered = radio_job_coap_to(network_key(), ru, &a) && a.type == COAP_ACK && a.mid == 0x3b04;
     }
     CHECK(answered && a.code == COAP_CODE(2, 5));
-    static const uint8_t module80[] = {0x01, 0x5d, 0x02, 0x00, 0x50};
-    bool has = false;
-    for (size_t i = 0; i + sizeof module80 <= a.payload_len; i++)
-        has |= memcmp(&a.payload[i], module80, sizeof module80) == 0;
-    CHECK(has);
+    /* Its id, its own week on (02b3) and the home's clock (02b2, UTC here). */
+    static const uint8_t module80[] = {0x01, 0x5d, 0x02, 0x00, 0x50}, week_on[] = {0x02, 0xb3, 0x01, 0x01},
+                         utc[] = {0x02, 0xb2, 0x02, 0x00, 0x00};
+    CHECK(holds(&a, module80, sizeof module80) && holds(&a, week_on, sizeof week_on) && holds(&a, utc, sizeof utc));
+
+    /* A new time zone moves the home's offset: asked to read it, id kept. */
+    rereads = times_logged("RU1234567890: asked to read its config again");
+    CHECK(gateway_set_timezone(&gw, "CET-1CEST,M3.5.0,M10.5.0/3"));
+    run(2);
+    CHECK(logged("the devices' clock: UTC+60 min") &&
+          times_logged("RU1234567890: asked to read its config again") == rereads + 1);
+    get.mid = 0x3b05;
+    jobs_before = jobs;
+    coap_from(ru, &get, 0x14, 0x104);
+    answered = false;
+    for (int i = 0; i < 4 && !answered && a_job_within(jobs_before); i++) {
+        jobs_before = jobs;
+        answered = radio_job_coap_to(network_key(), ru, &a) && a.type == COAP_ACK && a.mid == 0x3b05;
+    }
+    static const uint8_t cet[] = {0x02, 0xb2, 0x02, 0x00, 0x3c};
+    CHECK(answered && a.code == COAP_CODE(2, 5) && holds(&a, module80, sizeof module80) && holds(&a, cet, sizeof cet));
+    CHECK(gateway_set_timezone(&gw, ""));
+    memset(&inst.timezone, 0, sizeof inst.timezone);
 
     /* A flow limit: 30-75 C or 0, kept in flash, and the thermostat is asked
      * to read its config again (its ETag moved), then gets it in c/1/config. */
@@ -1233,6 +1263,20 @@ static bool zone_write_taken(struct tado_report *r, uint8_t seq, uint32_t counte
         !tado_report_decode(write.payload, write.payload_len, r))
         return false;
     struct coap_msg ack = {.type = COAP_ACK, .code = COAP_CODE(2, 4), .mid = write.mid};
+    device_sends_coap(&ack, seq, counter);
+    run(1);
+    return true;
+}
+
+/* The radio sends a POST d/sched, the room's week to be read again; the
+ * device ACKs it. */
+static bool week_fetch_taken(uint8_t seq, uint32_t counter)
+{
+    struct coap_msg fetch;
+    if (!radio_job_coap(network_key(), &fetch) || fetch.code != COAP_POST || !coap_path_is(&fetch, "d/sched") ||
+        fetch.payload_len)
+        return false;
+    struct coap_msg ack = {.type = COAP_ACK, .code = COAP_CODE(2, 5), .mid = fetch.mid};
     device_sends_coap(&ack, seq, counter);
     run(1);
     return true;
@@ -1316,21 +1360,28 @@ static void a_room_in_auto_follows_its_schedule(void)
     run(100);
     CHECK(zone_write_taken(&r, 0x55, 0x7005));
 
-    /* Away: 13:08's 19.5 C is noted, not written. */
+    /* Away: 13:08's 19.5 C is noted, not written. The devices' own week is
+     * the away temperature now: once that settles they are asked to read it,
+     * and nothing else goes out. */
     gateway_set_away(&gw, true);
     run(100);
     CHECK(zone_write_taken(&r, 0x56, 0x7006));
     jobs_before = jobs;
+    for (int i = 0; i < 4000 && jobs == jobs_before; i++) /* the settle time and a check */
+        run(1);
+    CHECK(jobs == jobs_before + 1 && week_fetch_taken(0x57, 0x7007));
+    jobs_before = jobs;
     run_minutes(3);
     CHECK(jobs == jobs_before && gateway_room(&gw, 11)->sched_setpoint == 1950);
     /* Home again: the room heats to the block in force. */
+    jobs_before = jobs;
     gateway_set_away(&gw, false);
-    CHECK(a_job_within(jobs_before) && zone_write_taken(&r, 0x57, 0x7007) && r.setpoint == 1950);
+    CHECK(a_job_within(jobs_before) && zone_write_taken(&r, 0x58, 0x7008) && r.setpoint == 1950);
 
     /* Heat: its own 18 C again; Auto comes back after a restart. */
     jobs_before = jobs;
     gateway_command(&gw, "tado/zone/11/mode/set", "heat", 4, false);
-    CHECK(a_job_within(jobs_before) && zone_write_taken(&r, 0x58, 0x7008) && r.setpoint == 1800);
+    CHECK(a_job_within(jobs_before) && zone_write_taken(&r, 0x59, 0x7009) && r.setpoint == 1800);
     gateway_command(&gw, "tado/zone/11/mode/set", "auto", 4, false);
     run_past_save();
     restart_from_flash();
@@ -1493,6 +1544,116 @@ static void the_next_change_counts_summer_time(void)
     run(1);
     CHECK(gateway_room(&gw, 11)->sched_has_next && gateway_room(&gw, 11)->sched_next_unix == 1806296400u);
     gateway_set_timezone(&gw, "");
+    memset(&inst.timezone, 0, sizeof inst.timezone);
+}
+
+/* The device GETs a week (path under our home when it starts with "z/"),
+ * block 0 in 128 bytes, with etag when not NULL; *a is the answer. */
+static bool week_read(const char *path, const uint8_t *etag, uint16_t mid, uint8_t seq, uint32_t counter,
+                      struct coap_msg *a)
+{
+    char full[48];
+    if (path[0] == 'z')
+        snprintf(full, sizeof full, "h/%lu/%s", (unsigned long)gw.id.home_id, path);
+    else
+        snprintf(full, sizeof full, "%s", path);
+    struct coap_msg get = {.type = COAP_CON, .code = COAP_GET, .mid = mid};
+    if (etag)
+        coap_add_option(&get, COAP_OPT_ETAG, etag, TADO_ETAG_LEN);
+    coap_add_path(&get, full);
+    static const uint8_t block0 = 0x03;
+    coap_add_option(&get, COAP_OPT_BLOCK2, &block0, 1);
+    int before = jobs;
+    device_sends_coap(&get, seq, counter);
+    run(1);
+    return a_job_within(before) && radio_job_coap(network_key(), a) && a->mid == mid;
+}
+
+/* The answer is block 0 of the week the room's devices run on their own,
+ * under its ETag (tag). */
+static bool answers_week(const struct coap_msg *a, const struct schedule *week, uint8_t tag[TADO_ETAG_LEN])
+{
+    uint8_t doc[SCHEDULE_DEVICE_MAX];
+    size_t n = schedule_device_document(week, doc, sizeof doc);
+    tado_etag(doc, n, tag);
+    const struct coap_option *e = coap_find(a, COAP_OPT_ETAG);
+    size_t first = n < 64 ? n : 64;
+    return a->code == COAP_CODE(2, 5) && e && e->len == TADO_ETAG_LEN && memcmp(e->value, tag, TADO_ETAG_LEN) == 0 &&
+           a->payload_len == first && memcmp(a->payload, doc, first) == 0;
+}
+
+/* The devices' own week (02b3 on, h/<home>/z/<N>/sched): in Auto the room's
+ * schedule, else what it does now all week; their clock is the home's offset
+ * from UTC (02b2), DST included. A device is asked to read the week once
+ * after its first config read, and again when the week moves. */
+static void the_devices_hold_the_rooms_week(void)
+{
+    struct gateway_identity id = identity_in_auto();
+    start(&id);
+    run(3);
+    struct tado_report r;
+    CHECK(a_job_within(0) && zone_write_taken(&r, 0x50, 0x7000));
+    CHECK(logged("the devices' clock: UTC+60 min")); /* Amsterdam in November */
+
+    /* Auto: its schedule, on its zone's path and on its own. */
+    struct coap_msg a;
+    uint8_t tag[TADO_ETAG_LEN];
+    CHECK(week_read("z/11/sched", NULL, 0x3201, 0x51, 0x7001, &a) && answers_week(&a, &gateway_room(&gw, 11)->schedule, tag));
+    CHECK(week_read("d/SU9876543210/sched", NULL, 0x3202, 0x52, 0x7002, &a) &&
+          answers_week(&a, &gateway_room(&gw, 11)->schedule, tag));
+    /* It holds that one: 2.03, keep it. */
+    CHECK(week_read("z/11/sched", tag, 0x3203, 0x53, 0x7003, &a) && a.code == COAP_CODE(2, 3) && !a.payload_len);
+    /* A zone of no room of ours: 2.03 as before. */
+    CHECK(week_read("z/12/sched", NULL, 0x3204, 0x54, 0x7004, &a) && a.code == COAP_CODE(2, 3));
+
+    /* Its config turns the week on, on the home's clock; that first read
+     * also has it fetch the week once its changes settle, a later one not. */
+    int before = jobs;
+    struct coap_msg get = {.type = COAP_CON, .code = COAP_GET, .mid = 0x3205};
+    coap_add_path(&get, "d/SU9876543210/config");
+    device_sends_coap(&get, 0x55, 0x7005);
+    run(1);
+    static const struct tado_zone_role owner11 = {TADO_ROLE_OWNER, 11};
+    struct tado_device_doc sd = {.shape = TADO_DOC_SENSOR, .home_id = gw.id.home_id, .offline_schedule = 1,
+                                 .has_utc_offset = true, .utc_offset_min = 60, .roles = &owner11, .n_roles = 1};
+    uint8_t want[64];
+    size_t wn = tado_device_document(want, sizeof want, &sd);
+    CHECK(a_job_within(before) && radio_job_coap(network_key(), &a) && a.code == COAP_CODE(2, 5));
+    CHECK_BYTES(a.payload, a.payload_len, want, wn);
+    before = jobs;
+    for (int i = 0; i < 4000 && jobs == before; i++)
+        run(1);
+    CHECK(jobs == before + 1 && week_fetch_taken(0x56, 0x7006));
+    get.mid = 0x3206;
+    before = jobs;
+    device_sends_coap(&get, 0x57, 0x7007);
+    run_minutes(1);
+    CHECK(jobs == before + 1); /* its answer alone */
+
+    /* Heat: its own 18 C all week, and the devices are asked to read it. */
+    before = jobs;
+    gateway_command(&gw, "tado/zone/11/mode/set", "heat", 4, false);
+    CHECK(a_job_within(before) && zone_write_taken(&r, 0x58, 0x7008));
+    struct schedule heat;
+    schedule_all_day(&heat, 1800);
+    CHECK(week_read("z/11/sched", NULL, 0x3207, 0x59, 0x7009, &a) && answers_week(&a, &heat, tag));
+    before = jobs;
+    for (int i = 0; i < 4000 && jobs == before; i++)
+        run(1);
+    CHECK(jobs == before + 1 && week_fetch_taken(0x5a, 0x700a));
+    /* Off: off all week. */
+    gateway_set_off(&gw, 11, true);
+    struct schedule off;
+    schedule_all_day(&off, SCHEDULE_OFF);
+    before = jobs;
+    CHECK(a_job_within(before) && zone_write_taken(&r, 0x5b, 0x700b));
+    CHECK(week_read("z/11/sched", NULL, 0x3208, 0x5c, 0x700c, &a) && answers_week(&a, &off, tag));
+
+    /* Summer time: the devices' clock moves with it. */
+    struct tm t = {.tm_year = 127, .tm_mon = 2, .tm_mday = 28, .tm_hour = 1, .tm_min = 59, .tm_isdst = -1};
+    unix_base = (uint32_t)mktime(&t) - clock_ms / 1000u;
+    run_minutes(2);
+    CHECK(logged("the devices' clock: UTC+120 min"));
     memset(&inst.timezone, 0, sizeof inst.timezone);
 }
 
@@ -1881,6 +2042,7 @@ void run_gateway_tests(void)
     a_hold_runs_on_over_a_block_of_the_same_temperature();
     auto_without_a_device_and_the_time_zone_setting();
     the_next_change_counts_summer_time();
+    the_devices_hold_the_rooms_week();
     a_schedule_and_mode_over_the_page_api();
     a_valves_config_written_when_it_gets_a_room();
     a_boost_from_home_assistant();

@@ -273,6 +273,12 @@ size_t tado_lock_write(uint8_t *out, size_t cap, bool locked, uint16_t mid, cons
 size_t tado_config_write(uint8_t *out, size_t cap, const uint8_t *doc, size_t doc_len, uint16_t mid,
                          const uint8_t coordinator[8], const uint8_t device[8]);
 
+/* The offline schedule trigger, as freedo's BuildSchedFetchCoAP: an empty CON
+ * POST d/sched, Uri-Port ffff. A device with 02b3 = 1 reads its week
+ * (h/<home>/z/<N>/sched) again at its next report; it answers 2.05. */
+size_t tado_sched_fetch(uint8_t *out, size_t cap, uint16_t mid, const uint8_t coordinator[8],
+                        const uint8_t device[8]);
+
 /* CON POST d/reboot?id=<zone> from port 4005, Uri-Port ffff, no payload, as
  * freedo's BuildRebootCoAP: the device resets about 5 s later and joins
  * again with its stored key (freedo PROTOCOL.md). */

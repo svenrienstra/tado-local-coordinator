@@ -97,8 +97,33 @@ static void what_is_in_force_and_what_comes_next(void)
           at.minute == 10 * 60 && next == 2000);
 }
 
+/* The week as the devices read it, against freedo's encoder: same days
+ * share a program, an off block is 5 C and not on. */
+static void the_device_document_as_freedo_encodes_it(void)
+{
+    static const char week[] = "00:00=17,06:30=21,22:30=off;00:00=17,06:30=21,22:30=off;"
+                               "00:00=17,06:30=21,22:30=off;00:00=17,06:30=21,22:30=off;"
+                               "00:00=17,06:30=21,22:30=off;00:00=18,08:00=20.5;00:00=18,08:00=20.5";
+    struct schedule s;
+    CHECK(schedule_parse(week, strlen(week), &s));
+    uint8_t doc[SCHEDULE_DEVICE_MAX];
+    size_t n = schedule_device_document(&s, doc, sizeof doc);
+    CHECK_VEC(doc, n, "sched.week");
+    CHECK(schedule_device_document(&s, doc, n - 1) == 0);
+
+    /* Seven different days of six blocks fit SCHEDULE_DEVICE_MAX. */
+    for (size_t d = 0; d < SCHEDULE_DAYS; d++) {
+        s.day[d].n = SCHEDULE_DAY_BLOCKS;
+        for (size_t i = 0; i < SCHEDULE_DAY_BLOCKS; i++)
+            s.day[d].b[i] = (struct schedule_block){(uint16_t)(i ? 23 * 60 + 50 - (SCHEDULE_DAY_BLOCKS - i) : 0),
+                                                     (uint16_t)(2400 + d)};
+    }
+    CHECK(schedule_valid(&s) && schedule_device_document(&s, doc, sizeof doc) > 400);
+}
+
 void run_schedule_tests(void)
 {
+    the_device_document_as_freedo_encodes_it();
     the_text_form_round_trips();
     a_bad_text_is_refused();
     what_is_in_force_and_what_comes_next();

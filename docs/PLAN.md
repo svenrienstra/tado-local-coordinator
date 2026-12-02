@@ -694,10 +694,21 @@ rooms that heat only while the boiler runs (3.8).
   setup page; MQTT `schedule`/`schedule/set` and the HTTP API carry the same
   text form, for a Home Assistant integration later. On Living room a
   16 / 17 / 16 C week changed block at 16:24 and 16:27 local, each written
-  and confirmed by the wall thermostat on the minute. Not built: the
-  devices' own offline program (`z/N/sched` with `02b3`=1), so a device runs
-  the week when the gateway is down (freedo serves it; its 25-minute
-  fallback is not verified on a plant).
+  and confirmed by the wall thermostat on the minute.
+- **The devices' own week: built (2026-12-02), not yet seen on the air.**
+  Every device's `d/config` carries `02b3`=1 and the home's offset from UTC
+  (`02b2`, recomputed each minute, so DST moves it; the thermostat is asked
+  to read it, the others take it at their hourly read). The gateway serves
+  `h/<home>/z/<N>/sched` and `d/<serial>/sched` (freedo's nanopb week, one
+  program per set of equal days, an off block 5 C and not on, checked
+  against freedo's encoder), and asks a device to read it again (empty `POST
+  d/sched`) 30 s after the week moves, and once after the first config read
+  since the gateway started. The week is what the room does now: in Auto its
+  schedule, else all week its setpoint, its away temperature while away, or
+  off (the user's choice, 2026-12-02). After 25 minutes without answers a
+  device should run it. To verify on the plant: the `GET .../sched` in the
+  log after a fetch, then the gateway off for 30+ minutes across a block
+  change, starting with a valve or the sensor, not the thermostat.
 - **Virtual devices** (asked 2026-12-02): any Home Assistant temperature
   sensor as a room's measure, in place of a tado sensor. The gateway owns
   such a room itself (freedo's "coordinator as zone owner": the zone

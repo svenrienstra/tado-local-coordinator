@@ -98,6 +98,11 @@ struct session_ops {
     /* Optional. The interface module id (015d) the wall thermostat reported,
      * 0 for none: served in its d/config when tado_thermostat_module_ok. */
     uint16_t (*module)(void *ctx, const uint8_t device[8]);
+    /* Optional. The zone's week as the devices read it for their offline
+     * program (h/<home>/z/<N>/sched), 0 for none: a device then keeps the
+     * one it holds. Every device's d/config turns the program on (02b3 = 1):
+     * after 25 minutes without answers it runs that week on its own. */
+    size_t (*schedule)(void *ctx, uint8_t zone, uint8_t *out, size_t cap);
     /* Optional. Whether the device's child lock is on; NULL: never. */
     bool (*locked)(void *ctx, const uint8_t device[8]);
     /* Optional. A report a device PUT or POSTed (d/<serial>/sen,
@@ -173,6 +178,8 @@ struct session {
     bool has_heat_source;           /* the wall thermostat, heat source of circuit 1 */
     uint8_t heat_source[8];
     uint8_t flow_limit_c;           /* circuit 1's, 0 for none */
+    bool has_utc_offset;            /* 02b2 in the devices' d/config */
+    int16_t utc_offset_min;
     struct session_zone zones[SESSION_MAX_ZONES];
     struct session_answer answers[SESSION_MAX_ANSWERS];
     /* Zone-plane datagrams a device addressed to a peer, forwarded unchanged
@@ -191,10 +198,15 @@ struct session {
         uint8_t packet[SESSION_MAX_PACKET];
     } hops[SESSION_MAX_HOPS];
     uint32_t hop_order;
-    /* PUT d/lock, d/config and POST d/reboot, one slot per device and kind; a slot is free
+    /* PUT d/lock, d/config and POST d/reboot and d/sched, one slot per device and kind; a slot is free
      * when it is not writing and has no frame on the CC1312. */
     struct session_device_write {
-        enum session_write_kind { SESSION_WRITE_LOCK, SESSION_WRITE_CONFIG, SESSION_WRITE_REBOOT } kind;
+        enum session_write_kind {
+            SESSION_WRITE_LOCK,
+            SESSION_WRITE_CONFIG,
+            SESSION_WRITE_REBOOT,
+            SESSION_WRITE_SCHEDULE
+        } kind;
         struct session_write w;
     } device_writes[SESSION_MAX_DEVICE_WRITES];
     uint8_t doc[SESSION_MAX_DOCUMENT]; /* the document a GET is answered from */
@@ -243,6 +255,13 @@ void session_set_heat_source(struct session *s, const uint8_t eui[8]);
  * once on session_write_config. */
 void session_set_flow_limit(struct session *s, uint8_t flow_limit_c);
 
+/* The home's offset from UTC in minutes, served as 02b2 in every device's
+ * d/config: the devices run their offline week on UTC plus this, and hold no
+ * DST rules of their own (freedo PROTOCOL.md). known false leaves it out. A
+ * device takes a new one at its next config read (a valve hourly), the
+ * thermostat at once on session_write_config. */
+void session_set_utc_offset(struct session *s, bool known, int16_t minutes);
+
 
 /* The zone's members, its owner first (1..SESSION_MAX_MEMBERS). The owner
  * measures, reports the zone and takes its writes, with role 0x0d in its
@@ -285,6 +304,11 @@ bool session_write_lock(struct session *s, const uint8_t device[8], uint32_t now
 enum session_config_write { SESSION_CONFIG_SENT, SESSION_CONFIG_BUSY, SESSION_CONFIG_NONE };
 enum session_config_write session_write_config(struct session *s, const uint8_t device[8], enum tado_doc_shape shape,
                                                uint32_t now_ms);
+
+/* Asks the device to read its zone's week again (POST d/sched,
+ * tado_sched_fetch) on its next sample, repeated until it ACKs. False when
+ * every slot is busy. */
+bool session_fetch_schedule(struct session *s, const uint8_t device[8], uint32_t now_ms);
 
 /* Restarts the device: POST d/reboot?id=<zone> (tado_reboot_request) on its
  * next sample, repeated until it ACKs. It joins again with its key. False

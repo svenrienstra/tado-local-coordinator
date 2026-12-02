@@ -132,6 +132,28 @@ func main() {
 	// The wall thermostat's re-read trigger: an empty PUT d/config.
 	put("config.reread", must(tado.BuildConfigRereadCoAP(0x0c0c, []byte{0x0c}, coordEUI, joinerEUI)))
 
+	// The offline schedule trigger (an empty POST d/sched) and a week as the
+	// devices read it on h/<home>/z/<N>/sched: workdays 17, 21 from 06:30,
+	// off from 22:30; the weekend 18, 20.5 from 08:00. An off block carries
+	// 5 C, as freedo's fallback.
+	put("sched.fetch", must(tado.BuildSchedFetchCoAP(0x0d0d, []byte{0x0d}, coordEUI, joinerEUI)))
+	week := tado.EncodeSchedulePrograms([]tado.ScheduleProgram{
+		{DayMask: 0x1f, Entries: []tado.ScheduleEntry{
+			{Minute: 0, SetpointCenti: 1700, Enabled: true},
+			{Minute: 6*60 + 30, SetpointCenti: 2100, Enabled: true},
+			{Minute: 22*60 + 30, SetpointCenti: 500, Enabled: false}}},
+		{DayMask: 0x60, Entries: []tado.ScheduleEntry{
+			{Minute: 0, SetpointCenti: 1800, Enabled: true},
+			{Minute: 8 * 60, SetpointCenti: 2050, Enabled: true}}},
+	})
+	if programs, err := tado.DecodeSchedule(week); err != nil || len(programs) != 2 {
+		panic(err)
+	}
+	wh := fnv.New64a()
+	wh.Write(week)
+	put("sched.week", week)
+	put("sched.week_etag", wh.Sum(nil))
+
 	thermostatDocuments()
 	thermostatMemberDocuments()
 }

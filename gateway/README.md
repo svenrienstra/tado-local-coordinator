@@ -166,6 +166,13 @@ next change and its temperature as sensors. The week travels as text,
 retained, and `.../schedule/set`). Schedules are kept in flash apart from the
 rest, written only when one changes.
 
+The devices hold a copy for when the gateway is down: after 25 minutes
+without it they run the week on their own, on the home's offset from UTC,
+which the gateway serves them and moves at DST. The copy is what the room
+does now: in Auto its schedule, else all week its setpoint, its away
+temperature while away, or off. A device is asked to read it again 30 s
+after it changes.
+
 Home or Away (top of the page, or the Away switch in Home Assistant) is for
 the whole home: in away each room follows its away temperature (the moon
 button; empty means off in away). The bolt button boosts a room to 25 °C
