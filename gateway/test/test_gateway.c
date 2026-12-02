@@ -295,16 +295,18 @@ static void device_sends_coap(const struct coap_msg *m, uint8_t seq, uint32_t co
 
 /* The CoAP message in the radio's last job, opened under key as the device
  * would; its options point into a static scratch. */
-static bool radio_job_coap(const uint8_t *key, struct coap_msg *m)
+static bool radio_job_coap_to(const uint8_t *key, const uint8_t *dst, struct coap_msg *m)
 {
     static uint8_t scratch[MAC_MAX_FRAME];
     struct mac_data md;
     struct lowpan_datagram d;
     *m = (struct coap_msg){0};
     return mac_open_data(job_frame, job_len, key, scratch, &md) &&
-           lowpan_parse(md.packet, md.packet_len, coordinator(), device(), &d) &&
+           lowpan_parse(md.packet, md.packet_len, coordinator(), dst, &d) &&
            coap_decode(d.payload, d.payload_len, m);
 }
+
+static bool radio_job_coap(const uint8_t *key, struct coap_msg *m) { return radio_job_coap_to(key, device(), m); }
 
 /* --- tests ------------------------------------------------------------------ */
 
@@ -1122,6 +1124,67 @@ static void a_wall_thermostat_becomes_the_heat_source(void)
     CHECK(gw.session.has_heat_source && memcmp(gw.session.heat_source, ru, 8) == 0);
 }
 
+/* The move as it will run: the thermostat joins holding the tado cloud's
+ * config, which carries its interface module id. Its d/config GET with that
+ * ETag gets 2.03 (a 2.05 would erase the id), it is still known by its serial
+ * and not left waiting; a report of 0 asks for the id by hand; its report of
+ * 80 is learned, it is asked to read its config again, and the same GET now
+ * gets the document with 015d = 80. */
+static void a_moved_thermostat_keeps_its_id_and_gets_it_served(void)
+{
+    struct gateway_identity id = identity_with_room(5000);
+    start(&id);
+    run(3);
+    device_takes_restate(0x50, 0x7000);
+    uint8_t ru[8];
+    memcpy(ru, device(), 8);
+    ru[0] ^= 0x30;
+    static const uint8_t cloud_tag[] = {0xc1, 0x0d, 0x5e, 0x7a}, block0 = 0x02;
+    struct coap_msg get = {.type = COAP_CON, .code = COAP_GET, .mid = 0x3b01};
+    coap_add_path(&get, "d/RU1234567890/config");
+    coap_add_option(&get, COAP_OPT_ETAG, cloud_tag, sizeof cloud_tag);
+    coap_add_option(&get, COAP_OPT_BLOCK2, &block0, 1);
+    int jobs_before = jobs;
+    coap_from(ru, &get, 0x10, 0x100);
+    struct coap_msg a;
+    CHECK(a_job_within(jobs_before) && radio_job_coap_to(network_key(), ru, &a));
+    CHECK(a.code == COAP_CODE(2, 3) && a.payload_len == 0 && a.mid == 0x3b01);
+    struct gateway_device *d = gateway_device(&gw, ru);
+    CHECK(d && strcmp(d->d.serial, "RU1234567890") == 0 && !d->waiting && d->module == 0);
+
+    static const uint8_t codes0[] = {0x01, 0x5d, 0x01, 0x00};
+    struct coap_msg report = {.type = COAP_CON, .code = COAP_PUT, .mid = 0x3b02, .payload = codes0,
+                              .payload_len = sizeof codes0};
+    coap_add_path(&report, "h/4242/hvac/codes");
+    coap_from(ru, &report, 0x11, 0x101);
+    run(2);
+    CHECK(logged("reports boiler interface module 0, which drives no boiler: set its id on the setup page"));
+    CHECK(d->module == 0);
+
+    static const uint8_t codes80[] = {0x01, 0x5d, 0x01, 0x50};
+    report.mid = 0x3b03, report.payload = codes80, report.payload_len = sizeof codes80;
+    int rereads = times_logged("RU1234567890: asked to read its config again");
+    coap_from(ru, &report, 0x12, 0x102);
+    run(2);
+    CHECK(logged("boiler interface module 80 (ebus_a), kept and served") && d->module == 80);
+    CHECK(times_logged("RU1234567890: asked to read its config again") == rereads + 1);
+
+    get.mid = 0x3b04;
+    jobs_before = jobs;
+    coap_from(ru, &get, 0x13, 0x103);
+    bool answered = false; /* the re-read trigger may go out first */
+    for (int i = 0; i < 4 && !answered && a_job_within(jobs_before); i++) {
+        jobs_before = jobs;
+        answered = radio_job_coap_to(network_key(), ru, &a) && a.type == COAP_ACK && a.mid == 0x3b04;
+    }
+    CHECK(answered && a.code == COAP_CODE(2, 5));
+    static const uint8_t module80[] = {0x01, 0x5d, 0x02, 0x00, 0x50};
+    bool has = false;
+    for (size_t i = 0; i + sizeof module80 <= a.payload_len; i++)
+        has |= memcmp(&a.payload[i], module80, sizeof module80) == 0;
+    CHECK(has);
+}
+
 /* The sensor owns its room; a valve put in it follows: the valve gets its
  * config written with role 0x05, the zone document lists both, the room's
  * values stay the sensor's, and a full room takes no more. */
@@ -1499,6 +1562,7 @@ void run_gateway_tests(void)
     no_child_lock_on_a_sensor();
     a_valve_joins_the_sensors_room();
     a_wall_thermostat_becomes_the_heat_source();
+    a_moved_thermostat_keeps_its_id_and_gets_it_served();
     a_valves_config_written_when_it_gets_a_room();
     a_boost_from_home_assistant();
     a_room_whose_device_does_not_confirm_goes_unavailable();

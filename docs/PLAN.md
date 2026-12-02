@@ -555,44 +555,42 @@ for our address, as the bridge does (freedo `icmp.go`); after a restart the
 sensor sent us an Echo Request. And it can restart a device (`d/reboot`).
 
 **The wall thermostat's interface module id** (tag `015d`), from freedo issue
-#37 and freedo `PROTOCOL.md` ("interface module"). The id selects the boiler
-interface the thermostat runs; a full factory reset writes it to 0, and the
-thermostat then never drives the boiler. 112 (the valves' value) and `7fff`
-stop it as well. Our plant is a **Vaillant ecoTEC plus on eBUS**, the same as
-the issue's, where the id is **80 (`ebus_a`)**; freedo's table puts 0, 1, 5-9,
-83 and 200 in that family too, so the thermostat's own report decides.
+#37 and freedo `PROTOCOL.md` ("interface module", at `2f9b7fa`, from a static
+reading of the RU02 firmware, not confirmed on air). The id selects the
+boiler interface image the thermostat runs. It lives only in the
+thermostat's memory, only `d/config` writes it, and the thermostat does not
+detect the bus; the tado bridge never touches it, the cloud builds it into
+the document. Every `d/config` `2.05` erases the config store before it
+takes the body, so a body without `015d` deletes the id. A factory reset
+writes 0, and the thermostat then never drives the boiler; 200 (no module),
+202 (the stub), 112 (the valves' value) and `7fff` stop it as well. Our
+plant is a **Vaillant ecoTEC plus on eBUS**, the same as the issue's, where
+the id is **80 (`ebus_a`)** (83 is the other `ebus_a` image; 1, 5, 6, 7, 9
+are relay modules).
 - How a device leaves tado is not settled: the pairing reset (button or menu)
   did not make the sensor leave (it kept its old key, `SENSOR.md`); a factory
   reset on the device did, and on the thermostat a factory reset wipes the
-  id. If the thermostat, too, only leaves with a factory reset, its id is lost
-  on the move. Try the routes on a valve first (which make it leave and join
-  us; removing it in the tado app is untried); a valve cannot show whether
-  the id survives (0 reads as its 112).
-- So the id handling below comes before the thermostat moves: then even a
-  factory reset is recoverable (set 80, checked against `hvac/codes`). Keep
-  the tado bridge until the boiler runs from the gateway: re-running tado's
-  installation assistant restored the id in the issue.
+  id. Use the pairing reset; a factory reset is recoverable by setting 80 on
+  the setup page. Keep the tado bridge until the boiler runs from the
+  gateway: re-running tado's installation assistant restored the id in the
+  issue.
 - The thermostat has an installer menu of its own (tado installer manual for
-  the wired Smart Thermostat V3+, step 5: the button for 3 s, three times,
-  then the Config Menu ID, hot water control, save). The factory default is
-  Relay (R01); Vaillant eBus is **D07** (direct, hot water control, one
-  heating circuit) or D05 (with a VRC 430/470, no hot water control). That
-  is very likely the same choice `015d` carries, made on the device; how the
-  menu ids map to freedo's module ids (80, `ebus_a`) is not known. We never
-  send `015d`, so a value set there survives the gateway, and `hvac/codes`
-  reports it. Not known: whether the device applies it offline (the boiler
-  interface image was stored in the issue) or wants a download from the
-  cloud ("Configuration Download" icon). Before the move, read the current
-  Config Menu ID in that menu (leave without saving); after the move, set it
-  there first, then fall back to the gateway's id handling.
-- Learn the id from `h/<home>/hvac/codes`, keep it per device in flash (a new
-  install record), and serve it in the thermostat's `d/config` only when it is
-  known and in freedo's valid table; never send `015d` otherwise (a body
-  without it keeps the thermostat's own).
-- Set it on the setup page for a thermostat that lost it, with the same check;
-  a later `hvac/codes` report wins, with a warning. Warn on the page and in
-  Home Assistant when a thermostat has no id or no boiler report after some
-  minutes.
+  the wired Smart Thermostat V3+, step 5: Config Menu ID, factory default
+  Relay R01, Vaillant eBus D07 or D05). It does not open while the
+  thermostat is offline (2026-12-02): very likely a cloud round trip, so no
+  way to set or read the id here. How its ids map to `015d` is not known.
+- The gateway (built 2026-12-02): a `d/config` GET with an ETag (block 0)
+  from a thermostat whose id it does not hold gets `2.03` with that ETag and
+  the request's Block2, as freedo's `validAnswer`: the store and id stay,
+  and the report gate opens. A GET with no ETag gets the document without
+  `015d` (it holds no store worth keeping). The id is learned from
+  `hvac/codes` only while none is held, kept in flash and served; a report of
+  another id is kept out and the thermostat asked to read its config again,
+  at most every 10 min. Set by hand on the setup page or `POST
+  /api/devices/<eui>` `module=<id>` (`current=<held>` to replace one); 0,
+  200, 202, 112, `7fff` and unknown ids are refused.
+- Open: a warning in Home Assistant when a thermostat has no id or no boiler
+  report after some minutes (today the log and the setup page show it).
 - Answer a thermostat's `d/config` before it has a room: it holds back every
   report after `d/config`, `hvac/codes` included, until that is answered.
 - Serve the thermostat's shape of the document: no `021a`, no `0149`, `0158`
@@ -612,22 +610,6 @@ the issue's, where the id is **80 (`ebus_a`)**; freedo's table puts 0, 1, 5-9,
   demand, boiler code, module). Checked byte for byte against freedo's
   emulator (`golden/vectors.txt` `member.*`, `config.reread`). The move
   itself: `JOIN.md` "Moving the wall thermostat".
-- **Corrected (2026-12-02) from freedo's RU02 firmware reading** (`PROTOCOL.md`
-  "interface module", issue #37, at freedo `2f9b7fa`): every `d/config`
-  `2.05` erases the thermostat's config store before it takes the body, so a
-  body without `015d` deletes the id; only `d/config` writes it, and the
-  thermostat does not detect the bus. So: a thermostat whose id we do not
-  hold gets `2.03` with its own ETag for block 0 of a `d/config` GET that
-  carries one (it keeps its store and its report gate opens), the document
-  without `015d` only for a GET with no ETag. A report learns the id only
-  while none is held; another id is kept out and the thermostat asked to
-  read its config again (at most every 10 min). The id is set by hand on the
-  setup page or `POST /api/devices/<eui>` `module=<id>` (`current=<held>` to
-  replace one). The id table now follows freedo's: 1, 5, 6, 7, 9 are relay
-  modules, 0 and 200 no module, 202 the stub; none of 0, 200, 202, 112,
-  `7fff` is learned, served or set. The thermostat's installer menu does not
-  open offline (2026-12-02), so the Config Menu ID is no way back without
-  the cloud.
 - Hot water is not needed for our plant and stays out of the gateway for
   now; the zone document already builds a hot-water zone (checked against
   freedo), so it is mostly gateway work for whoever wants it later. Open: in

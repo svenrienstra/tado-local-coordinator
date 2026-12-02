@@ -793,9 +793,20 @@ static void a_thermostat_keeps_its_store_while_no_id_is_held(void)
         CHECK(n_sent == before + 1);
         struct coap_msg c = coap_of(n_sent - 1);
         const struct coap_option *tag = coap_find(&c, COAP_OPT_ETAG);
+        const struct coap_option *b2 = coap_find(&c, COAP_OPT_BLOCK2);
         CHECK(c.code == COAP_CODE(2, 3) && c.payload_len == 0);
+        CHECK(b2 && b2->len == 1 && b2->value[0] == 0x03); /* echoed, as freedo */
         CHECK(tag && tag->len == sizeof cloud_tag && memcmp(tag->value, cloud_tag, sizeof cloud_tag) == 0);
     }
+
+    /* A later block of a transfer with an ETag is no store to keep. */
+    struct coap_msg later = msg(COAP_CON, COAP_GET, 0x0703, "d/RU0000000001/config");
+    static const uint8_t block1 = 0x12;
+    coap_add_option(&later, COAP_OPT_ETAG, cloud_tag, sizeof cloud_tag);
+    coap_add_option(&later, COAP_OPT_BLOCK2, &block1, 1);
+    size_t sent = n_sent;
+    from_device(&s, ru, false, &later);
+    CHECK(n_sent == sent + 1 && coap_of(n_sent - 1).code == COAP_CODE(2, 5));
 
     /* With no ETag: the document, without 015d. */
     uint8_t doc[SESSION_MAX_DOCUMENT];

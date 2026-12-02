@@ -117,7 +117,8 @@ struct gateway {
         bool waiting;         /* asked for its config, which needs a room */
         bool config_due;      /* its config changed: to be written (or reread) when a slot is free */
         uint16_t module;      /* a wall thermostat's interface module id, held and served, 0: none */
-        uint16_t module_heard; /* the id it last reported, for one notice per change */
+        bool module_reported; /* module_heard holds the id it last reported, for one notice per change */
+        uint16_t module_heard;
         bool module_reread;   /* asked to read its config again for a report unlike module */
         uint32_t module_reread_ms;
         struct ha_device d;   /* with its serial, "" until a request named it */

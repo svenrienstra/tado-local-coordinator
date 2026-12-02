@@ -472,6 +472,9 @@ size_t tado_valid_answer(uint8_t *out, size_t cap, const struct coap_msg *reques
     const struct coap_option *etag = coap_find(request, COAP_OPT_ETAG);
     if (etag)
         coap_add_option(&m, COAP_OPT_ETAG, etag->value, etag->len);
+    const struct coap_option *b2 = coap_find(request, COAP_OPT_BLOCK2); /* echoed, as freedo's validAnswer */
+    if (b2)
+        coap_add_option(&m, COAP_OPT_BLOCK2, b2->value, b2->len);
     return datagram(out, cap, &m, from->dst_port, from->src_port, coordinator, device);
 }
 

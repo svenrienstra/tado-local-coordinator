@@ -654,9 +654,10 @@ static void session_request(void *ctx, const uint8_t device[8], uint8_t code, co
 static void heard_module(struct gateway *g, struct gateway_device *d, uint16_t module)
 {
     char e[17];
-    bool news = module != d->module_heard;
+    bool news = !d->module_reported || module != d->module_heard;
+    d->module_reported = true;
     d->module_heard = module;
-    if (module == d->module)
+    if (d->module && module == d->module)
         return;
     const char *family = tado_module_family(module);
     if (!d->module && tado_thermostat_module_ok(module)) {

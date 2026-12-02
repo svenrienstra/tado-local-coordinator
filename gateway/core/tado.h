@@ -240,8 +240,9 @@ size_t tado_empty_ack(uint8_t *out, size_t cap, const struct coap_msg *con, cons
 size_t tado_changed_answer(uint8_t *out, size_t cap, const struct coap_msg *request,
                            const struct lowpan_datagram *from, const uint8_t coordinator[8], const uint8_t device[8]);
 
-/* 2.03 with no body, echoing the request's ETag if it has one: freedo's
- * answer to a schedule read when it holds none for the device. */
+/* 2.03 with no body, echoing the request's ETag and Block2 if it has them:
+ * freedo's validAnswer, to a schedule read when it holds none for the device
+ * and to a wall thermostat's d/config while no interface module id is held. */
 size_t tado_valid_answer(uint8_t *out, size_t cap, const struct coap_msg *request,
                          const struct lowpan_datagram *from, const uint8_t coordinator[8], const uint8_t device[8]);
 
