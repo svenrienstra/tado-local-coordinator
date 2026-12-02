@@ -16,6 +16,9 @@
  *   settings: flags (bit 0 away), next_zone, stale_minutes u16[, flow_limit_c[, tz_len, tz]]
  *   room:     zone, setpoint u16, away_setpoint u16, name_len, name[, flags]
  *   device:   eui[8], zone, serial_len, serial[, flags[, module u16]]
+ * The rooms' schedules go in a blob of their own (install_encode_schedules),
+ * written only when one changes, not with every setpoint: the same version
+ * byte, a day record per room and day, the end record:
  *   day:      zone, day (0 Monday), n, n x (start minute u16, setpoint u16)
  * A later version may append fields to a record or add records: a decoder
  * skips what it does not know, so rooms and devices survive an update.
@@ -24,9 +27,8 @@
  * device's (bit 0: child lock on), after its serial, and after them a wall
  * thermostat's interface module id (0: not known). The settings' flow limit
  * (circuit 1, whole degrees C, 0: none) came after stale_minutes later. A
- * room's flag bit 1 is Auto (it follows its schedule), and its schedule is
- * one day record per day after the room's own record; a room without all
- * seven valid days gets one block all week at its setpoint. */
+ * room's flag bit 1 is Auto (it follows its schedule); a room without all
+ * seven valid days of schedule gets one block all week at its setpoint. */
 
 #define INSTALL_MAX_ROOMS   SESSION_MAX_ZONES
 #define INSTALL_MAX_DEVICES 16
@@ -47,8 +49,8 @@
 #define INSTALL_STALE_MINUTES_DEFAULT 30
 #define INSTALL_STALE_MINUTES_MAX     1440
 #define INSTALL_MAX_BLOB \
-    (1 + 8 + INSTALL_TIMEZONE_MAX + INSTALL_MAX_ROOMS * (9 + INSTALL_NAME_MAX) + INSTALL_MAX_DEVICES * (15 + INSTALL_SERIAL_MAX) + \
-     INSTALL_MAX_ROOMS * SCHEDULE_DAYS * (5 + 4 * SCHEDULE_DAY_BLOCKS) + 2)
+    (1 + 8 + INSTALL_TIMEZONE_MAX + INSTALL_MAX_ROOMS * (9 + INSTALL_NAME_MAX) + INSTALL_MAX_DEVICES * (15 + INSTALL_SERIAL_MAX) + 2)
+#define INSTALL_MAX_SCHEDULES_BLOB (1 + INSTALL_MAX_ROOMS * SCHEDULE_DAYS * (5 + 4 * SCHEDULE_DAY_BLOCKS) + 2)
 
 struct install_room {
     uint8_t zone;
@@ -93,6 +95,11 @@ bool install_flow_limit_ok(uint8_t c);
 
 /* Returns the length, 0 when it does not fit cap. */
 size_t install_encode(const struct install *in, uint8_t *out, size_t cap);
+size_t install_encode_schedules(const struct install *in, uint8_t *out, size_t cap);
+
+/* The schedules' blob into the rooms install_decode read: true when it was
+ * whole. A room it holds no valid week for keeps the all-week default. */
+bool install_decode_schedules(const uint8_t *blob, size_t len, struct install *in);
 
 /* No rooms and no devices, and the default settings: before the first save. */
 void install_empty(struct install *in);

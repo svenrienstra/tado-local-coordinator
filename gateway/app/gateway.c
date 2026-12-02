@@ -298,7 +298,6 @@ static void save_install(struct gateway *g)
         o->away_setpoint = r->away_setpoint;
         o->off = r->off;
         o->auto_mode = r->auto_mode;
-        o->schedule = r->schedule;
         memcpy(o->name, r->name, sizeof o->name);
     }
     for (size_t i = 0; i < INSTALL_MAX_DEVICES; i++) {
@@ -316,6 +315,21 @@ static void save_install(struct gateway *g)
     size_t n = install_encode(&in, blob, sizeof blob);
     if (n)
         g->ops.save_install(g->ops.ctx, blob, n);
+}
+
+/* The rooms' schedules, in a blob of their own: written only when one
+ * changes (or a room comes or goes), not with every setpoint. */
+static void save_schedules(struct gateway *g)
+{
+    static struct install in;
+    static uint8_t blob[INSTALL_MAX_SCHEDULES_BLOB];
+    memset(&in, 0, sizeof in);
+    for (size_t i = 0; i < INSTALL_MAX_ROOMS; i++)
+        if (g->rooms[i].used)
+            in.rooms[in.n_rooms++] = (struct install_room){.zone = g->rooms[i].zone, .schedule = g->rooms[i].schedule};
+    size_t n = install_encode_schedules(&in, blob, sizeof blob);
+    if (n && g->ops.save_schedules)
+        g->ops.save_schedules(g->ops.ctx, blob, n);
 }
 
 /* Serves each room that has a device as a zone with that device as owner, and
@@ -890,6 +904,7 @@ uint8_t gateway_add_room(struct gateway *g, const char *name)
     slot->dirty = true; /* its climate entity, for a setpoint before it has a device */
     strcpy(slot->name, name);
     save_install(g);
+    save_schedules(g);
     notice(g, "room %s added as zone %u", name, zone);
     return (uint8_t)zone;
 }
@@ -919,6 +934,7 @@ bool gateway_delete_room(struct gateway *g, uint8_t zone)
     r->used = false;
     configs_due(g, sync_session(g), 0, 0); /* the thermostat: a zone less */
     save_install(g);
+    save_schedules(g);
     return true;
 }
 
@@ -1154,7 +1170,7 @@ bool gateway_set_schedule(struct gateway *g, uint8_t zone, const struct schedule
         return true;
     r->schedule = *sched;
     r->dirty = true;
-    save_install(g);
+    save_schedules(g);
     publish_schedule(g, r);
     notice(g, "room %s: new schedule", r->name);
     run_schedules(g, true);

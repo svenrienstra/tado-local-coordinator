@@ -93,13 +93,21 @@ static bool load_identity(struct gateway_identity *id)
 /* Rooms and devices: a bad copy loses the rooms, not the devices' key. */
 static void load_install(struct install *in)
 {
-    static uint8_t blob[INSTALL_MAX_BLOB]; /* about 3 KB: off the main task's small stack */
+    static uint8_t blob[INSTALL_MAX_SCHEDULES_BLOB]; /* off the main task's small stack; fits both */
+    _Static_assert(INSTALL_MAX_SCHEDULES_BLOB >= INSTALL_MAX_BLOB, "the load buffer fits both blobs");
     size_t len = sizeof blob;
     esp_err_t err = nvs_get_blob(nvs, "inst", blob, &len);
     if (err == ESP_OK && !install_decode(blob, len, in))
         ESP_LOGE(TAG, "the rooms in NVS are damaged: starting without rooms and devices");
     else if (err != ESP_OK && err != ESP_ERR_NVS_NOT_FOUND)
         nvs_ok(err, "inst");
+    /* The schedules, into those rooms: a room without one heats to its setpoint. */
+    len = sizeof blob;
+    err = nvs_get_blob(nvs, "sched", blob, &len);
+    if (err == ESP_OK && !install_decode_schedules(blob, len, in))
+        ESP_LOGE(TAG, "the schedules in NVS are damaged: the rooms without one heat to their setpoint");
+    else if (err != ESP_OK && err != ESP_ERR_NVS_NOT_FOUND)
+        nvs_ok(err, "sched");
 }
 
 static void save_identity(const struct gateway_identity *id)
@@ -157,6 +165,12 @@ static void gw_save_channel(void *ctx, uint32_t khz)
 {
     (void)ctx;
     save(nvs_set_u32(nvs, "channel", khz), "channel");
+}
+
+static void gw_save_schedules(void *ctx, const uint8_t *blob, size_t len)
+{
+    (void)ctx;
+    save(nvs_set_blob(nvs, "sched", blob, len), "sched");
 }
 
 static void gw_save_install(void *ctx, const uint8_t *blob, size_t len)
@@ -517,7 +531,8 @@ void app_main(void)
                                            .publish = gw_publish,
                                            .save_counter_floor = gw_save_floor,
                                            .save_channel = gw_save_channel,
-                                           .save_install = gw_save_install};
+                                           .save_install = gw_save_install,
+                                           .save_schedules = gw_save_schedules};
     static const struct gwlink_ops link = {.write = link_write, .read = link_read, .now_ms = link_now};
     gateway_init(&gw, &id, &install, &ops, &link);
 

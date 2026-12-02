@@ -82,18 +82,6 @@ size_t install_encode(const struct install *in, uint8_t *out, size_t cap)
         w_bytes(&w, room->name, len);
         w_byte(&w, (room->off ? INSTALL_ROOM_OFF : 0) | (room->auto_mode ? INSTALL_ROOM_AUTO : 0));
         record_end(&w, r);
-        for (size_t d = 0; d < SCHEDULE_DAYS; d++) {
-            const struct schedule_day *day = &room->schedule.day[d];
-            r = record(&w, INSTALL_TAG_DAY);
-            w_byte(&w, room->zone);
-            w_byte(&w, (uint8_t)d);
-            w_byte(&w, day->n);
-            for (size_t i = 0; i < day->n && i < SCHEDULE_DAY_BLOCKS; i++) {
-                w_u16(&w, day->b[i].start);
-                w_u16(&w, day->b[i].setpoint);
-            }
-            record_end(&w, r);
-        }
     }
     for (size_t i = 0; i < in->n_devices; i++) {
         const struct install_device *d = &in->devices[i];
@@ -106,6 +94,29 @@ size_t install_encode(const struct install *in, uint8_t *out, size_t cap)
         w_byte(&w, d->locked ? INSTALL_DEVICE_LOCKED : 0);
         w_u16(&w, d->module);
         record_end(&w, r);
+    }
+    record(&w, INSTALL_TAG_END);
+    return w.full ? 0 : w.n;
+}
+
+size_t install_encode_schedules(const struct install *in, uint8_t *out, size_t cap)
+{
+    struct w w = {out, cap, 0, false};
+    w_byte(&w, INSTALL_VERSION);
+    for (size_t i = 0; i < in->n_rooms; i++) {
+        const struct install_room *room = &in->rooms[i];
+        for (size_t d = 0; d < SCHEDULE_DAYS; d++) {
+            const struct schedule_day *day = &room->schedule.day[d];
+            size_t r = record(&w, INSTALL_TAG_DAY);
+            w_byte(&w, room->zone);
+            w_byte(&w, (uint8_t)d);
+            w_byte(&w, day->n);
+            for (size_t b = 0; b < day->n && b < SCHEDULE_DAY_BLOCKS; b++) {
+                w_u16(&w, day->b[b].start);
+                w_u16(&w, day->b[b].setpoint);
+            }
+            record_end(&w, r);
+        }
     }
     record(&w, INSTALL_TAG_END);
     return w.full ? 0 : w.n;
@@ -125,11 +136,13 @@ static bool take_string(const uint8_t *v, size_t len, size_t *at, char *out, siz
 
 /* Each known record reads what it knows; bytes after that are a later
  * version's and are skipped, as are records of an unknown tag. */
-static bool decode(const uint8_t *blob, size_t len, struct install *in)
+/* need_settings: the installation's blob, which must hold them; the
+ * schedules' holds only day records. */
+static bool decode(const uint8_t *blob, size_t len, struct install *in, bool need_settings)
 {
     if (len < 1 || blob[0] != INSTALL_VERSION)
         return false;
-    bool settings = false;
+    bool settings = !need_settings;
     for (size_t at = 1; at + 2 <= len;) {
         uint8_t tag = blob[at], n = blob[at + 1];
         const uint8_t *v = &blob[at + 2];
@@ -226,15 +239,28 @@ void install_empty(struct install *in)
     in->stale_minutes = INSTALL_STALE_MINUTES_DEFAULT;
 }
 
+/* A room without a whole valid week heats to its setpoint all week. */
+static void default_schedules(struct install *in)
+{
+    for (size_t i = 0; i < in->n_rooms; i++)
+        if (!schedule_valid(&in->rooms[i].schedule))
+            schedule_all_day(&in->rooms[i].schedule, in->rooms[i].setpoint);
+}
+
 bool install_decode(const uint8_t *blob, size_t len, struct install *in)
 {
     memset(in, 0, sizeof *in);
-    if (decode(blob, len, in)) {
-        for (size_t i = 0; i < in->n_rooms; i++)
-            if (!schedule_valid(&in->rooms[i].schedule))
-                schedule_all_day(&in->rooms[i].schedule, in->rooms[i].setpoint);
+    if (decode(blob, len, in, true)) {
+        default_schedules(in);
         return true;
     }
     install_empty(in);
     return false;
+}
+
+bool install_decode_schedules(const uint8_t *blob, size_t len, struct install *in)
+{
+    bool whole = decode(blob, len, in, false);
+    default_schedules(in);
+    return whole;
 }

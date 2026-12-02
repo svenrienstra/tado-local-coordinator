@@ -72,6 +72,8 @@ struct gateway_ops {
     void (*save_channel)(void *ctx, uint32_t khz);
     /* The installation, encoded (install.h), whenever it changed. */
     void (*save_install)(void *ctx, const uint8_t *blob, size_t len);
+    /* The rooms' schedules (install_encode_schedules), whenever one changed. */
+    void (*save_schedules)(void *ctx, const uint8_t *blob, size_t len);
 };
 
 enum gateway_pair_state {
@@ -168,7 +170,8 @@ struct gateway {
 };
 
 /* A free-running millisecond clock comes in through link_ops.now_ms. */
-/* in: the rooms and devices saved last (save_install), read here only. */
+/* in: the rooms and devices saved last (save_install, with the schedules of
+ * save_schedules decoded into it), read here only. */
 void gateway_init(struct gateway *g, const struct gateway_identity *id, const struct install *in,
                   const struct gateway_ops *ops, const struct gwlink_ops *link_ops);
 

@@ -71,29 +71,40 @@ static void the_installation_survives_its_encoding(void)
         full.devices[i] = (struct install_device){.serial = "VA1234567890123"};
     size_t fn = install_encode(&full, blob, sizeof blob);
     CHECK(fn == INSTALL_MAX_BLOB);
+    static uint8_t sched[INSTALL_MAX_SCHEDULES_BLOB];
+    size_t sn = install_encode_schedules(&full, sched, sizeof sched);
+    CHECK(sn == INSTALL_MAX_SCHEDULES_BLOB);
     /* ... and comes back whole: every room's Auto and its schedule. */
     static struct install back;
     CHECK(install_decode(blob, fn, &back) && back.n_rooms == INSTALL_MAX_ROOMS);
+    CHECK(install_decode_schedules(sched, sn, &back));
     for (size_t i = 0; i < INSTALL_MAX_ROOMS; i++)
         CHECK(back.rooms[i].auto_mode && !back.rooms[i].off &&
               memcmp(&back.rooms[i].schedule, &full.rooms[i].schedule, sizeof full.rooms[i].schedule) == 0);
 }
 
-/* A room saved before schedules (no day records), or with a damaged day,
- * gets one block all week at its setpoint, and is not in Auto. */
+/* A room with no schedule saved, or a damaged one, gets one block all week
+ * at its setpoint, and is not in Auto. */
 static void a_room_without_a_schedule_gets_its_setpoint_all_week(void)
 {
     struct install in = {.stale_minutes = 30, .n_rooms = 1};
     in.rooms[0] = (struct install_room){.zone = 3, .setpoint = 1950, .name = "Living room"};
     schedule_all_day(&in.rooms[0].schedule, 2100);
-    in.rooms[0].schedule.day[4].b[0].start = 60; /* Friday not from midnight: invalid */
     uint8_t blob[INSTALL_MAX_BLOB];
     size_t n = install_encode(&in, blob, sizeof blob);
     static struct install out;
     CHECK(n > 0 && install_decode(blob, n, &out) && out.n_rooms == 1 && !out.rooms[0].auto_mode);
-    CHECK(schedule_valid(&out.rooms[0].schedule));
-    for (size_t d = 0; d < SCHEDULE_DAYS; d++)
+    for (size_t d = 0; d < SCHEDULE_DAYS; d++) /* no schedules' blob */
         CHECK(out.rooms[0].schedule.day[d].n == 1 && out.rooms[0].schedule.day[d].b[0].setpoint == 1950);
+
+    static uint8_t sched[INSTALL_MAX_SCHEDULES_BLOB];
+    size_t sn = install_encode_schedules(&in, sched, sizeof sched);
+    CHECK(install_decode_schedules(sched, sn, &out) && out.rooms[0].schedule.day[4].b[0].setpoint == 2100);
+    in.rooms[0].schedule.day[4].b[0].start = 60; /* Friday not from midnight: invalid */
+    sn = install_encode_schedules(&in, sched, sizeof sched);
+    CHECK(n > 0 && install_decode(blob, n, &out) && install_decode_schedules(sched, sn, &out));
+    CHECK(schedule_valid(&out.rooms[0].schedule) && out.rooms[0].schedule.day[0].b[0].setpoint == 1950);
+    CHECK(!install_decode_schedules(sched, sn - 1, &out)); /* cut short */
 }
 
 /* A later version's blob: an unknown record, a room record with a field

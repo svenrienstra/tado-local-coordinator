@@ -128,13 +128,27 @@ static void gw_save_install(void *ctx, const uint8_t *blob, size_t len)
     install_saves++;
 }
 
+/* The schedules' blob as flash keeps it, read back at a restart. */
+static uint8_t saved_schedules[INSTALL_MAX_SCHEDULES_BLOB];
+static size_t saved_schedules_len;
+static int schedule_saves;
+
+static void gw_save_schedules(void *ctx, const uint8_t *blob, size_t len)
+{
+    (void)ctx;
+    memcpy(saved_schedules, blob, len);
+    saved_schedules_len = len;
+    schedule_saves++;
+}
+
 static const struct gateway_ops OPS = {.log = gw_log,
                                        .rng = gw_rng,
                                        .unix_time = gw_unix,
                                        .publish = gw_publish,
                                        .save_counter_floor = gw_save_floor,
                                        .save_channel = gw_save_channel,
-                                       .save_install = gw_save_install};
+                                       .save_install = gw_save_install,
+                                       .save_schedules = gw_save_schedules};
 
 /* The last message on topic, or NULL. */
 static const char *last_on(const char *topic)
@@ -198,6 +212,8 @@ static void start(const struct gateway_identity *id)
     refuse_save = false;
     memset(&saved, 0, sizeof saved);
     install_saves = 0;
+    saved_schedules_len = 0;
+    schedule_saves = 0;
     rng_state = 7;
     fw_unsupported = false;
     clock_set = true;
@@ -225,6 +241,8 @@ static void restart_from_flash(void)
 {
     struct gateway_identity id = identity(saved_floor);
     inst = saved;
+    if (saved_schedules_len)
+        CHECK(install_decode_schedules(saved_schedules, saved_schedules_len, &inst));
     start(&id);
     run(3);
 }
@@ -1314,8 +1332,9 @@ static void a_room_in_auto_follows_its_schedule(void)
     gateway_command(&gw, "tado/zone/11/mode/set", "heat", 4, false);
     CHECK(a_job_within(jobs_before) && zone_write_taken(&r, 0x58, 0x7008) && r.setpoint == 1800);
     gateway_command(&gw, "tado/zone/11/mode/set", "auto", 4, false);
+    run_past_save();
     restart_from_flash();
-    CHECK(gateway_room(&gw, 11)->auto_mode && gateway_room(&gw, 11)->schedule.day[4].n == 4);
+    CHECK(gateway_room(&gw, 11)->auto_mode);
     CHECK(strcmp(gw.timezone, "CET-1CEST,M3.5.0,M10.5.0/3") == 0);
     memset(&inst.timezone, 0, sizeof inst.timezone);
 }
@@ -1405,6 +1424,14 @@ static void a_schedule_comes_over_mqtt(void)
     CHECK(strcmp(last_on("tado/zone/11/schedule"), WEEK) == 0);
     CHECK(a_job_within(jobs_before) && zone_write_taken(&r, 0x51, 0x7001) && r.setpoint == 2000);
     CHECK(strstr(last_on("tado/zone/11/state"), "\"next_target\":\"none\""));
+    /* Saved on its own at once, the installation not with it; it comes
+     * back at a restart. */
+    CHECK(schedule_saves == 1 && install_saves == 0);
+    saved = inst; /* the installation as flash held it from before */
+    restart_from_flash();
+    char text[SCHEDULE_TEXT_MAX];
+    size_t tn = schedule_format(&gateway_room(&gw, 11)->schedule, text, sizeof text);
+    CHECK(tn == strlen(WEEK) && memcmp(text, WEEK, tn) == 0);
     memset(&inst.timezone, 0, sizeof inst.timezone);
 }
 
