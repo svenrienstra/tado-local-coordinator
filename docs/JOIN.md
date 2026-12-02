@@ -195,8 +195,10 @@ bus, the tado bridge never touches the id, the tado cloud builds it into the
 document, and every full `d/config` answer (`2.05`) erases the thermostat's
 config store before it takes the body (freedo `PROTOCOL.md` "interface
 module", from the RU02 firmware, at freedo `2f9b7fa`). Its installer menu
-does not open while it is offline (tried 2026-12-02): the Config Menu ID is
-very likely a cloud round trip, so it is no way back here. The gateway
+does not open while it is offline, and does with the tado bridge back
+(2026-12-02: ours reads **D07**, Vaillant eBUS direct): the Config Menu ID
+is a cloud round trip, so it is no way back here. Its hot water control is
+not used on our plant and the gateway serves no hot water zone. The gateway
 therefore answers the thermostat's `d/config` `2.03` (keep yours) while it
 holds no id, learns the id from `hvac/codes`, and lets it be set by hand.
 
@@ -205,7 +207,8 @@ holds no id, learns the id from `hvac/codes`, and lets it be set by hand.
    (step 3). Keep the tado bridge until the boiler runs from the gateway: in
    issue #37, pairing back to tado and running its installation assistant
    restored the id.
-2. **Open the gateway's pair window**, then reset the thermostat's pairing as
+2. **Unplug the tado bridge** (it answers a joiner's beacon request), then
+   **open the gateway's pair window**, then reset the thermostat's pairing as
    tado describes it: the button for 3 s (two chain links), release, the
    button for 3 s again (spanner and screwdriver), step to the joined links
    with a small arrow, press. If it does not join (the sensor kept its old key

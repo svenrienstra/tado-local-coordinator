@@ -577,8 +577,9 @@ are relay modules).
 - The thermostat has an installer menu of its own (tado installer manual for
   the wired Smart Thermostat V3+, step 5: Config Menu ID, factory default
   Relay R01, Vaillant eBus D07 or D05). It does not open while the
-  thermostat is offline (2026-12-02): very likely a cloud round trip, so no
-  way to set or read the id here. How its ids map to `015d` is not known.
+  thermostat is offline and does with the tado bridge back (2026-12-02: ours
+  reads D07): a cloud round trip, so no way to set or read the id here. Hot
+  water control is not used on our plant: no hot water zone. How its ids map to `015d` is not known.
 - The gateway (built 2026-12-02): a `d/config` GET with an ETag (block 0)
   from a thermostat whose id it does not hold gets `2.03` with that ETag and
   the request's Block2, as freedo's `validAnswer`: the store and id stay,
