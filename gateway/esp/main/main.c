@@ -20,6 +20,7 @@
 #include "esp_netif.h"
 #include "esp_netif_sntp.h"
 #include "esp_random.h"
+#include "esp_system.h"
 #include "esp_timer.h"
 #include "esp_wifi.h"
 #include "freertos/FreeRTOS.h"
@@ -426,6 +427,28 @@ static void wifi_start(void)
 
 /* --- the gateway task ------------------------------------------------------- */
 
+/* Why this start: a crash or a watchdog shows here, a flash or power-on too. */
+static const char *reset_reason;
+
+static const char *reset_reason_name(esp_reset_reason_t r)
+{
+    switch (r) {
+    case ESP_RST_POWERON: return "power on";
+    case ESP_RST_EXT: return "external pin";
+    case ESP_RST_SW: return "software restart";
+    case ESP_RST_PANIC: return "panic (crash)";
+    case ESP_RST_INT_WDT: return "interrupt watchdog";
+    case ESP_RST_TASK_WDT: return "task watchdog";
+    case ESP_RST_WDT: return "other watchdog";
+    case ESP_RST_DEEPSLEEP: return "deep sleep";
+    case ESP_RST_BROWNOUT: return "brownout";
+    case ESP_RST_SDIO: return "sdio";
+    case ESP_RST_USB: return "usb (flash or console)";
+    case ESP_RST_JTAG: return "jtag";
+    default: return "unknown";
+    }
+}
+
 static void gateway_task(void *arg)
 {
     (void)arg;
@@ -448,12 +471,16 @@ static void gateway_task(void *arg)
             .heap_largest = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL),
             .stack_min_free = uxTaskGetStackHighWaterMark(NULL) * sizeof(StackType_t),
             .psram_free = heap_caps_get_free_size(MALLOC_CAP_SPIRAM),
+            .uptime_s = (uint32_t)(esp_timer_get_time() / 1000000),
+            .reset_reason = reset_reason,
         };
     }
 }
 
 void app_main(void)
 {
+    reset_reason = reset_reason_name(esp_reset_reason());
+    ESP_LOGI(TAG, "started: %s", reset_reason);
     esp_err_t err = nvs_flash_init();
     if (err != ESP_OK) {
         /* Not erased here: the partition holds the network key. */

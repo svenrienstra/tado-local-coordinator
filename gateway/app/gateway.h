@@ -119,6 +119,8 @@ struct gateway {
         uint32_t heap_free, heap_min_free, heap_largest; /* bytes */
         uint32_t stack_min_free;                         /* the gateway task's, bytes */
         uint32_t psram_free;
+        uint32_t uptime_s;
+        const char *reset_reason; /* why the platform last started, NULL: not known */
     } resources;
     bool save_pending;        /* setpoints changed and not yet saved */
     uint32_t save_due_ms;
