@@ -15,22 +15,30 @@
  *   POST /api/rooms                   name=<name>: a new room
  *   POST /api/home                    away=1|0: the whole home away or home
  *   POST /api/settings                stale_minutes=<n>: a room unconfirmed this
- *                                     long shows as unavailable (0: never)
+ *                                     long shows as unavailable (0: never);
+ *                                     flow_limit=<C>|0; timezone=<POSIX TZ>
  *   POST /api/rooms/<zone>            name=<name>: renames it;
- *                                     setpoint=<C>: sets its setpoint;
+ *                                     setpoint=<C>: sets its setpoint (in
+ *                                     Auto: until the schedule's next change);
  *                                     away_setpoint=<C>|off: in away;
  *                                     off=1|0: switches it off or on;
+ *                                     mode=auto|heat: its schedule or its own
+ *                                     setpoint (and on);
  *                                     boost=1|0: starts or ends its boost
+ *   GET  /api/rooms/<zone>/schedule   {"schedule": its week, schedule.h's form}
+ *   POST /api/rooms/<zone>/schedule   schedule=<week>: a new one
  *   POST /api/rooms/<zone>/delete     its devices go to no room
  *   POST /api/devices/<eui>           zone=<zone>: puts it in a room, 0: none;
  *                                     lock=1|0: a valve's child lock;
+ *                                     module=<id>[&current=<id>]: a wall
+ *                                     thermostat's boiler interface id;
  *                                     config=1: writes a valve its config;
  *                                     reboot=1: restarts the device
  *
  * Bodies are form-encoded (application/x-www-form-urlencoded); answers are
  * JSON, {"error": "..."} with a 4xx status when refused. */
 
-#define WEB_MAX_BODY 256
+#define WEB_MAX_BODY 2048 /* a room's week, form-encoded (":" "=" "," ";" as %xx), is the longest */
 
 /* Returns the HTTP status; the JSON answer is in out (NUL-terminated). */
 int web_handle(struct gateway *g, const char *method, const char *path, const char *body, size_t body_len,

@@ -615,7 +615,7 @@ static void a_paired_device_waits_for_a_room_then_takes_it(void)
 
     CHECK(web("GET", "/api/state", "", out, sizeof out) == 200);
     CHECK(strstr(out, "\"rooms\":[{\"zone\":1,\"name\":\"Living room\",\"setpoint\":1800,\"away_setpoint\":0,"
-                     "\"off\":false,\"boost_left\":0,\"owner\":\"0bb1cefa07c51b00\","
+                     "\"off\":false,\"auto\":false,\"boost_left\":0,\"owner\":\"0bb1cefa07c51b00\","
                      "\"state\":{\"mode\":\"heat\",\"target\":18.00,\"confirmed\":false}}]"));
     CHECK(strstr(out, "{\"eui\":\"0bb1cefa07c51b00\",\"serial\":\"SU9876543210\",\"zone\":1,\"waiting\":false,"));
     CHECK(strstr(out, "\"pair\":{\"state\":\"joined\",\"left\":0,\"joined\":\"0bb1cefa07c51b00\"}"));
@@ -1435,6 +1435,34 @@ static void a_schedule_comes_over_mqtt(void)
     memset(&inst.timezone, 0, sizeof inst.timezone);
 }
 
+/* The page's API for a room's week and mode: the week read and written in
+ * the text form (form-encoded), a bad one refused with the old kept; mode
+ * auto and heat, refused with off or as anything else. */
+static void a_schedule_and_mode_over_the_page_api(void)
+{
+    struct gateway_identity id = identity_in_auto();
+    start(&id);
+    run(3);
+    static char out[8192];
+    CHECK(web("GET", "/api/rooms/11/schedule", "", out, sizeof out) == 200 &&
+          strstr(out, "\"schedule\":\"00:00=17;00:00=17;00:00=17;00:00=17;00:00=18,13:02=21,13:05=19,13:08=19.5;"));
+    CHECK(web("GET", "/api/rooms/12/schedule", "", out, sizeof out) == 404);
+    CHECK(web("GET", "/api/rooms/11", "", out, sizeof out) == 404);
+    /* 00:00=20,06:30=off on Monday, 20 the rest of the week */
+    const char *week = "schedule=00%3A00%3D20%2C06%3A30%3Doff%3B00%3A00%3D20%3B00%3A00%3D20%3B00%3A00%3D20%3B"
+                       "00%3A00%3D20%3B00%3A00%3D20%3B00%3A00%3D20";
+    CHECK(web("POST", "/api/rooms/11/schedule", week, out, sizeof out) == 200);
+    CHECK(gateway_room(&gw, 11)->schedule.day[0].n == 2 && gateway_room(&gw, 11)->schedule.day[0].b[1].setpoint == 0);
+    CHECK(web("POST", "/api/rooms/11/schedule", "schedule=00%3A00%3D20", out, sizeof out) == 400);
+    CHECK(gateway_room(&gw, 11)->schedule.day[0].n == 2);
+    CHECK(web("POST", "/api/rooms/11", "mode=heat", out, sizeof out) == 200 && !gateway_room(&gw, 11)->auto_mode);
+    CHECK(web("POST", "/api/rooms/11", "mode=auto", out, sizeof out) == 200 && gateway_room(&gw, 11)->auto_mode);
+    CHECK(web("POST", "/api/rooms/11", "mode=cool", out, sizeof out) == 400);
+    CHECK(web("POST", "/api/rooms/11", "mode=heat&off=1", out, sizeof out) == 400 && gateway_room(&gw, 11)->auto_mode);
+    CHECK(web("GET", "/api/state", "", out, sizeof out) == 200 && strstr(out, "\"auto\":true"));
+    memset(&inst.timezone, 0, sizeof inst.timezone);
+}
+
 /* The next change is found by the calendar, in local time: from Saturday
  * 2027-03-27 noon (winter time) the next Monday 07:00 comes after the
  * switch to summer time on the Sunday, so it is 05:00 UTC, not 06:00. */
@@ -1842,6 +1870,7 @@ void run_gateway_tests(void)
     a_hold_runs_on_over_a_block_of_the_same_temperature();
     auto_without_a_device_and_the_time_zone_setting();
     the_next_change_counts_summer_time();
+    a_schedule_and_mode_over_the_page_api();
     a_valves_config_written_when_it_gets_a_room();
     a_boost_from_home_assistant();
     a_room_whose_device_does_not_confirm_goes_unavailable();

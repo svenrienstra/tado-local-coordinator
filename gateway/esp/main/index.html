@@ -81,6 +81,7 @@
   .dev .who b { font-size: 13px; white-space: nowrap; }
   .dev .who span { opacity: .8; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .setting input { width: 84px; }
+  .setting input#timezone { width: 250px; }
   .setpoint { display: inline-flex; align-items: center; gap: 2px; margin-top: 8px; border-radius: 999px; background: rgba(0,0,0,.10); align-self: flex-start; }
   .setpoint button { width: 28px; height: 28px; padding: 0; border: 0; border-radius: 50%; background: transparent; color: inherit; font-size: 18px; line-height: 1; }
   .setpoint button:hover { background: rgba(0,0,0,.12); }
@@ -114,6 +115,30 @@
   button { cursor: pointer; }
   button.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
   select { max-width: 150px; }
+  .modes { display: inline-flex; margin: 8px 0 0 6px; border-radius: 999px; background: rgba(0,0,0,.10); padding: 2px; vertical-align: top; }
+  .modes button { border: 0; border-radius: 999px; padding: 3px 10px; font-size: 12.5px; font-weight: 650; background: transparent; color: inherit; opacity: .75; }
+  .modes button.on { background: rgba(255,255,255,.55); opacity: 1; }
+  .controls-row { display: flex; flex-wrap: wrap; align-items: center; gap: 0 4px; }
+  dialog { border: 1px solid var(--line); border-radius: 18px; background: var(--panel); color: var(--text); padding: 0; width: min(760px, calc(100vw - 24px)); max-height: calc(100vh - 32px); }
+  dialog::backdrop { background: rgba(5,10,25,.55); }
+  .sched-head { display: flex; align-items: center; gap: 10px; padding: 14px 16px; border-bottom: 1px solid var(--line); }
+  .sched-head b { flex: 1; font-size: 17px; }
+  .sched-body { padding: 8px 16px 4px; overflow: auto; max-height: calc(100vh - 190px); }
+  .day { display: grid; grid-template-columns: 92px 1fr; gap: 6px 12px; padding: 10px 0; border-bottom: 1px solid var(--line); }
+  .day:last-child { border-bottom: 0; }
+  .day .name { font-weight: 650; padding-top: 6px; }
+  .timeline { grid-column: 2; display: flex; height: 10px; border-radius: 5px; overflow: hidden; background: var(--line); }
+  .timeline i { display: block; height: 100%; }
+  .blocks { grid-column: 2; display: flex; flex-wrap: wrap; gap: 6px; }
+  .block { display: inline-flex; align-items: center; gap: 4px; background: var(--panel2); border: 1px solid var(--line); border-radius: 12px; padding: 3px 4px 3px 6px; }
+  .block input { padding: 4px 6px; border-radius: 8px; }
+  .block input[type=time] { width: 92px; }
+  .block input.deg { width: 62px; }
+  .block button, .day .add-block { padding: 3px 8px; border-radius: 8px; }
+  .sched-foot { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 12px 16px; border-top: 1px solid var(--line); }
+  .sched-foot .spacer { flex: 1; }
+  .hint { color: var(--muted); font-size: 12.5px; padding: 2px 16px 0; }
+  @media (max-width: 520px) { .day { grid-template-columns: 1fr; } .timeline, .blocks { grid-column: 1; } .day .name { padding-top: 0; } }
   .error { color: var(--warn); font-size: 13.5px; margin-top: 8px; }
   .error:empty { display: none; }
 </style>
@@ -134,6 +159,7 @@
   <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z"/></symbol>
   <symbol id="i-power" viewBox="0 0 24 24"><path d="M12 3v9"/><path d="M6.3 6.3a8 8 0 1 0 11.4 0"/></symbol>
   <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></symbol>
+  <symbol id="i-cal" viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="15" rx="2"/><path d="M4 10h16M9 3v4M15 3v4"/></symbol>
   <symbol id="i-out" viewBox="0 0 24 24"><path d="M9 21H5V3h4M16 17l5-5-5-5M21 12H9"/></symbol>
 </svg>
 <main>
@@ -190,15 +216,30 @@
     <button type="submit">Save</button>
   </form>
 </main>
+<dialog id="sched">
+  <div class="sched-head"><svg><use href="#i-cal"/></svg><b id="sched-title">Schedule</b><button id="sched-close" title="Close">✕</button></div>
+  <div class="hint">Each day starts at 00:00; up to 6 blocks a day, each heats to its temperature until the next one. Empty temperature: off. In Auto the room follows this week; a change on the device or here holds until the next block.</div>
+  <div class="sched-body" id="sched-days"></div>
+  <div class="error" id="sched-error" style="padding: 0 16px"></div>
+  <div class="sched-foot">
+    <button id="copy-weekdays">Monday → Tue–Fri</button>
+    <button id="copy-all">Monday → every day</button>
+    <button id="copy-weekend">Saturday → Sunday</button>
+    <span class="spacer"></span>
+    <button id="sched-cancel">Cancel</button>
+    <button class="primary" id="sched-save">Save</button>
+  </div>
+</dialog>
 <script>
 "use strict";
 const $ = (id) => document.getElementById(id);
 const PAIR_WINDOW = 120;
 let state = null;
 const pending = {}, timers = {}; /* setpoints clicked but not sent yet, by zone */
-/* What the room's control starts from: at home its setpoint; away what it
- * heats to now (a setpoint set while away is held until changed). */
-const base = (r) => !r.off && state.away && r.state && r.state.target != null ? Math.round(r.state.target * 100) : r.setpoint;
+/* What the room's control starts from: at home its setpoint; away or in Auto
+ * what it heats to now (a setpoint set then is held: until changed away,
+ * until the schedule's next change in Auto). */
+const base = (r) => !r.off && (state.away || r.auto) && r.state && r.state.target != null ? Math.round(r.state.target * 100) : r.setpoint;
 const setpoint = (r) => pending[r.zone] ?? base(r);
 
 function el(tag, props, ...children) {
@@ -306,6 +347,7 @@ function roomTile(r) {
   if (d && s.stale) chips.append(chip("clock", `unconfirmed ${state.stale_minutes}+ min`));
   else if (d && s.confirmed === false) chips.append(chip("clock", "device not confirmed yet"));
   if (state.away && !r.off) chips.append(chip("moon", r.away_setpoint ? `away ${deg(r.away_setpoint / 100)}` : "off while away"));
+  else if (r.auto && !r.off && s.next_change) chips.append(chip("cal", `${when(s.next_change)} → ${s.next_target.replace(" °C", "°")}`));
 
   const rename = el("button", { title: "Rename" }, icon("edit"));
   rename.onclick = () => {
@@ -325,7 +367,9 @@ function roomTile(r) {
     const v = prompt("Temperature while away, in °C (empty: off)", r.away_setpoint ? String(r.away_setpoint / 100) : "");
     if (v !== null) act(`/api/rooms/${r.zone}`, { away_setpoint: v.trim() === "" ? "off" : v.trim().replace(",", ".") });
   };
-  tile.append(el("div", { className: "tools" }, power, boost, awayTemp, rename, del));
+  const sched = el("button", { title: "Schedule" }, icon("cal"));
+  sched.onclick = () => openSchedule(r);
+  tile.append(el("div", { className: "tools" }, power, boost, awayTemp, sched, rename, del));
 
   tile.append(bigTemp(d ? s.temperature : null));
   tile.append(el("div", { className: "room", textContent: r.name }));
@@ -342,7 +386,7 @@ function roomTile(r) {
    * out once they stop, on the 0.5 grid. */
   const shown = el("span");
   /* Off, the setpoint is kept for when the room is on again. */
-  const show = () => { shown.textContent = `${r.off ? "On at" : state.away ? "Hold" : "Set"} ${deg(setpoint(r) / 100)}`; };
+  const show = () => { shown.textContent = `${r.off ? "On at" : state.away || r.auto ? "Hold" : "Set"} ${deg(setpoint(r) / 100)}`; };
   const step = (dir) => {
     const c = setpoint(r); /* whole centi-degrees */
     const next = (dir > 0 ? Math.floor(c / 50) + 1 : Math.ceil(c / 50) - 1) * 50;
@@ -360,7 +404,15 @@ function roomTile(r) {
   down.onclick = () => step(-1);
   up.onclick = () => step(1);
   show();
-  tile.append(el("div", { className: "setpoint" }, down, shown, up));
+  /* Heat: its own setpoint; Auto: its schedule. Either switches it on. */
+  const mode = (name, auto) => {
+    const b = el("button", { textContent: name, className: !r.off && r.auto === auto ? "on" : "",
+      title: auto ? "Follow the schedule" : "Heat to its own setpoint" });
+    b.onclick = () => act(`/api/rooms/${r.zone}`, { mode: auto ? "auto" : "heat" });
+    return b;
+  };
+  tile.append(el("div", { className: "controls-row" }, el("div", { className: "setpoint" }, down, shown, up),
+    el("div", { className: "modes" }, mode("Heat", false), mode("Auto", true))));
 
   if (members.length) {
     const dev = el("div", { className: "dev" });
@@ -398,6 +450,121 @@ function deviceCard(d) {
       el("span", { textContent: deviceFacts(d.state || {}) })),
     el("div", { className: "controls" }, lockButton(d), moduleButton(d), roomSelect(d)));
 }
+
+/* An ISO time as the page's clock shows it: "22:00", or "Tue 06:30" when not today. */
+function when(iso) {
+  const t = new Date(iso), now = new Date();
+  const hm = t.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+  return t.toDateString() === now.toDateString() ? hm : `${t.toLocaleDateString([], { weekday: "short" })} ${hm}`;
+}
+
+/* --- the week editor ---------------------------------------------------- */
+/* The week in the gateway's text form: "00:00=17,06:30=21;..." Monday first. */
+const DAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
+const DAY_BLOCKS = 6;
+let editing = null; /* {zone, days: [[{t: "HH:MM", v: "21" | ""}]]} */
+
+function parseWeek(text) {
+  return text.split(";").map((day) => day.split(",").map((b) => {
+    const [t, v] = b.split("=");
+    return { t, v: v === "off" ? "" : v };
+  }));
+}
+
+function formatWeek(days) {
+  return days.map((d) => d.map((b) => `${b.t}=${b.v === "" ? "off" : b.v}`).join(",")).join(";");
+}
+
+/* A colour for a temperature: cool blue to warm orange, grey for off. */
+function tint(v) {
+  if (v === "") return "var(--none)";
+  const f = Math.min(1, Math.max(0, (parseFloat(v) - 15) / 8));
+  return `hsl(${210 - 185 * f} 75% ${62 - 6 * f}%)`;
+}
+
+const minutes = (t) => { const [h, m] = t.split(":").map(Number); return h * 60 + m; };
+
+function drawDay(i) {
+  const day = editing.days[i];
+  const bar = el("div", { className: "timeline" });
+  day.forEach((b, k) => {
+    const end = k + 1 < day.length ? minutes(day[k + 1].t) : 1440;
+    const w = Math.max(0, end - minutes(b.t));
+    bar.append(el("i", { style: `width:${(w / 1440) * 100}%;background:${tint(b.v)}`,
+      title: `${b.t} ${b.v === "" ? "off" : b.v + "°"}` }));
+  });
+  const blocks = el("div", { className: "blocks" });
+  day.forEach((b, k) => {
+    const time = el("input", { type: "time", value: b.t, disabled: k === 0, step: 60, title: k === 0 ? "Each day starts at 00:00" : "Start" });
+    time.onchange = () => { b.t = time.value || b.t; drawDays(); };
+    const v = el("input", { className: "deg", type: "number", min: 5, max: 25, step: 0.5, placeholder: "off", value: b.v, title: "°C, empty: off" });
+    v.onchange = () => { b.v = v.value.trim(); drawDays(); };
+    const del = el("button", { textContent: "✕", title: "Remove" });
+    del.onclick = () => { day.splice(k, 1); drawDays(); };
+    blocks.append(el("div", { className: "block" }, time, v, "°", k ? del : null));
+  });
+  if (day.length < DAY_BLOCKS) {
+    const add = el("button", { className: "add-block", textContent: "+ block" });
+    add.onclick = () => {
+      const last = minutes(day[day.length - 1].t);
+      const at = Math.min(1439, last + 60);
+      day.push({ t: `${String(Math.floor(at / 60)).padStart(2, "0")}:${String(at % 60).padStart(2, "0")}`, v: "18" });
+      drawDays();
+    };
+    blocks.append(add);
+  }
+  return el("div", { className: "day" }, el("div", { className: "name", textContent: DAYS[i] }), bar, blocks);
+}
+
+function drawDays() {
+  for (const d of editing.days) d.sort((a, b) => minutes(a.t) - minutes(b.t));
+  $("sched-days").replaceChildren(...editing.days.map((_, i) => drawDay(i)));
+}
+
+/* What is wrong with the week, or null. */
+function weekProblem(days) {
+  for (let i = 0; i < 7; i++) {
+    const d = days[i];
+    for (let k = 0; k < d.length; k++) {
+      if (k && minutes(d[k].t) <= minutes(d[k - 1].t)) return `${DAYS[i]}: two blocks start at ${d[k].t}`;
+      const v = d[k].v;
+      if (v !== "" && !(parseFloat(v) >= state.setpoint_min / 100 && parseFloat(v) <= state.setpoint_max / 100))
+        return `${DAYS[i]} ${d[k].t}: ${v}° is outside ${state.setpoint_min / 100}–${state.setpoint_max / 100}°`;
+    }
+  }
+  return null;
+}
+
+async function openSchedule(r) {
+  $("error").textContent = "";
+  const res = await fetch(`/api/rooms/${r.zone}/schedule`).catch((e) => e);
+  if (res instanceof Error || !res.ok) { $("error").textContent = "Could not read the schedule"; return; }
+  editing = { zone: r.zone, days: parseWeek((await res.json()).schedule) };
+  $("sched-title").textContent = `Schedule · ${r.name}${r.auto ? "" : " (in Heat: Auto follows it)"}`;
+  $("sched-error").textContent = "";
+  drawDays();
+  $("sched").showModal();
+}
+
+function copyDay(from, to) {
+  for (const i of to) editing.days[i] = editing.days[from].map((b) => ({ ...b }));
+  drawDays();
+}
+
+$("copy-weekdays").onclick = () => copyDay(0, [1, 2, 3, 4]);
+$("copy-all").onclick = () => copyDay(0, [1, 2, 3, 4, 5, 6]);
+$("copy-weekend").onclick = () => copyDay(5, [6]);
+$("sched-cancel").onclick = $("sched-close").onclick = () => $("sched").close();
+$("sched-save").onclick = async () => {
+  const problem = weekProblem(editing.days);
+  if (problem) { $("sched-error").textContent = problem; return; }
+  const r = await fetch(`/api/rooms/${editing.zone}/schedule`, { method: "POST", headers: { "X-Tado": "1" },
+    body: new URLSearchParams({ schedule: formatWeek(editing.days) }) }).catch((e) => e);
+  if (r instanceof Error) { $("sched-error").textContent = r.message; return; }
+  if (!r.ok) { $("sched-error").textContent = (await r.json().catch(() => ({}))).error || r.statusText; return; }
+  $("sched").close();
+  refresh();
+};
 
 function render() {
   document.body.classList.toggle("away", state.away);

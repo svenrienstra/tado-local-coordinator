@@ -6,6 +6,7 @@
 
 #include "hexstr.h"
 #include "out.h"
+#include "schedule.h"
 
 /* --- answers ---------------------------------------------------------------- */
 
@@ -77,9 +78,10 @@ static void put_state(struct gateway *g, struct out *o)
             continue;
         const struct gateway_device *owner = gateway_owner(g, r->zone);
         char oe[17];
-        put(o, "%s{\"zone\":%u,\"name\":\"%s\",\"setpoint\":%u,\"away_setpoint\":%u,\"off\":%s,\"boost_left\":%lu,"
+        put(o, "%s{\"zone\":%u,\"name\":\"%s\",\"setpoint\":%u,\"away_setpoint\":%u,\"off\":%s,\"auto\":%s,\"boost_left\":%lu,"
                "\"owner\":%s%s%s,\"state\":",
             first ? "" : ",", r->zone, r->name, r->setpoint, r->away_setpoint, r->off ? "true" : "false",
+            r->auto_mode ? "true" : "false",
             (unsigned long)gateway_boost_left(g, r->zone), owner ? "\"" : "", owner ? eui_str(owner->eui, oe) : "null",
             owner ? "\"" : "");
         if (!o->full)
@@ -180,7 +182,7 @@ static int range_error(struct out *o, const char *key)
     return answer(o, 400, error);
 }
 
-static int rooms(struct gateway *g, const char *rest, const char *body, size_t len, struct out *o)
+static int rooms(struct gateway *g, bool get, const char *rest, const char *body, size_t len, struct out *o)
 {
     char name[INSTALL_NAME_MAX + 2];
     enum web_field named = web_form(body, len, "name", name, sizeof name);
@@ -200,6 +202,26 @@ static int rooms(struct gateway *g, const char *rest, const char *body, size_t l
     if (zone == 0 || zone > 255 || (*end != '\0' && *end != '/') || !gateway_room(g, (uint8_t)zone))
         return answer(o, 404, "no such room");
     rest = end;
+    if (strcmp(rest, "/schedule") == 0) {
+        /* GET: the room's week; POST schedule=<week>: a new one. Both in
+         * schedule.h's text form. */
+        const struct gateway_room *r = gateway_room(g, (uint8_t)zone);
+        if (get) {
+            char text[SCHEDULE_TEXT_MAX];
+            if (!schedule_format(&r->schedule, text, sizeof text))
+                return answer(o, 500, "schedule does not fit");
+            put(o, "{\"schedule\":\"%s\"}", text);
+            return answer(o, 200, NULL);
+        }
+        static char text[SCHEDULE_TEXT_MAX + 1];
+        struct schedule sched;
+        if (web_form(body, len, "schedule", text, sizeof text) != WEB_FIELD_OK ||
+            !schedule_parse(text, strlen(text), &sched))
+            return answer(o, 400, "schedule: each day from 00:00, up to 6 blocks of HH:MM=degrees or off, days "
+                                  "separated by ;");
+        gateway_set_schedule(g, (uint8_t)zone, &sched);
+        return ok(o);
+    }
     if (strcmp(rest, "/delete") == 0) {
         gateway_delete_room(g, (uint8_t)zone);
     } else if (*rest == '\0') {
@@ -210,11 +232,20 @@ static int rooms(struct gateway *g, const char *rest, const char *body, size_t l
         enum web_field away = form_centi(body, len, "away_setpoint", true, &a);
         enum web_field boosting = form_flag(body, len, "boost", &boost);
         enum web_field switching = form_flag(body, len, "off", &off);
+        char mode[8];
+        enum web_field moded = web_form(body, len, "mode", mode, sizeof mode);
+        bool auto_mode = moded == WEB_FIELD_OK && strcmp(mode, "auto") == 0;
+        if (moded == WEB_FIELD_OK && !auto_mode && strcmp(mode, "heat") != 0)
+            moded = WEB_FIELD_BAD;
         if (named == WEB_FIELD_OK && !install_name_ok(name, strlen(name)))
             named = WEB_FIELD_BAD;
         if (named == WEB_FIELD_MISSING && setpoint == WEB_FIELD_MISSING && away == WEB_FIELD_MISSING &&
-            boosting == WEB_FIELD_MISSING && switching == WEB_FIELD_MISSING)
-            return answer(o, 400, "name, setpoint, away_setpoint, off or boost required");
+            boosting == WEB_FIELD_MISSING && switching == WEB_FIELD_MISSING && moded == WEB_FIELD_MISSING)
+            return answer(o, 400, "name, setpoint, away_setpoint, off, mode or boost required");
+        if (moded == WEB_FIELD_BAD)
+            return answer(o, 400, "mode: heat or auto");
+        if (moded == WEB_FIELD_OK && switching == WEB_FIELD_OK)
+            return answer(o, 400, "mode and off: one at a time");
         if (named == WEB_FIELD_BAD)
             return answer(o, 400, "bad name");
         if (setpoint == WEB_FIELD_BAD)
@@ -248,6 +279,8 @@ static int rooms(struct gateway *g, const char *rest, const char *body, size_t l
             gateway_set_away_setpoint(g, (uint8_t)zone, (uint16_t)a);
         if (switching == WEB_FIELD_OK)
             gateway_set_off(g, (uint8_t)zone, off);
+        if (moded == WEB_FIELD_OK)
+            gateway_set_auto(g, (uint8_t)zone, auto_mode);
     } else {
         return answer(o, 404, "not found");
     }
@@ -316,6 +349,10 @@ int web_handle(struct gateway *g, const char *method, const char *path, const ch
         put_state(g, &o);
         return answer(&o, 200, NULL);
     }
+    size_t plen = strlen(path);
+    bool schedule = plen > 9 && strcmp(path + plen - 9, "/schedule") == 0;
+    if (strncmp(path, "/api/rooms", 10) == 0 && (post || (get && schedule)))
+        return rooms(g, get, path + 10, body, body_len, &o);
     if (!post)
         return answer(&o, get ? 404 : 405, get ? "not found" : "method not allowed");
     if (strcmp(path, "/api/pair") == 0) {
@@ -350,8 +387,6 @@ int web_handle(struct gateway *g, const char *method, const char *path, const ch
         gateway_set_away(g, away);
         return ok(&o);
     }
-    if (strncmp(path, "/api/rooms", 10) == 0)
-        return rooms(g, path + 10, body, body_len, &o);
     if (strncmp(path, "/api/devices", 12) == 0)
         return devices(g, path + 12, body, body_len, &o);
     return answer(&o, 404, "not found");

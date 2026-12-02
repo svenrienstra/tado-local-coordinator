@@ -686,8 +686,18 @@ settings (heating curve, pump, anti-cycling) stay on its menu.
 ### M5 — Home Assistant polish  *(optional / later)*
 Pairing and device removal from Home Assistant, more device features (battery,
 window state, child lock), hot water (a room type, its Home Assistant entity,
-the thermostat's hot-water role), whether schedules should move into the gateway, and
+the thermostat's hot-water role), and
 rooms that heat only while the boiler runs (3.8).
+- **Schedules in the gateway: built (2026-12-02), run on hardware.** The
+  gateway is the scheduler (Auto mode on the room's climate entity), so a
+  room keeps its program without Home Assistant; the week editor is on the
+  setup page; MQTT `schedule`/`schedule/set` and the HTTP API carry the same
+  text form, for a Home Assistant integration later. On Living room a
+  16 / 17 / 16 C week changed block at 16:24 and 16:27 local, each written
+  and confirmed by the wall thermostat on the minute. Not built: the
+  devices' own offline program (`z/N/sched` with `02b3`=1), so a device runs
+  the week when the gateway is down (freedo serves it; its 25-minute
+  fallback is not verified on a plant).
 - **Virtual devices** (asked 2026-12-02): any Home Assistant temperature
   sensor as a room's measure, in place of a tado sensor. The gateway owns
   such a room itself (freedo's "coordinator as zone owner": the zone

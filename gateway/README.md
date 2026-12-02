@@ -150,6 +150,22 @@ in its next window, as one from Home Assistant's climate entity does
 (`tado/zone/<n>/setpoint/set`). The tile's status line shows what the device
 confirmed.
 
+**Schedules.** Each room has a weekly program: per day up to six blocks from
+00:00, each a temperature or off. Heat and Auto on the tile (and the climate
+entity's modes heat and auto, `tado/zone/<n>/mode/set`) choose between the
+room's own setpoint and its schedule; the calendar button opens the week
+editor, with copies Monday → Tuesday-Friday, Monday → every day and Saturday
+→ Sunday. The gateway runs the schedule itself, in the home's time zone
+(Settings, a POSIX TZ such as `CET-1CEST,M3.5.0,M10.5.0/3`), so it keeps
+running without Home Assistant. A setpoint set in Auto, on the tile, in Home
+Assistant or on the device, holds until the schedule's next change; a boost
+runs on over a block; Away and Off take precedence. Home Assistant shows the
+next change and its temperature as sensors. The week travels as text,
+`00:00=17,06:30=21,22:30=17;...` (Monday first), over HTTP
+(`GET`/`POST /api/rooms/<n>/schedule`) and MQTT (`tado/zone/<n>/schedule`,
+retained, and `.../schedule/set`). Schedules are kept in flash apart from the
+rest, written only when one changes.
+
 Home or Away (top of the page, or the Away switch in Home Assistant) is for
 the whole home: in away each room follows its away temperature (the moon
 button; empty means off in away). The bolt button boosts a room to 25 °C
