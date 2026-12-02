@@ -108,6 +108,7 @@ struct gateway {
     uint8_t next_zone;        /* where a new room's number is looked for */
     bool away;                /* the whole home */
     uint16_t stale_minutes;   /* a room unconfirmed this long shows as unavailable; 0: never */
+    uint8_t flow_limit_c;     /* circuit 1's flow limit, 0: none */
     bool save_pending;        /* setpoints changed and not yet saved */
     uint32_t save_due_ms;
 
@@ -206,6 +207,13 @@ bool gateway_boost(struct gateway *g, uint8_t zone, bool on);
  * shows as unavailable in Home Assistant (0: never, at most
  * INSTALL_STALE_MINUTES_MAX). False when out of range. */
 bool gateway_set_stale_minutes(struct gateway *g, uint16_t minutes);
+
+/* Circuit 1's flow limit: the maximum flow temperature the wall thermostat
+ * passes to the boiler, whole degrees C (TADO_FLOW_LIMIT_MIN_C to _MAX_C), 0
+ * for none (the boiler's own maximum). Kept in flash; the thermostat is asked
+ * to read its config again, and takes it with its circuit's. False when out
+ * of range. */
+bool gateway_set_flow_limit(struct gateway *g, uint8_t flow_limit_c);
 
 /* Seconds the room's boost has left, 0 when none runs. */
 uint32_t gateway_boost_left(struct gateway *g, uint8_t zone);

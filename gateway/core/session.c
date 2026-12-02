@@ -103,6 +103,8 @@ void session_set_heat_source(struct session *s, const uint8_t eui[8])
         memcpy(s->heat_source, eui, 8);
 }
 
+void session_set_flow_limit(struct session *s, uint8_t flow_limit_c) { s->flow_limit_c = flow_limit_c; }
+
 bool session_set_zone_members(struct session *s, uint8_t zone, const struct tado_zone_member *members, size_t n)
 {
     if (n == 0 || n > SESSION_MAX_MEMBERS)
@@ -448,10 +450,35 @@ static bool keeps_its_config(struct session *s, const uint8_t device[8], const s
     return (b2 ? coap_uint(b2) >> 4 : 0) == 0 && !thermostat_module(s, device);
 }
 
-static size_t document_for(struct session *s, const uint8_t device[8], const struct path *p, uint32_t now)
+/* What moves a wall thermostat's d/config ETag beside its document: circuit
+ * 1's flow limit, which it reads (c/1/config) only after a changed d/config
+ * (freedo flowETagInput). Appended to the document in s->doc, hashed, not
+ * served: the length with it, or doc_len when there is none or no room. */
+static size_t thermostat_etag_input(struct session *s, size_t doc_len)
 {
-    if (p->n == 3 && seg_is(p->seg[0], "d") && seg_is(p->seg[2], "config"))
-        return device_document(s, device, shape_of(p->seg[1]));
+    if (!s->flow_limit_c || doc_len + 6 > sizeof s->doc)
+        return doc_len;
+    uint8_t *x = &s->doc[doc_len];
+    x[0] = 0x20, x[1] = 0x40, x[2] = 2, x[3] = 0;
+    x[4] = (uint8_t)(s->flow_limit_c * 100u >> 8), x[5] = (uint8_t)(s->flow_limit_c * 100u);
+    return doc_len + 6;
+}
+
+/* *hashed: the length the ETag hashes (thermostat_etag_input). */
+static size_t document_for(struct session *s, const uint8_t device[8], const struct path *p, uint32_t now,
+                           size_t *hashed)
+{
+    *hashed = 0;
+    if (p->n == 3 && seg_is(p->seg[0], "d") && seg_is(p->seg[2], "config")) {
+        enum tado_doc_shape shape = shape_of(p->seg[1]);
+        size_t n = device_document(s, device, shape);
+        if (n && shape == TADO_DOC_THERMOSTAT)
+            *hashed = thermostat_etag_input(s, n);
+        return n;
+    }
+    if (p->n == 5 && seg_is(p->seg[0], "h") && seg_number(p->seg[1]) == s->home_id && seg_is(p->seg[2], "c") &&
+        seg_number(p->seg[3]) == TADO_CIRCUIT && seg_is(p->seg[4], "config") && s->flow_limit_c)
+        return tado_circuit_document(s->doc, sizeof s->doc, s->flow_limit_c);
     /* A valve reads its child lock after its config (freedo PROTOCOL.md). */
     if (p->n == 3 && seg_is(p->seg[0], "d") && seg_is(p->seg[2], "lock"))
         return tado_device_lock(s->doc, sizeof s->doc, s->ops.locked && s->ops.locked(s->ops.ctx, device));
@@ -1050,7 +1077,8 @@ static void on_coap(struct session *s, const struct link_event *ev, const struct
     }
     struct path p = path_of(&m);
     bool keep = keeps_its_config(s, src, &m, &p);
-    size_t doc_len = m.code == COAP_GET && !keep ? document_for(s, src, &p, now) : 0;
+    size_t hashed = 0;
+    size_t doc_len = m.code == COAP_GET && !keep ? document_for(s, src, &p, now, &hashed) : 0;
     size_t n;
     if (keep) {
         say(s, "GET %s from %s: no interface module id held, answering 2.03 so it keeps its own", path,
@@ -1061,12 +1089,12 @@ static void on_coap(struct session *s, const struct link_event *ev, const struct
         const struct coap_option *b = coap_find(&m, COAP_OPT_BLOCK2);
         say(s, "GET %s from %s, block %s", path, eui_str(src, e), b ? hex_str(b->value, b->len, hex, sizeof hex) : "-");
         a = answer_slot(s, now);
-        n = tado_block_answer(a->packet, sizeof a->packet, &m, s->doc, doc_len, d, s->coordinator, src);
+        n = tado_block_answer(a->packet, sizeof a->packet, &m, s->doc, doc_len, hashed, d, s->coordinator, src);
     } else if (m.code == COAP_GET && p.n == 5 && seg_is(p.seg[0], "h") && seg_is(p.seg[2], "c") &&
                seg_is(p.seg[4], "config")) {
-        /* The circuit's config: its flow limit (2040), of which we serve none,
-         * so the thermostat caps the flow at the boiler's bound (freedo
-         * PROTOCOL.md "Flow limit"); freedo answers it a bare 2.05. */
+        /* The circuit's config with no flow limit (2040) set: the thermostat
+         * caps the flow at the boiler's bound (freedo PROTOCOL.md "Flow
+         * limit"); freedo answers it a bare 2.05. */
         say(s, "GET %s from %s: no flow limit, answering 2.05", path, eui_str(src, e));
         a = answer_slot(s, now);
         n = tado_content_answer(a->packet, sizeof a->packet, &m, d, s->coordinator, src);

@@ -826,6 +826,58 @@ static void a_thermostat_keeps_its_store_while_no_id_is_held(void)
     CHECK(tado_report_decode(doc, n, &r) && (r.fields & TADO_MODULE) && r.module == 80);
 }
 
+/* A flow limit is circuit 1's config: 2040 in centi-C of whole degrees,
+ * under its own ETag (2.03 for it); with none the bare 2.05 stays. It moves
+ * the thermostat's d/config ETag but not its document: the thermostat reads
+ * c/1/config only after a changed d/config (freedo flowETagInput). */
+static void a_flow_limit_is_served_and_moves_the_thermostats_etag(void)
+{
+    static struct session s;
+    serving_a_thermostat(&s, 80);
+    const uint8_t *ru = V("in.member_thermostat_eui")->data;
+    const uint8_t *h = V("in.thermostat_home_id")->data;
+    uint32_t home = (uint32_t)h[0] << 24 | h[1] << 16 | h[2] << 8 | h[3];
+    char path[48];
+    snprintf(path, sizeof path, "h/%u/c/1/config", home);
+
+    struct coap_msg m = get(0x0801, "d/RU0000000001/config");
+    from_device(&s, ru, false, &m);
+    struct coap_msg c = coap_of(n_sent - 1);
+    const struct coap_option *t = coap_find(&c, COAP_OPT_ETAG);
+    uint8_t none_tag[TADO_ETAG_LEN], doc_none[SESSION_MAX_DOCUMENT], doc[SESSION_MAX_DOCUMENT];
+    CHECK(t && t->len == TADO_ETAG_LEN);
+    memcpy(none_tag, t->value, TADO_ETAG_LEN);
+    size_t n_none, n;
+    CHECK(read_document(&s, ru, "d/RU0000000001/config", doc_none, sizeof doc_none, &n_none));
+
+    session_set_flow_limit(&s, 55);
+    m = get(0x0802, "d/RU0000000001/config");
+    coap_add_option(&m, COAP_OPT_ETAG, none_tag, sizeof none_tag);
+    from_device(&s, ru, false, &m);
+    c = coap_of(n_sent - 1);
+    t = coap_find(&c, COAP_OPT_ETAG);
+    CHECK(c.code == COAP_CODE(2, 5) && t && memcmp(t->value, none_tag, TADO_ETAG_LEN) != 0);
+    CHECK(read_document(&s, ru, "d/RU0000000001/config", doc, sizeof doc, &n));
+    CHECK_BYTES(doc, n, doc_none, n_none); /* the same document */
+
+    CHECK(read_document(&s, ru, path, doc, sizeof doc, &n));
+    static const uint8_t limit55[] = {0x20, 0x40, 0x02, 0x15, 0x7c}; /* 55.00 C */
+    CHECK_BYTES(doc, n, limit55, sizeof limit55);
+    m = get(0x0803, path);
+    c = coap_of(n_sent - 1);
+    uint8_t tag[TADO_ETAG_LEN];
+    tado_etag(limit55, sizeof limit55, tag);
+    coap_add_option(&m, COAP_OPT_ETAG, tag, sizeof tag);
+    from_device(&s, ru, false, &m);
+    CHECK(coap_of(n_sent - 1).code == COAP_CODE(2, 3));
+
+    session_set_flow_limit(&s, 0);
+    m = msg(COAP_CON, COAP_GET, 0x0804, path);
+    from_device(&s, ru, false, &m);
+    c = coap_of(n_sent - 1);
+    CHECK(c.code == COAP_CODE(2, 5) && c.payload_len == 0);
+}
+
 /* The largest zone document there is, four valves and the heat source
  * outside them, every EUI byte non-zero (the URIs at their longest), fits the
  * session's buffer. */
@@ -1926,6 +1978,7 @@ void run_session_tests(void)
     serves_a_thermostat_installation_as_freedo_does();
     a_thermostat_gets_a_document_with_a_valid_module_only();
     a_thermostat_keeps_its_store_while_no_id_is_held();
+    a_flow_limit_is_served_and_moves_the_thermostats_etag();
     without_a_thermostat_a_zone_has_no_circuit();
     the_largest_zone_document_fits();
     a_thermostat_gets_its_circuit_schedule_and_reread();

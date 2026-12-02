@@ -48,7 +48,8 @@ enum ha_entity {
     HA_DHW_SETPOINT,
     HA_FLAME_CURRENT,
     HA_BOILER_DEMAND,
-    HA_BOILER_CODE,     /* "ok", "diagnostic <n>", "fault <n>" or "fault" */
+    HA_FLOW_LIMIT,      /* the maximum flow the boiler took (046f): the flow limit applied */
+    HA_BOILER_CODE,     /* "S.<nn>" (its status), "fault <n>" or "fault" */
     HA_BOILER_PROBLEM,  /* binary: the boiler reports a fault */
     HA_MODULE,          /* its boiler interface module id and family, "80 (ebus_a)" */
     HA_ZONE_TEMPERATURE,

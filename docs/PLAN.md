@@ -451,7 +451,7 @@ One zone with one valve: a setpoint from Home Assistant over MQTT reaches the
 valve in its CSL window and is confirmed by its next report. Then boost and
 home/away.
 
-**Setpoint built (2026-11-18), not yet on hardware:** the room keeps its
+**Setpoint built (2026-11-18), on hardware (2026-12-01):** the room keeps its
 setpoint (in flash, the one copy; the session asks for it), and a new one, from
 the climate entity or the setup page, goes to the room's device as `PUT
 z/s?id=<n>` on its channel sample, repeated until it is ACKed (`2.04`, or
@@ -668,7 +668,15 @@ settings (heating curve, pump, anti-cycling) stay on its menu.
   whole degrees, 30 to 75 C as freedo allows; the thermostat passes it to
   the boiler as its maximum flow temperature (OT MaxTSet), otherwise caps at
   what the boiler offers or 70 C. Check it against the `046f` read-back. A
-  lower cap keeps the return low and the boiler condensing.
+  lower cap keeps the return low and the boiler condensing. **Built
+  (2026-12-02), not yet on hardware:** Settings "Flow limit" (0: none, the
+  bare `2.05` as before), kept in flash, served in `c/1/config` under its own
+  ETag; it also moves the thermostat's `d/config` ETag (not its document), as
+  freedo's `flowETagInput`, since the thermostat reads `c/1/config` only
+  after a changed `d/config`, and a change asks the thermostat to read again.
+  `046f` shows as Flow limit in Home Assistant: with none served our boiler
+  reported 66 C, and the flow setpoint went to 66 C in the first burn. Not
+  known: whether the eBUS driver applies a lower `2040` as OpenTherm does.
 - **Room controller gains** (`6080` Kp, `60a0` Ki, `60c0` Kd in the zone
   document; today fixed at 1000, 500, 1500): per room under an advanced
   setting, with our own bounds, since the valve takes any value unclamped.

@@ -18,8 +18,14 @@ the gateway's own key, took a room on the setup page and reports to Home
 Assistant; a setpoint and off/on from Home Assistant reached it and were
 confirmed. OTA (M3.5) is not in it yet.
 
+**M3 and M4 on hardware (2026-12-01/02):** setpoints, off and child lock
+reach the devices; a valve follows the sensor in a room of two; the wall
+thermostat joined (its boiler interface id kept, then learned from its own
+report), took our configuration and fired the boiler on a room's demand.
+Boost, home/away and the flow limit are tested on the Mac only.
+
 ```
-make test     # 900+ checks; needs ../reference/freedo (git submodule) for the replay tests
+make test     # 1500+ checks; needs ../reference/freedo (git submodule) for the replay tests
 ```
 
 ## core/
@@ -127,11 +133,16 @@ As in the tado app, a device is paired first and then put in a room:
 A wall thermostat (`RU...`) is the heat source: the first one that joins
 drives the boiler on every room's demand, gets its configuration even in no
 room, and every valve and sensor in a room gets its config written once when
-it arrives. Its boiler shows on its device in Home Assistant (burner,
-heating, modulation, flow and hot water temperatures, boiler code, the
-boiler interface module it runs). Its boiler interface module id is kept
-while it reports it, and can be set on the setup page for one that lost it
-(a factory reset). Before moving one, see
+it arrives. Its boiler shows on its device in Home Assistant: burner, flow,
+return and hot water temperatures, flow setpoint, boiler demand, the boiler's
+status (`S.04` burner on, as a Vaillant shows it), Boiler problem, the
+applied flow limit and the boiler interface module it runs (heating and
+modulation too, where the boiler reports them). Its boiler interface module
+id is kept while it reports it, and can be set on the setup page for one
+that lost it (a factory reset). **Flow limit** under Settings caps the flow
+temperature the thermostat asks of the boiler (30-75 °C, 0: the boiler's own
+maximum); a lower one keeps the return cool and the boiler condensing.
+Before moving a thermostat, see
 `../docs/JOIN.md` "Moving the wall thermostat".
 
 Each room tile has a setpoint (5-25 °C); a change goes to the room's device

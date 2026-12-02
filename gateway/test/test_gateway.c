@@ -1188,6 +1188,23 @@ static void a_moved_thermostat_keeps_its_id_and_gets_it_served(void)
     for (size_t i = 0; i + sizeof module80 <= a.payload_len; i++)
         has |= memcmp(&a.payload[i], module80, sizeof module80) == 0;
     CHECK(has);
+
+    /* A flow limit: 30-75 C or 0, kept in flash, and the thermostat is asked
+     * to read its config again (its ETag moved), then gets it in c/1/config. */
+    char out[4096];
+    static const char *const bad[] = {"flow_limit=29", "flow_limit=76", "flow_limit=x", "flow_limit=",
+                                      "flow_limit=55&stale_minutes=99999"};
+    for (size_t i = 0; i < sizeof bad / sizeof bad[0]; i++)
+        CHECK(web("POST", "/api/settings", bad[i], out, sizeof out) == 400);
+    CHECK(gw.flow_limit_c == 0 && gw.stale_minutes == INSTALL_STALE_MINUTES_DEFAULT);
+    rereads = times_logged("RU1234567890: asked to read its config again");
+    CHECK(web("POST", "/api/settings", "flow_limit=55", out, sizeof out) == 200);
+    run(2);
+    CHECK(logged("flow limit 55 C") && times_logged("RU1234567890: asked to read its config again") == rereads + 1);
+    CHECK(gw.session.flow_limit_c == 55);
+    CHECK(web("GET", "/api/state", "", out, sizeof out) == 200 && strstr(out, "\"flow_limit\":55"));
+    restart_from_flash();
+    CHECK(gw.flow_limit_c == 55 && gw.session.flow_limit_c == 55);
 }
 
 /* The sensor owns its room; a valve put in it follows: the valve gets its

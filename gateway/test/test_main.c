@@ -502,7 +502,7 @@ static void test_tado_block_answers(void)
         struct lowpan_datagram d;
         struct coap_msg m;
         request(names[i][0], &d, &m);
-        size_t n = tado_block_answer(out, sizeof out, &m, doc, doc_len, &d, coord(), device());
+        size_t n = tado_block_answer(out, sizeof out, &m, doc, doc_len, 0, &d, coord(), device());
         CHECK_VEC(out, n, names[i][1]);
         CHECK(n <= MAC_UNICAST_MAX_PACKET); /* one frame each */
     }
@@ -589,6 +589,10 @@ static void test_tado_reports(void)
     CHECK(tado_report_decode(b, n, &r) && r.modulation == 46 && r.flame && (r.fields & TADO_FLAME));
     n = unhex("04580202fb", b, sizeof b); /* flame current 76.3 uA */
     CHECK(tado_report_decode(b, n, &r) && r.fields == TADO_FLAME_CURRENT && r.flame_current == 763);
+    /* hvac/config from our Vaillant on eBUS (2026-12-02): the flow limit it
+     * took, 66.00 C with none served, and the hot water bound 0471 (not kept). */
+    static const uint8_t cfg[] = {0x04, 0x6f, 0x02, 0x19, 0xc8, 0x04, 0x71, 0x02, 0x17, 0x70};
+    CHECK(tado_report_decode(cfg, sizeof cfg, &r) && r.fields == TADO_FLOW_LIMIT && r.flow_limit == 6600);
     n = unhex("045a0210b8", b, sizeof b); /* hvac/mon/dhw: hot water 42.80 C */
     CHECK(tado_report_decode(b, n, &r) && r.fields == TADO_DHW_TEMPERATURE && r.dhw_temperature == 4280);
     /* c/1/act: 4040 and 4000 unknown, demand 0 %, the circuit not heating. */

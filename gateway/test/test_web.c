@@ -30,6 +30,16 @@ static void the_installation_survives_its_encoding(void)
     n = install_encode(&in, blob, sizeof blob);
     CHECK(n > 0 && install_decode(blob, n, &out) && out.devices[1].module == 80 && !out.devices[1].locked);
 
+    /* Circuit 1's flow limit, after stale_minutes; one out of range reads as none. */
+    in.flow_limit_c = 55;
+    n = install_encode(&in, blob, sizeof blob);
+    CHECK(n > 0 && install_decode(blob, n, &out) && out.flow_limit_c == 55 && out.stale_minutes == 45);
+    in.flow_limit_c = 90;
+    size_t bad_n = install_encode(&in, blob, sizeof blob);
+    CHECK(bad_n > 0 && install_decode(blob, bad_n, &out) && out.flow_limit_c == 0);
+    in.flow_limit_c = 55;
+    n = install_encode(&in, blob, sizeof blob);
+
     /* A blob that is no install leaves the defaults. */
     struct install bad;
     CHECK(!install_decode(blob, 3, &bad) && bad.stale_minutes == INSTALL_STALE_MINUTES_DEFAULT);

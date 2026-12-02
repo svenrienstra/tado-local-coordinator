@@ -5,13 +5,15 @@ valves, wall thermostats, the wireless temperature sensor), built from scratch
 around a **TI CC1312R1** radio and an **ESP32-S3** gateway that speaks MQTT to
 Home Assistant. No tado cloud, no HomeKit, no key extraction.
 
-> **Status (2026-11-18).** The CC1312 firmware works on air: a tado wireless
-> temperature sensor joined our network with our own key, and stays served
-> (Enhanced ACKs, reports, `time`, replies on its channel sample). The gateway
-> software for M2 and M3 is written and tested on the Mac against that
-> firmware: pairing, rooms, Home Assistant climate entities, setpoints, boost
-> and home/away. It has not run on an ESP32-S3 yet; that board is the next
-> step. Expect bugs, and keep a way to control the heating by hand. See
+> **Status (2026-12-02).** The gateway runs a real home on an ESP32-S3 with
+> the CC1312: a wireless temperature sensor, a radiator valve and a wall
+> thermostat are paired to our own key and controlled from Home Assistant
+> (setpoints, off, child lock, rooms with several devices). The wall thermostat
+> drives a Vaillant boiler over eBUS from the rooms' demand, and the boiler's
+> values show in Home Assistant. Built and tested on the Mac but not yet run
+> on the hardware: boost, home/away and the flow temperature limit. Not done
+> yet: outage tests and updates over WiFi (M3.5), the rest of a house's devices,
+> hot water. Expect bugs, and keep a way to control the heating by hand. See
 > [`docs/PLAN.md`](docs/PLAN.md).
 
 ## Why this can work without recovering any key
@@ -75,7 +77,7 @@ what we ship; if we ever do, its licence and NOTICE come along.
 | Home Assistant | its own integration over the daemon's HTTP API | MQTT discovery: climate entities, sensors and an Away switch, through any MQTT broker |
 | Daily control | freedo's dashboard, with schedules, or Home Assistant | Home Assistant: schedules and presence are Home Assistant automations |
 | Setup | the dashboard | a small page on the gateway: pair a device, then put it in a room |
-| Scope today | a running plant: schedules, hot water, the boiler, windows, child lock, multi-device rooms and much more | early: one device per room, setpoints, boost and home/away; the rest follows in later milestones |
+| Scope today | a running plant: schedules, hot water, the boiler, windows, child lock, multi-device rooms and much more | a first home: valves, sensor and wall thermostat, rooms of up to four devices, setpoints, off, child lock and the boiler through the thermostat; no hot water, no schedules of its own |
 
 If you want something that runs a whole house today, use freedo. This project
 explores a self-contained, MQTT-first design with all real-time work on a radio

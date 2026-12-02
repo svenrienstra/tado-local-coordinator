@@ -282,6 +282,7 @@ bool tado_report_decode(const uint8_t *body, size_t len, struct tado_report *r)
         case 0x045a: r->dhw_temperature = (int16_t)u; r->fields |= TADO_DHW_TEMPERATURE; break;
         case 0x045b: r->dhw_setpoint = (int16_t)u; r->fields |= TADO_DHW_SETPOINT; break;
         case 0x2090: r->heat_active = u != 0; r->fields |= TADO_HEAT_ACTIVE; break;
+        case 0x046f: r->flow_limit = (int16_t)u; r->fields |= TADO_FLOW_LIMIT; break;
         case 0x4080: r->circuit_demand = (uint8_t)(u > 100 ? 100 : u); r->fields |= TADO_CIRCUIT_DEMAND; break;
         default: break;
         }
@@ -344,12 +345,19 @@ static size_t answer(uint8_t *out, size_t cap, const struct coap_msg *request, u
     return datagram(out, cap, &m, from->dst_port, from->src_port, coordinator, device);
 }
 
+size_t tado_circuit_document(uint8_t *out, size_t cap, uint8_t flow_limit_c)
+{
+    struct out o = {.p = out, .cap = cap};
+    tlv_u16(&o, 0x2040, (uint16_t)(flow_limit_c * 100u));
+    return o.overflow ? 0 : o.len;
+}
+
 size_t tado_block_answer(uint8_t *out, size_t cap, const struct coap_msg *request, const uint8_t *doc,
-                         size_t doc_len, const struct lowpan_datagram *from, const uint8_t coordinator[8],
-                         const uint8_t device[8])
+                         size_t doc_len, size_t hashed_len, const struct lowpan_datagram *from,
+                         const uint8_t coordinator[8], const uint8_t device[8])
 {
     uint8_t tag[TADO_ETAG_LEN];
-    tado_etag(doc, doc_len, tag);
+    tado_etag(doc, hashed_len > doc_len ? hashed_len : doc_len, tag);
     const struct coap_option *b2 = coap_find(request, COAP_OPT_BLOCK2);
     uint32_t block = b2 ? coap_uint(b2) : TADO_MAX_SZX;
     unsigned asked = block & 7, szx = asked < TADO_MAX_SZX ? asked : TADO_MAX_SZX;

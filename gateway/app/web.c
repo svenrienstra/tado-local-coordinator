@@ -57,9 +57,9 @@ static const char *pair_state(enum gateway_pair_state s)
 static void put_state(struct gateway *g, struct out *o)
 {
     char e[17];
-    put(o, "{\"cc1312\":%s,\"clock\":%s,\"home\":%lu,\"away\":%s,\"stale_minutes\":%u,\"boost_setpoint\":%u,\"boost_minutes\":%u,\"setpoint_min\":%u,\"setpoint_max\":%u,",
+    put(o, "{\"cc1312\":%s,\"clock\":%s,\"home\":%lu,\"away\":%s,\"stale_minutes\":%u,\"flow_limit\":%u,\"boost_setpoint\":%u,\"boost_minutes\":%u,\"setpoint_min\":%u,\"setpoint_max\":%u,",
         g->configured ? "true" : "false", g->ops.unix_time(g->ops.ctx) ? "true" : "false",
-        (unsigned long)g->id.home_id, g->away ? "true" : "false", g->stale_minutes, GATEWAY_BOOST_SETPOINT, GATEWAY_BOOST_MS / 60000u, HA_SETPOINT_MIN, HA_SETPOINT_MAX);
+        (unsigned long)g->id.home_id, g->away ? "true" : "false", g->stale_minutes, g->flow_limit_c, GATEWAY_BOOST_SETPOINT, GATEWAY_BOOST_MS / 60000u, HA_SETPOINT_MIN, HA_SETPOINT_MAX);
     put(o, "\"pair\":{\"state\":\"%s\",\"left\":%lu", pair_state(g->pair), (unsigned long)gateway_pair_left(g));
     if (g->pair == GATEWAY_PAIR_JOINED)
         put(o, ",\"joined\":\"%s\"", eui_str(g->pair_joined, e));
@@ -316,14 +316,28 @@ int web_handle(struct gateway *g, const char *method, const char *path, const ch
         return ok(&o);
     }
     if (strcmp(path, "/api/settings") == 0) {
+        /* Either or both, all checked before any changes. */
         char value[8];
-        long minutes = web_form(body, body_len, "stale_minutes", value, sizeof value) == WEB_FIELD_OK
-                           ? number(value, INSTALL_STALE_MINUTES_MAX) : -1;
-        if (minutes < 0 || !gateway_set_stale_minutes(g, (uint16_t)minutes)) {
-            char error[48];
+        enum web_field stale = web_form(body, body_len, "stale_minutes", value, sizeof value);
+        long minutes = stale == WEB_FIELD_OK ? number(value, INSTALL_STALE_MINUTES_MAX) : -1;
+        enum web_field flowed = web_form(body, body_len, "flow_limit", value, sizeof value);
+        long flow = flowed == WEB_FIELD_OK ? number(value, 255) : -1;
+        if (stale == WEB_FIELD_MISSING && flowed == WEB_FIELD_MISSING)
+            return answer(&o, 400, "stale_minutes or flow_limit required");
+        char error[64];
+        if (stale != WEB_FIELD_MISSING && minutes < 0) {
             snprintf(error, sizeof error, "stale_minutes: 0-%u", INSTALL_STALE_MINUTES_MAX);
             return answer(&o, 400, error);
         }
+        if (flowed != WEB_FIELD_MISSING && (flow < 0 || !install_flow_limit_ok((uint8_t)flow))) {
+            snprintf(error, sizeof error, "flow_limit: 0 (none) or %u-%u degrees C", TADO_FLOW_LIMIT_MIN_C,
+                     TADO_FLOW_LIMIT_MAX_C);
+            return answer(&o, 400, error);
+        }
+        if (minutes >= 0)
+            gateway_set_stale_minutes(g, (uint16_t)minutes);
+        if (flow >= 0)
+            gateway_set_flow_limit(g, (uint8_t)flow);
         return ok(&o);
     }
     if (strcmp(path, "/api/home") == 0) {

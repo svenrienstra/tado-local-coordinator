@@ -275,6 +275,7 @@ static void save_install(struct gateway *g)
     in.next_zone = g->next_zone;
     in.away = g->away;
     in.stale_minutes = g->stale_minutes;
+    in.flow_limit_c = g->flow_limit_c;
     for (size_t i = 0; i < INSTALL_MAX_ROOMS; i++) {
         const struct gateway_room *r = &g->rooms[i];
         if (!r->used)
@@ -811,6 +812,8 @@ void gateway_init(struct gateway *g, const struct gateway_identity *id, const st
     g->next_zone = in->next_zone;
     g->away = in->away;
     g->stale_minutes = in->stale_minutes;
+    g->flow_limit_c = in->flow_limit_c;
+    session_set_flow_limit(&g->session, g->flow_limit_c);
     sync_session(g);
 }
 
@@ -1000,6 +1003,25 @@ bool gateway_set_stale_minutes(struct gateway *g, uint16_t minutes)
         g->stale_minutes = minutes;
         save_soon(g);
     }
+    return true;
+}
+
+bool gateway_set_flow_limit(struct gateway *g, uint8_t flow_limit_c)
+{
+    if (!install_flow_limit_ok(flow_limit_c))
+        return false;
+    if (g->flow_limit_c == flow_limit_c)
+        return true;
+    g->flow_limit_c = flow_limit_c;
+    session_set_flow_limit(&g->session, flow_limit_c);
+    save_install(g);
+    struct gateway_device *source = heat_source(g);
+    if (flow_limit_c)
+        notice(g, "flow limit %u C%s", flow_limit_c, source ? "" : " (no wall thermostat yet)");
+    else
+        notice(g, "flow limit off: the boiler's own maximum%s", source ? "" : " (no wall thermostat yet)");
+    if (source)
+        source->config_due = true; /* its d/config ETag moved: read it, then c/1/config */
     return true;
 }
 

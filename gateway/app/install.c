@@ -66,6 +66,7 @@ size_t install_encode(const struct install *in, uint8_t *out, size_t cap)
     w_byte(&w, in->away ? INSTALL_FLAG_AWAY : 0);
     w_byte(&w, in->next_zone);
     w_u16(&w, in->stale_minutes);
+    w_byte(&w, in->flow_limit_c);
     record_end(&w, r);
     for (size_t i = 0; i < in->n_rooms; i++) {
         const struct install_room *room = &in->rooms[i];
@@ -130,6 +131,7 @@ static bool decode(const uint8_t *blob, size_t len, struct install *in)
             in->away = v[0] & INSTALL_FLAG_AWAY; /* other bits: a later version's */
             in->next_zone = v[1];
             in->stale_minutes = get16(&v[2]);
+            in->flow_limit_c = n >= 5 && install_flow_limit_ok(v[4]) ? v[4] : 0;
             settings = true;
             break;
         case INSTALL_TAG_ROOM: {
@@ -166,6 +168,11 @@ static bool decode(const uint8_t *blob, size_t len, struct install *in)
         }
     }
     return false; /* no end record: cut short */
+}
+
+bool install_flow_limit_ok(uint8_t c)
+{
+    return c == 0 || (c >= TADO_FLOW_LIMIT_MIN_C && c <= TADO_FLOW_LIMIT_MAX_C);
 }
 
 void install_empty(struct install *in)

@@ -12,7 +12,7 @@
  *
  * Encoded as version 3: the version byte, then records of tag, length and
  * value (little-endian), ending with an empty end record:
- *   settings: flags (bit 0 away), next_zone, stale_minutes u16
+ *   settings: flags (bit 0 away), next_zone, stale_minutes u16[, flow_limit_c]
  *   room:     zone, setpoint u16, away_setpoint u16, name_len, name[, flags]
  *   device:   eui[8], zone, serial_len, serial[, flags[, module u16]]
  * A later version may append fields to a record or add records: a decoder
@@ -20,7 +20,8 @@
  * A room's zone is 1-255, a device's 0 when it is in no room. A room's flags
  * (bit 0: off) came after its name later; a room without them is on. So did a
  * device's (bit 0: child lock on), after its serial, and after them a wall
- * thermostat's interface module id (0: not known). */
+ * thermostat's interface module id (0: not known). The settings' flow limit
+ * (circuit 1, whole degrees C, 0: none) came after stale_minutes later. */
 
 #define INSTALL_MAX_ROOMS   SESSION_MAX_ZONES
 #define INSTALL_MAX_DEVICES 16
@@ -38,7 +39,7 @@
 #define INSTALL_STALE_MINUTES_DEFAULT 30
 #define INSTALL_STALE_MINUTES_MAX     1440
 #define INSTALL_MAX_BLOB \
-    (1 + 6 + INSTALL_MAX_ROOMS * (9 + INSTALL_NAME_MAX) + INSTALL_MAX_DEVICES * (15 + INSTALL_SERIAL_MAX) + 2)
+    (1 + 7 + INSTALL_MAX_ROOMS * (9 + INSTALL_NAME_MAX) + INSTALL_MAX_DEVICES * (15 + INSTALL_SERIAL_MAX) + 2)
 
 struct install_room {
     uint8_t zone;
@@ -60,6 +61,7 @@ struct install {
     bool away;          /* the whole home */
     uint8_t next_zone; /* where a new room's number is looked for (gateway.h) */
     uint16_t stale_minutes; /* 0: never */
+    uint8_t flow_limit_c;   /* circuit 1's flow limit, TADO_FLOW_LIMIT_MIN_C to _MAX_C; 0: none */
     size_t n_rooms;
     struct install_room rooms[INSTALL_MAX_ROOMS];
     size_t n_devices;
@@ -69,6 +71,9 @@ struct install {
 /* A room name: 1-23 bytes, no control characters, quotes or backslashes, so
  * it goes into JSON and MQTT payloads as it is. */
 bool install_name_ok(const char *name, size_t len);
+
+/* A flow limit: 0 (none) or whole degrees TADO_FLOW_LIMIT_MIN_C to _MAX_C. */
+bool install_flow_limit_ok(uint8_t c);
 
 /* Returns the length, 0 when it does not fit cap. */
 size_t install_encode(const struct install *in, uint8_t *out, size_t cap);

@@ -173,6 +173,14 @@
     <input id="stale-minutes" type="number" min="0" max="1440" step="1" required>
     <button type="submit">Save</button>
   </form>
+  <form class="device setting" id="flow-limit-form">
+    <div class="who">
+      <b>Flow limit</b>
+      <span>The highest flow temperature the wall thermostat asks of the boiler, 30-75 °C. Lower keeps the return cool and the boiler condensing. 0: the boiler's own maximum.</span>
+    </div>
+    <input id="flow-limit" type="number" min="0" max="75" step="1" required>
+    <button type="submit">Save</button>
+  </form>
 </main>
 <script>
 "use strict";
@@ -419,6 +427,7 @@ function render() {
 
   const none = state.devices.filter((d) => !state.rooms.some((r) => r.zone === d.zone));
   $("stale-minutes").value = state.stale_minutes;
+  $("flow-limit").value = state.flow_limit;
   $("unassigned-count").textContent = none.length ? `${none.length}` : "";
   $("unassigned").replaceChildren(...(none.length ? none.map(deviceCard)
     : [el("div", { className: "empty", textContent: "Every device has a room." })]));
@@ -439,6 +448,7 @@ async function refresh() {
 $("pair").onclick = () => act("/api/pair");
 $("at-home").onclick = () => act("/api/home", { away: "0" });
 $("settings").onsubmit = (e) => { e.preventDefault(); act("/api/settings", { stale_minutes: $("stale-minutes").value }); };
+$("flow-limit-form").onsubmit = (e) => { e.preventDefault(); act("/api/settings", { flow_limit: $("flow-limit").value }); };
 $("away").onclick = () => act("/api/home", { away: "1" });
 $("pair-cancel").onclick = () => act("/api/pair/close");
 refresh();

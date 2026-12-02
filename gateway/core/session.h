@@ -170,6 +170,7 @@ struct session {
     uint32_t overlay_ms;            /* 0: an overlay lasts until changed */
     bool has_heat_source;           /* the wall thermostat, heat source of circuit 1 */
     uint8_t heat_source[8];
+    uint8_t flow_limit_c;           /* circuit 1's, 0 for none */
     struct session_zone zones[SESSION_MAX_ZONES];
     struct session_answer answers[SESSION_MAX_ANSWERS];
     /* Zone-plane datagrams a device addressed to a peer, forwarded unchanged
@@ -230,6 +231,15 @@ void session_set_home(struct session *s, uint32_t home_id, uint32_t overlay_ms);
  * changed zone document at their next config read, or at once on a config
  * write (session_write_config). */
 void session_set_heat_source(struct session *s, const uint8_t eui[8]);
+
+/* The flow limit of circuit 1 in whole degrees C (TADO_FLOW_LIMIT_MIN_C to
+ * _MAX_C), 0 for none: served as tag 2040 in its c/1/config, which the
+ * thermostat passes to the boiler as the maximum flow temperature; with none
+ * it gets a bare 2.05 and caps at the boiler's own maximum. The thermostat
+ * reads c/1/config only after a changed d/config, so the limit moves the
+ * ETag of its d/config: it takes a new one when it next reads that, or at
+ * once on session_write_config. */
+void session_set_flow_limit(struct session *s, uint8_t flow_limit_c);
 
 /* Makes owner the zone's owner and measuring device (its setpoint comes from
  * session_ops.setpoint), its only member. False when the zone table is full. */

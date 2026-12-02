@@ -163,6 +163,7 @@ enum tado_report_field {
     TADO_DHW_SETPOINT = 1u << 24,    /* 045b: its setpoint, centi-C */
     TADO_HEAT_ACTIVE = 1u << 25,     /* 2090 (c/<n>/act): the circuit heats */
     TADO_CIRCUIT_DEMAND = 1u << 26,  /* 4080 (c/<n>/act): its demand % */
+    TADO_FLOW_LIMIT = 1u << 27,      /* 046f (hvac/config): the flow limit the boiler took, centi-C */
 };
 
 /* The fault word (freedo PROTOCOL.md, d/<serial>/err): flags, and in bits 11-15 the
@@ -196,7 +197,7 @@ struct tado_report {
     bool flame, heat_active;
     uint8_t modulation, circuit_demand;
     uint16_t flame_current;
-    int16_t flow, return_water, outside, control_setpoint, dhw_temperature, dhw_setpoint;
+    int16_t flow, return_water, outside, control_setpoint, dhw_temperature, dhw_setpoint, flow_limit;
 };
 
 /* Decodes the known tags of a report body; others are skipped. False for a
@@ -209,10 +210,19 @@ void tado_etag(const uint8_t *doc, size_t len, uint8_t out[TADO_ETAG_LEN]);
 /* The answer to a GET of doc: 2.03 with the ETag when the request holds it for
  * block 0, else 2.05 with the ETag and the block asked for, at most 64 bytes.
  * NUM counts 64-byte blocks whatever size the device asks in, as the sensor
- * numbers them. */
+ * numbers them. The ETag hashes doc[0..hashed_len): hashed_len >= doc_len,
+ * the bytes after the document are what else moves it (0: doc_len). */
 size_t tado_block_answer(uint8_t *out, size_t cap, const struct coap_msg *request, const uint8_t *doc,
-                         size_t doc_len, const struct lowpan_datagram *from, const uint8_t coordinator[8],
-                         const uint8_t device[8]);
+                         size_t doc_len, size_t hashed_len, const struct lowpan_datagram *from,
+                         const uint8_t coordinator[8], const uint8_t device[8]);
+
+/* A heating circuit's config (h/<home>/c/<n>/config): its flow limit, tag
+ * 2040, u16 centi-C of whole degrees (the thermostat drops the fraction); the
+ * thermostat passes it to the boiler as the maximum flow temperature (freedo
+ * PROTOCOL.md "Flow limit"). */
+#define TADO_FLOW_LIMIT_MIN_C 30
+#define TADO_FLOW_LIMIT_MAX_C 75
+size_t tado_circuit_document(uint8_t *out, size_t cap, uint8_t flow_limit_c);
 
 /* The d/pair CON POST that hands a joiner the network key, sent under the
  * pairing key; session is the single-use value of option 2048. */
