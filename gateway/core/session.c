@@ -487,14 +487,19 @@ static size_t document_for(struct session *s, const uint8_t device[8], const str
     return 0;
 }
 
-/* PUT h/<home>/z/<n>/overlay from the zone's owner: a setpoint set on the device
- * (6240 manual, 6280 the setpoint), or 6240=0 when the device ended it. It
- * carries no end: the zone keeps it for the installation's overlay time. */
 /* h/<home>/z/<n>/<leaf> of any home and zone: how the bridge picks its answer
  * (freedo's normalizeResource). */
 static bool zone_leaf_is(const struct path *p, const char *leaf)
 {
     return p->n == 5 && seg_is(p->seg[0], "h") && seg_is(p->seg[2], "z") && seg_is(p->seg[4], leaf);
+}
+
+/* A member ended the overlay set on it: the device's word is newer than ours. */
+static void device_ended_overlay(struct session *s, struct session_zone *z)
+{
+    z->overlay = false;
+    z->write.writing = false;
+    say(s, "zone %u: the device ended its overlay", z->zone);
 }
 
 /* DELETE h/<home>/z/<n>/overlay from a member: it ended the overlay set on
@@ -503,13 +508,13 @@ static void on_device_overlay_end(struct session *s, const uint8_t device[8], co
 {
     const struct coap_option *leaf;
     struct session_zone *z = zone_path(s, p, &leaf);
-    if (z && zone_has_member(z, device) && z->overlay) {
-        z->overlay = false;
-        z->write.writing = false; /* the device's word is newer than ours */
-        say(s, "zone %u: the device ended its overlay", z->zone);
-    }
+    if (z && zone_has_member(z, device) && z->overlay)
+        device_ended_overlay(s, z);
 }
 
+/* PUT h/<home>/z/<n>/overlay from a member: a setpoint set on the device
+ * (6240 manual, 6280 the setpoint), or 6240=0 when the device ended it. It
+ * carries no end: the zone keeps it for the installation's overlay time. */
 static void on_device_overlay(struct session *s, const uint8_t device[8], const struct coap_msg *m,
                               const struct path *p, uint32_t now)
 {
@@ -533,8 +538,7 @@ static void on_device_overlay(struct session *s, const uint8_t device[8], const 
     }
     z->write.writing = false; /* the device's word is newer than ours */
     if ((r.fields & TADO_OVERLAY) && r.overlay == 0) {
-        z->overlay = false;
-        say(s, "zone %u: the device ended its overlay", zone);
+        device_ended_overlay(s, z);
     } else if ((r.fields & TADO_OVERLAY_SETPOINT) || ((r.fields & TADO_OVERLAY_ON) && !r.overlay_on)) {
         /* Turned to off on the device: 6260=0, with or without a 6280 (freedo
          * PROTOCOL.md "A room off overlay"; our valve sent its last 6280). */
@@ -1075,6 +1079,7 @@ static void on_coap(struct session *s, const struct link_event *ev, const struct
     }
     struct path p = path_of(&m);
     bool keep = keeps_its_config(s, src, &m, &p);
+    bool content = zone_leaf_is(&p, "overlay") || zone_leaf_is(&p, "ow"); /* answered 2.05 */
     uint8_t etag[TADO_ETAG_LEN];
     bool has_etag = false;
     size_t doc_len = m.code == COAP_GET && !keep ? document_for(s, src, &p, now, etag, &has_etag) : 0;
@@ -1121,12 +1126,10 @@ static void on_coap(struct session *s, const struct link_event *ev, const struct
         say(s, "time from %s", eui_str(src, e));
         a = answer_slot(s, now);
         n = tado_time_answer(a->packet, sizeof a->packet, &m, unix, d, s->coordinator, src);
-    } else if (m.code == COAP_PUT || m.code == COAP_POST ||
-               (m.code == COAP_DELETE && (zone_leaf_is(&p, "overlay") || zone_leaf_is(&p, "ow")))) {
+    } else if (m.code == COAP_PUT || m.code == COAP_POST || (m.code == COAP_DELETE && content)) {
         /* Reports (d/<serial>/..., z/p): the bridge's default 2.04, or the
          * device retries. A device overlay and an open-window report get 2.05,
          * as the bridge answers them. */
-        bool content = zone_leaf_is(&p, "overlay") || zone_leaf_is(&p, "ow");
         say(s, "%u.%02u %s from %s, answering %s: %s", m.code >> 5, m.code & 0x1f, path, eui_str(src, e),
             content ? "2.05" : "2.04", hex_str(m.payload, m.payload_len, hex, sizeof hex));
         if (m.code == COAP_PUT)

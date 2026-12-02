@@ -1241,10 +1241,9 @@ bool gateway_set_flow_limit(struct gateway *g, uint8_t flow_limit_c)
     session_set_flow_limit(&g->session, flow_limit_c);
     save_soon(g);
     struct gateway_device *source = heat_source(g);
-    if (flow_limit_c)
-        notice(g, "flow limit %u C%s", flow_limit_c, source ? "" : " (no wall thermostat yet)");
-    else
-        notice(g, "flow limit off: the boiler's own maximum%s", source ? "" : " (no wall thermostat yet)");
+    char what[40];
+    snprintf(what, sizeof what, flow_limit_c ? "%u C" : "off: the boiler's own maximum", flow_limit_c);
+    notice(g, "flow limit %s%s", what, source ? "" : " (no wall thermostat yet)");
     if (source)
         source->config_due = true; /* its d/config ETag moved: read it, then c/1/config */
     return true;
@@ -1289,11 +1288,9 @@ bool gateway_set_lock(struct gateway *g, const uint8_t eui[8], bool on)
     save_soon(g);
     /* Served from now on too: a valve that misses the write reads it after
      * its next config read. */
-    if (!session_write_lock(&g->session, eui, now(g)))
-        notice(g, "%s: child lock %s, written when it next reads it (too many lock writes at once)",
-               d->d.serial, on ? "on" : "off");
-    else
-        notice(g, "%s: child lock %s", d->d.serial, on ? "on" : "off");
+    bool written = session_write_lock(&g->session, eui, now(g));
+    notice(g, "%s: child lock %s%s", d->d.serial, on ? "on" : "off",
+           written ? "" : ", written when it next reads it (too many lock writes at once)");
     return true;
 }
 
@@ -1387,8 +1384,8 @@ enum { ST_RX_OK, ST_RX_CRC_FAIL, ST_RX_UNVERIFIED, ST_BEACONS, ST_ACKS, ST_REFUS
 static void log_pair_stats(struct gateway *g)
 {
     uint32_t now_c[GATEWAY_STATS];
-    bool whole = g->pair_stats_n == GATEWAY_STATS && gwlink_stats(&g->link, now_c, GATEWAY_STATS) == GATEWAY_STATS;
-    g->pair_stats_n = 0;
+    bool whole = g->pair_stats_taken && gwlink_stats(&g->link, now_c, GATEWAY_STATS) == GATEWAY_STATS;
+    g->pair_stats_taken = false;
     if (!whole)
         return; /* no answer, or a firmware without all of them */
     uint32_t d[GATEWAY_STATS];
@@ -1434,7 +1431,7 @@ bool gateway_pair(struct gateway *g, uint16_t seconds)
         return false;
     }
     session_open_pair_window(&g->session);
-    g->pair_stats_n = gwlink_stats(&g->link, g->pair_stats, GATEWAY_STATS);
+    g->pair_stats_taken = gwlink_stats(&g->link, g->pair_stats, GATEWAY_STATS) == GATEWAY_STATS;
     g->pair = GATEWAY_PAIR_OPEN;
     g->pair_until_ms = now(g) + seconds * 1000u;
     notice(g, "pair window open for %u s: long-press the device's button", seconds);

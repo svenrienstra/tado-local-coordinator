@@ -194,7 +194,6 @@
 "use strict";
 const $ = (id) => document.getElementById(id);
 const PAIR_WINDOW = 120;
-const ROOM_MAX = 4; /* devices in one room (SESSION_MAX_MEMBERS) */
 let state = null;
 const pending = {}, timers = {}; /* setpoints clicked but not sent yet, by zone */
 /* What the room's control starts from: at home its setpoint; away what it
@@ -281,7 +280,7 @@ function roomSelect(d) {
   const move = el("select", { title: "Room" });
   move.append(el("option", { value: "0", textContent: "No room" }));
   for (const r of state.rooms) {
-    const full = r.zone !== d.zone && state.devices.filter((o) => o.zone === r.zone).length >= ROOM_MAX;
+    const full = r.zone !== d.zone && state.devices.filter((o) => o.zone === r.zone).length >= state.room_max;
     move.append(el("option", { value: String(r.zone), textContent: r.name + (full ? " (full)" : ""), disabled: full }));
   }
   move.value = String(d.zone);

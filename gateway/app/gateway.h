@@ -106,7 +106,7 @@ struct gateway {
     uint32_t pair_until_ms;
     uint8_t pair_joined[8];
     uint32_t pair_stats[GATEWAY_STATS]; /* the CC1312's counters as the window opened */
-    size_t pair_stats_n;      /* 0: none taken */
+    bool pair_stats_taken;    /* pair_stats holds the counters at the window's start */
     uint8_t refused[8];       /* the last device the full table turned away */
     uint8_t next_zone;        /* where a new room's number is looked for */
     bool away;                /* the whole home */
