@@ -710,9 +710,13 @@ rooms that heat only while the boiler runs (3.8).
   thermostat was asked to read its config (the new `02b2`), read its zone
   configs and then `GET h/<home>/z/3/sched` on its own, 16 s later, so a
   `02b3` taken at runtime turns the program on without a restart; our `POST
-  d/sched` got its 2.05. Still to see: a valve's and the sensor's read (at
-  their hourly config read), and the gateway off for 30+ minutes across a
-  block change, starting with a valve, not the thermostat.
+  d/sched` got its 2.05. Later that night both devices answered the trigger
+  with a `GET .../sched` within a second: the thermostat at once, the valve
+  right after its first hourly config read since the gateway started (the
+  whole week in one 128-byte block). Still to see: the sensor's read, and
+  the gateway off for 30+ minutes across a block change. Set up 2026-12-02
+  for the night: Bedroom (the valve) in Auto, off with 21 C from 06:00 to
+  09:00, the other rooms off so the thermostat's week keeps the boiler off.
 - **Virtual devices** (asked 2026-12-02): any Home Assistant temperature
   sensor as a room's measure, in place of a tado sensor. The gateway owns
   such a room itself (freedo's "coordinator as zone owner": the zone
