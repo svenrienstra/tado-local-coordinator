@@ -19,6 +19,8 @@
 #include "esp_log.h"
 #include "esp_netif.h"
 #include "esp_netif_sntp.h"
+#include "esp_ota_ops.h"
+#include "esp_app_desc.h"
 #include "esp_random.h"
 #include "esp_system.h"
 #include "esp_task_wdt.h"
@@ -127,6 +129,7 @@ static void save_identity(const struct gateway_identity *id)
 static struct gateway gw;
 static esp_mqtt_client_handle_t mqtt;
 static atomic_bool mqtt_up;
+static atomic_bool wifi_up;
 
 static void gw_log(void *ctx, const char *line)
 {
@@ -232,7 +235,9 @@ static void cc1312_init(void)
         .flow_ctrl = UART_HW_FLOWCTRL_DISABLE,
         .source_clk = UART_SCLK_DEFAULT,
     };
-    ESP_ERROR_CHECK(uart_driver_install(CC1312_UART, 4096, 0, 0, NULL, 0));
+    /* Its interrupt in IRAM (CONFIG_UART_ISR_IN_IRAM): it keeps taking the
+     * CC1312's bytes while a flash write (NVS, an update) stops the cache. */
+    ESP_ERROR_CHECK(uart_driver_install(CC1312_UART, 4096, 0, 0, NULL, ESP_INTR_FLAG_IRAM));
     ESP_ERROR_CHECK(uart_param_config(CC1312_UART, &uart));
     ESP_ERROR_CHECK(uart_set_pin(CC1312_UART, CONFIG_TADO_CC1312_TX_GPIO, CONFIG_TADO_CC1312_RX_GPIO,
                                  UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE));
@@ -250,7 +255,7 @@ static void cc1312_init(void)
 
 /* --- MQTT and its messages to the gateway task ------------------------------ */
 
-enum command_kind { COMMAND_ANNOUNCE, COMMAND_MESSAGE, COMMAND_WEB };
+enum command_kind { COMMAND_ANNOUNCE, COMMAND_MESSAGE, COMMAND_WEB, COMMAND_RESTART };
 
 struct command {
     enum command_kind kind;
@@ -366,17 +371,24 @@ static esp_err_t on_page(httpd_req_t *req)
     return httpd_resp_send(req, index_html_start, index_html_end - index_html_start - 1); /* without the NUL EMBED_TXTFILES adds */
 }
 
+/* A header a cross-site form cannot set: no changes from other pages. */
+static bool marked(httpd_req_t *req)
+{
+    char marker[4];
+    if (httpd_req_get_hdr_value_str(req, "X-Tado", marker, sizeof marker) == ESP_OK)
+        return true;
+    httpd_resp_set_status(req, "403 Forbidden");
+    httpd_resp_sendstr(req, "{\"error\":\"X-Tado header required\"}");
+    return false;
+}
+
 static esp_err_t on_api(httpd_req_t *req)
 {
     if (!authorized(req))
         return ESP_OK;
     bool post = req->method == HTTP_POST;
-    char marker[4];
-    /* A header a cross-site form cannot set: no changes from other pages. */
-    if (post && httpd_req_get_hdr_value_str(req, "X-Tado", marker, sizeof marker) != ESP_OK) {
-        httpd_resp_set_status(req, "403 Forbidden");
-        return httpd_resp_sendstr(req, "{\"error\":\"X-Tado header required\"}");
-    }
+    if (post && !marked(req))
+        return ESP_OK;
     if (req->content_len > WEB_MAX_BODY || strlen(req->uri) >= sizeof call.path) {
         httpd_resp_set_status(req, "400 Bad Request");
         return httpd_resp_sendstr(req, "{\"error\":\"too long\"}");
@@ -399,6 +411,93 @@ static esp_err_t on_api(httpd_req_t *req)
     return httpd_resp_sendstr(req, call.out);
 }
 
+/* --- firmware updates over WiFi ------------------------------------------ */
+
+static esp_err_t refuse(httpd_req_t *req, const char *status, const char *error)
+{
+    httpd_resp_set_status(req, status);
+    httpd_resp_set_type(req, "application/json");
+    char out[160];
+    snprintf(out, sizeof out, "{\"error\":\"%s\"}", error);
+    return httpd_resp_sendstr(req, out);
+}
+
+/* POST /api/firmware, the body a gateway build (build/tado_gateway.bin): it
+ * goes to the other app slot, erased as it is written, so the flash never
+ * stalls the CC1312's UART for long. Only a whole, valid image of this
+ * project is booted; the gateway task restarts into it, and the bootloader
+ * goes back to this one unless it comes up (firmware_settled). */
+static esp_err_t on_firmware(httpd_req_t *req)
+{
+    if (!authorized(req) || !marked(req))
+        return ESP_OK;
+    const esp_partition_t *slot = esp_ota_get_next_update_partition(NULL);
+    if (!slot)
+        return refuse(req, "500 Internal Server Error", "no app slot to update");
+    if (req->content_len == 0 || req->content_len > slot->size)
+        return refuse(req, "400 Bad Request", "not a gateway build: wrong size");
+    esp_ota_handle_t ota;
+    esp_err_t err = esp_ota_begin(slot, OTA_WITH_SEQUENTIAL_WRITES, &ota);
+    if (err != ESP_OK)
+        return refuse(req, "500 Internal Server Error", esp_err_to_name(err));
+    ESP_LOGI(TAG, "firmware: receiving %u bytes for %s", (unsigned)req->content_len, slot->label);
+    static char chunk[4096];
+    size_t got = 0;
+    int waits = 0;
+    while (got < req->content_len) {
+        int n = httpd_req_recv(req, chunk, sizeof chunk);
+        if (n == HTTPD_SOCK_ERR_TIMEOUT && ++waits < 4)
+            continue;
+        if (n <= 0) {
+            esp_ota_abort(ota);
+            return ESP_FAIL;
+        }
+        err = esp_ota_write(ota, chunk, (size_t)n);
+        if (err != ESP_OK) {
+            esp_ota_abort(ota);
+            return refuse(req, "400 Bad Request", esp_err_to_name(err));
+        }
+        got += (size_t)n;
+    }
+    err = esp_ota_end(ota); /* checks the image: its chip, segments and hash */
+    if (err != ESP_OK)
+        return refuse(req, "400 Bad Request", err == ESP_ERR_OTA_VALIDATE_FAILED ? "not a valid image" : esp_err_to_name(err));
+    esp_app_desc_t desc;
+    if (esp_ota_get_partition_description(slot, &desc) != ESP_OK ||
+        strncmp(desc.project_name, esp_app_get_description()->project_name, sizeof desc.project_name) != 0)
+        return refuse(req, "400 Bad Request", "not a gateway build");
+    err = esp_ota_set_boot_partition(slot);
+    if (err != ESP_OK)
+        return refuse(req, "500 Internal Server Error", esp_err_to_name(err));
+    char out[160];
+    snprintf(out, sizeof out, "{\"firmware\":\"%.32s\",\"restarting\":true}", desc.version);
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_sendstr(req, out);
+    struct command c = {.kind = COMMAND_RESTART};
+    snprintf(c.payload, sizeof c.payload, "%.32s", desc.version);
+    xQueueSend(commands, &c, portMAX_DELAY);
+    return ESP_OK;
+}
+
+/* A new build that runs and can be reached is kept: after 30 s with WiFi up
+ * (the next update needs it) and the gateway task running. Until then, a
+ * crash or watchdog restart boots the previous one. */
+static void firmware_settled(void)
+{
+    static bool done;
+    if (done || esp_timer_get_time() < 30 * 1000000LL || !atomic_load(&wifi_up))
+        return;
+    done = true;
+    esp_ota_img_states_t st;
+    if (esp_ota_get_state_partition(esp_ota_get_running_partition(), &st) == ESP_OK && st == ESP_OTA_IMG_PENDING_VERIFY &&
+        esp_ota_mark_app_valid_cancel_rollback() == ESP_OK) {
+        char line[96];
+        snprintf(line, sizeof line, "firmware %s kept: it runs", esp_app_get_description()->version);
+        gw_log(NULL, line);
+        gw_publish(NULL, HA_LOG_TOPIC, line, false);
+    }
+}
+
 static void web_start(void)
 {
     call.done = xSemaphoreCreateBinary();
@@ -408,6 +507,8 @@ static void web_start(void)
     ESP_ERROR_CHECK(httpd_start(&server, &cfg));
     static const httpd_uri_t uris[] = {
         {.uri = "/", .method = HTTP_GET, .handler = on_page},
+        /* Before the wildcard, which would take it. */
+        {.uri = "/api/firmware", .method = HTTP_POST, .handler = on_firmware},
         {.uri = "/api/*", .method = HTTP_GET, .handler = on_api},
         {.uri = "/api/*", .method = HTTP_POST, .handler = on_api},
     };
@@ -422,9 +523,11 @@ static void on_wifi(void *arg, esp_event_base_t base, int32_t id, void *data)
     (void)arg, (void)data;
     if (base == WIFI_EVENT && (id == WIFI_EVENT_STA_START || id == WIFI_EVENT_STA_DISCONNECTED)) {
         /* The gateway keeps serving the devices without WiFi (PLAN.md 3.2). */
+        atomic_store(&wifi_up, false);
         esp_wifi_connect();
     } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
         ESP_LOGI(TAG, "wifi up");
+        atomic_store(&wifi_up, true);
     }
 }
 
@@ -453,6 +556,8 @@ static void wifi_start(void)
 
 /* Why this start: a crash or a watchdog shows here, a flash or power-on too. */
 static const char *reset_reason;
+/* The running build: its git describe and when it was built. */
+static char firmware[64];
 
 static const char *reset_reason_name(esp_reset_reason_t r)
 {
@@ -520,13 +625,23 @@ static void gateway_task(void *arg)
                     .psram_free = heap_caps_get_free_size(MALLOC_CAP_SPIRAM),
                     .uptime_s = (uint32_t)(esp_timer_get_time() / 1000000),
                     .reset_reason = reset_reason,
+                    .firmware = firmware,
                 };
                 call.status = web_handle(&gw, call.method, call.path, call.body, call.len, call.out, sizeof call.out);
                 xSemaphoreGive(call.done);
+            } else if (c.kind == COMMAND_RESTART) {
+                gateway_flush(&gw);
+                char line[96];
+                snprintf(line, sizeof line, "restarting into firmware %.32s", c.payload);
+                gw_log(NULL, line);
+                gw_publish(NULL, HA_LOG_TOPIC, line, false);
+                vTaskDelay(pdMS_TO_TICKS(500)); /* the line out over MQTT */
+                esp_restart();
             } else {
                 gateway_command(&gw, c.topic, c.payload, c.len, c.retained);
             }
         }
+        firmware_settled();
         gateway_run(&gw, 50);
     }
 }
@@ -534,7 +649,9 @@ static void gateway_task(void *arg)
 void app_main(void)
 {
     reset_reason = reset_reason_name(esp_reset_reason());
-    ESP_LOGI(TAG, "started: %s", reset_reason);
+    const esp_app_desc_t *app = esp_app_get_description();
+    snprintf(firmware, sizeof firmware, "%.32s, %.6s %.5s", app->version, app->date, app->time);
+    ESP_LOGI(TAG, "started: %s; firmware %s", reset_reason, firmware);
     esp_err_t err = nvs_flash_init();
     if (err != ESP_OK) {
         /* Not erased here: the partition holds the network key. */

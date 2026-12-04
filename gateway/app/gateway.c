@@ -1656,6 +1656,12 @@ void gateway_run(struct gateway *g, uint32_t timeout_ms)
         save_install(g);
 }
 
+void gateway_flush(struct gateway *g)
+{
+    if (g->save_pending)
+        save_install(g);
+}
+
 static bool payload_is(const char *payload, size_t len, const char *text)
 {
     return len == strlen(text) && memcmp(payload, text, len) == 0;

@@ -828,6 +828,12 @@ static void a_setpoint_from_home_assistant_reaches_the_device(void)
     CHECK(web("POST", "/api/rooms/11", "name=Kitchen&setpoint=21.000000000000000000000000000001", out, sizeof out) == 400);
     CHECK(web("POST", "/api/rooms/11", "name=Bad%22&setpoint=20", out, sizeof out) == 400);
     CHECK(strcmp(gateway_room(&gw, 11)->name, "Living") == 0 && gateway_room(&gw, 11)->setpoint == 1900);
+    /* A restart (a firmware update) does not wait for the save: it flushes. */
+    saves = install_saves;
+    gateway_flush(&gw);
+    CHECK(install_saves == saves + 1 && saved.rooms[0].setpoint == 1900);
+    gateway_flush(&gw); /* nothing left to save */
+    CHECK(install_saves == saves + 1);
     run_past_save();
     restart_from_flash();
     CHECK(gateway_room(&gw, 11)->setpoint == 1900);

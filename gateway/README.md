@@ -102,6 +102,28 @@ esptool.py --chip esp32s3 write_flash 0x9000 identity.bin
 rm identity.csv identity.bin   # they hold the network key
 ```
 
+### Updates over WiFi
+
+Once the board runs a build with rollback (a bootloader from 2026-12-04 or
+later: one `idf.py flash` over USB, which leaves NVS alone), later builds go
+in over WiFi, from the setup page (Settings, Firmware) or:
+
+```
+curl -u admin:<web password> -H 'X-Tado: 1' --data-binary @build/tado_gateway.bin http://<gateway>/api/firmware
+```
+
+The image goes to the other app slot and is checked (chip, hash, project
+name) before the gateway restarts into it. A new build is kept once it has run
+30 s with WiFi up; a crash or watchdog restart before that boots the previous
+one. The `.bin` holds the WiFi and MQTT credentials: send it to the gateway
+only, never publish it. `/api/state` shows the running build under
+`resources.firmware`.
+
+The CC1312 keeps the devices joined while the ESP restarts. A CC1312 that
+stops answering is reset by the gateway (5 s of silence, then less and less
+often while it stays silent), and a gateway task stuck for 60 s restarts the
+ESP (task watchdog).
+
 NVS is not encrypted: anyone with the board can read the network key from
 flash. NVS is never erased by the firmware (a failed `nvs_flash_init` stops it
 instead), as erasing it would lose the key.

@@ -138,6 +138,7 @@ struct gateway {
         uint32_t psram_free;
         uint32_t uptime_s;
         const char *reset_reason; /* why the platform last started, NULL: not known */
+        const char *firmware;     /* the running build, NULL: not known */
     } resources;
     bool save_pending;        /* setpoints changed and not yet saved */
     uint32_t save_due_ms;
@@ -209,6 +210,8 @@ void gateway_new_identity(struct gateway_identity *id, void (*rng)(void *ctx, ui
 /* Reads the link for up to timeout_ms, handles what came, and drives the
  * timers; configures the CC1312 first when it needs it. Call in a loop. */
 void gateway_run(struct gateway *g, uint32_t timeout_ms);
+/* Saves what waits for GATEWAY_SAVE_DELAY_MS now: before a restart. */
+void gateway_flush(struct gateway *g);
 
 /* Opens a pair window of `seconds`; the device that joins goes in no room.
  * False while a device joins or the device table is full. The setup page

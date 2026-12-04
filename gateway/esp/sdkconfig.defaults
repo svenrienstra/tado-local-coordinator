@@ -5,3 +5,8 @@ CONFIG_PARTITION_TABLE_CUSTOM=y
 CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
 # Millisecond ticks: the host-link loop waits in 10-50 ms steps.
 CONFIG_FREERTOS_HZ=1000
+# Firmware over WiFi (POST /api/firmware): a new build that does not come up
+# is replaced by the previous one at the next start.
+CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y
+# The CC1312 UART keeps receiving while a flash write stops the cache.
+CONFIG_UART_ISR_IN_IRAM=y

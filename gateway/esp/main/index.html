@@ -215,6 +215,14 @@
     <input id="flow-limit" type="number" min="0" max="75" step="1" required>
     <button type="submit">Save</button>
   </form>
+  <form class="device setting" id="firmware-form">
+    <div class="who">
+      <b>Firmware</b>
+      <span><span id="firmware"></span>. A new gateway build (<code>build/tado_gateway.bin</code>) goes in over WiFi; the gateway restarts into it, and goes back to this one if it does not come up.</span>
+    </div>
+    <input id="firmware-file" type="file" accept=".bin" required>
+    <button type="submit">Update</button>
+  </form>
 </main>
 <dialog id="sched">
   <div class="sched-head"><svg><use href="#i-cal"/></svg><b id="sched-title">Schedule</b><button id="sched-close" title="Close">✕</button></div>
@@ -600,6 +608,7 @@ function render() {
   const none = state.devices.filter((d) => !state.rooms.some((r) => r.zone === d.zone));
   $("stale-minutes").value = state.stale_minutes;
   $("flow-limit").value = state.flow_limit;
+  $("firmware").textContent = `Running ${state.resources.firmware}, started by ${state.resources.reset_reason}`;
   $("timezone").value = state.timezone;
   $("unassigned-count").textContent = none.length ? `${none.length}` : "";
   $("unassigned").replaceChildren(...(none.length ? none.map(deviceCard)
@@ -622,6 +631,17 @@ $("pair").onclick = () => act("/api/pair");
 $("at-home").onclick = () => act("/api/home", { away: "0" });
 $("settings").onsubmit = (e) => { e.preventDefault(); act("/api/settings", { stale_minutes: $("stale-minutes").value }); };
 $("timezone-form").onsubmit = (e) => { e.preventDefault(); act("/api/settings", { timezone: $("timezone").value.trim() }); };
+$("firmware-form").onsubmit = async (e) => {
+  e.preventDefault();
+  const file = $("firmware-file").files[0], error = $("error");
+  if (!file) return;
+  error.textContent = `Sending ${file.name}…`;
+  const r = await fetch("/api/firmware", { method: "POST", headers: { "X-Tado": "1" }, body: file }).catch((e) => e);
+  if (r instanceof Error) error.textContent = r.message;
+  else if (!r.ok) error.textContent = (await r.json().catch(() => ({}))).error || r.statusText;
+  else error.textContent = `Restarting into ${(await r.json()).firmware}…`;
+  $("firmware-file").value = "";
+};
 $("flow-limit-form").onsubmit = (e) => { e.preventDefault(); act("/api/settings", { flow_limit: $("flow-limit").value }); };
 $("away").onclick = () => act("/api/home", { away: "1" });
 $("pair-cancel").onclick = () => act("/api/pair/close");
