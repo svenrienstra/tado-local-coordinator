@@ -1651,12 +1651,13 @@ static void a_schedule_comes_over_mqtt(void)
      * is echoed, which the sync waits for, and nothing else happens. */
     size_t published_before = n_published;
     jobs_before = jobs;
+    int saves_before = schedule_saves;
     gateway_command(&gw, "tado/zone/11/schedule/set", WEEK, strlen(WEEK), false);
     run(40); /* past the 30 s after which a new week is offered to the devices */
     CHECK(n_published > published_before && strcmp(published[published_before].topic, "tado/zone/11/schedule") == 0 &&
           strcmp(published[published_before].payload, WEEK) == 0);
     CHECK(jobs == jobs_before);
-    CHECK(schedule_saves == 1);
+    CHECK(schedule_saves == saves_before);
     memset(&inst.timezone, 0, sizeof inst.timezone);
 }
 
@@ -1669,12 +1670,20 @@ static void a_week_from_home_assistant_locks_the_page_editor(void)
     start(&id);
     run(3);
     static char out[8192];
-    static const char *const bad[] = {"schedule.", "schedule.Living", "input_text.week", "schedule.a-b", "",
-                                      "schedule.xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"};
-    for (size_t i = 0; i < sizeof bad / sizeof bad[0]; i++) {
-        gateway_command(&gw, "tado/zone/11/source/set", bad[i], strlen(bad[i]), false);
+    static const char *const bad[] = {"schedule.", "schedule.Living", "input_text.week", "schedule.a-b", ""};
+    char too_long[INSTALL_SOURCE_MAX + 2];
+    memset(too_long, 'a', sizeof too_long - 1);
+    memcpy(too_long, "schedule.", 9);
+    too_long[sizeof too_long - 1] = '\0';
+    for (size_t i = 0; i <= sizeof bad / sizeof bad[0]; i++) {
+        const char *b = i < sizeof bad / sizeof bad[0] ? bad[i] : too_long;
+        gateway_command(&gw, "tado/zone/11/source/set", b, strlen(b), false);
         CHECK(gateway_room(&gw, 11)->source[0] == '\0');
     }
+    too_long[INSTALL_SOURCE_MAX] = '\0'; /* the longest there may be */
+    gateway_command(&gw, "tado/zone/11/source/set", too_long, strlen(too_long), false);
+    CHECK(strcmp(gateway_room(&gw, 11)->source, too_long) == 0);
+    CHECK(gateway_set_room_source(&gw, 11, "none", 4));
     const char *src = "schedule.living_room_heating";
     gateway_command(&gw, "tado/zone/11/source/set", src, strlen(src), false);
     CHECK(strcmp(gateway_room(&gw, 11)->source, src) == 0 &&

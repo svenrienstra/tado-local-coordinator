@@ -8,6 +8,7 @@
 
 #include "bytes.h"
 #include "hexstr.h"
+#include "out.h"
 
 /* How long to wait before configuring a CC1312 again that did not take it. */
 #define CONFIG_RETRY_MS 1000u
@@ -731,6 +732,8 @@ static void device_week(const struct gateway *g, const struct gateway_room *r, s
     schedule_all_day(w, p.on ? p.setpoint : SCHEDULE_OFF);
 }
 
+_Static_assert(SCHEDULE_DEVICE_MAX <= SESSION_MAX_DOCUMENT, "the largest week is served from the session's document");
+
 static size_t session_schedule(void *ctx, uint8_t zone, uint8_t *out, size_t cap)
 {
     struct gateway *g = ctx;
@@ -1198,7 +1201,7 @@ bool gateway_set_room_options(struct gateway *g, uint8_t zone, const struct tado
 bool gateway_set_room_source(struct gateway *g, uint8_t zone, const char *source, size_t len)
 {
     struct gateway_room *r = gateway_room(g, zone);
-    bool none = len == 4 && memcmp(source, "none", 4) == 0;
+    bool none = payload_is(source, len, "none");
     if (!r || (!none && !install_source_ok(source, len)))
         return false;
     if (none)
@@ -1341,8 +1344,6 @@ static void run_schedules(struct gateway *g, bool force)
     }
 }
 
-_Static_assert(SCHEDULE_DEVICE_MAX <= SESSION_MAX_DOCUMENT, "the largest week is served from the session's document");
-
 static void publish_schedule(struct gateway *g, const struct gateway_room *r)
 {
     snprintf(g->topic, sizeof g->topic, "tado/zone/%u/schedule", r->zone);
@@ -1374,16 +1375,14 @@ bool gateway_set_schedule(struct gateway *g, uint8_t zone, const struct schedule
     struct gateway_room *r = gateway_room(g, zone);
     if (!r || !schedule_valid(sched))
         return false;
-    if (memcmp(&r->schedule, sched, sizeof *sched) == 0) {
-        publish_schedule(g, r); /* the echo a sender waits for, as for a new week */
-        return true;
+    if (!schedule_equal(&r->schedule, sched)) {
+        r->schedule = *sched;
+        r->dirty = true;
+        save_schedules(g);
+        notice(g, "room %s: new schedule", r->name);
+        run_schedules(g, true);
     }
-    r->schedule = *sched;
-    r->dirty = true;
-    save_schedules(g);
-    publish_schedule(g, r);
-    notice(g, "room %s: new schedule", r->name);
-    run_schedules(g, true);
+    publish_schedule(g, r); /* the echo a sender waits for, also for an unchanged week */
     return true;
 }
 
@@ -1452,9 +1451,6 @@ bool gateway_set_flow_limit(struct gateway *g, uint8_t flow_limit_c)
         source->config_due = true; /* its d/config ETag moved: read it, then c/1/config */
     return true;
 }
-
-#define STR_(x) #x
-#define STR(x) STR_(x)
 
 const char *gateway_apply_settings(struct gateway *g, const struct gateway_settings *s)
 {

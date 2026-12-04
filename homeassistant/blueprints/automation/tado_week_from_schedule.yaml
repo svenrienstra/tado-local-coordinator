@@ -53,6 +53,7 @@ variables:
   schedule_entity: !input schedule_entity
   room: !input room
   between: !input between
+  max_blocks: 12 # the gateway's SCHEDULE_DAY_BLOCKS (gateway/app/schedule.h)
   zone: >-
     {%- set ns = namespace(zone=0) -%}
     {%- for i in device_attr(device_id(room), 'identifiers') or [] -%}
@@ -78,6 +79,8 @@ actions:
         {%- set ns = namespace(days=[], error='') -%}
         {%- if between | float(0) != 0 and not 5 <= between | float(0) <= 25 -%}
           {%- set ns.error = 'between blocks is ' ~ between ~ ' °C: it must be 0 (off) or 5 to 25' -%}
+        {%- elif schedule_entity | length > 63 -%}
+          {%- set ns.error = "its id is longer than the gateway keeps (63 characters): rename the helper's entity id" -%}
         {%- endif -%}
         {%- set names = ['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday'] -%}
         {%- set gap_c = (between | float(0) * 100) | round | int -%}
@@ -111,17 +114,12 @@ actions:
           {%- if d.at < 1440 and d.last != gap -%}
             {%- set d.blocks = d.blocks + [[d.at, gap]] -%}
           {%- endif -%}
-          {%- if d.blocks | count > 12 -%}
-            {%- set ns.error = ns.error or (day | capitalize ~ ' needs ' ~ d.blocks | count ~ ' changes, the gateway holds 12: merge blocks or close a gap') -%}
+          {%- if d.blocks | count > max_blocks -%}
+            {%- set ns.error = ns.error or (day | capitalize ~ ' needs ' ~ d.blocks | count ~ ' changes, the gateway holds ' ~ max_blocks ~ ': merge blocks or close a gap') -%}
           {%- endif -%}
           {%- set text = namespace(parts=[]) -%}
           {%- for b in d.blocks -%}
-            {%- set c = b[1] -%}
-            {%- if c == 'off' -%}{%- set deg = 'off' -%}
-            {%- elif c % 100 == 0 -%}{%- set deg = (c // 100) | string -%}
-            {%- elif c % 10 == 0 -%}{%- set deg = '%d.%d' | format(c // 100, (c % 100) // 10) -%}
-            {%- else -%}{%- set deg = '%d.%02d' | format(c // 100, c % 100) -%}
-            {%- endif -%}
+            {%- set deg = 'off' if b[1] == 'off' else '%g' | format(b[1] / 100) -%}
             {%- set text.parts = text.parts + ['%02d:%02d=%s' | format(b[0] // 60, b[0] % 60, deg)] -%}
           {%- endfor -%}
           {%- set ns.days = ns.days + [text.parts | join(',')] -%}

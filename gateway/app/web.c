@@ -311,11 +311,10 @@ static int rooms(struct gateway *g, bool get, const char *rest, const char *body
         }
         if (r->source[0])
             return answer(o, 409, "its week comes from Home Assistant: stop that first");
-        _Static_assert(SCHEDULE_DAY_BLOCKS == 12, "the answer below says 12");
         struct schedule sched;
         if (web_form(body, len, "schedule", text, sizeof text) != WEB_FIELD_OK ||
             !schedule_parse(text, strlen(text), &sched))
-            return answer(o, 400, "schedule: each day from 00:00, up to 12 blocks of HH:MM=degrees or off, days "
+            return answer(o, 400, "schedule: each day from 00:00, up to " STR(SCHEDULE_DAY_BLOCKS) " blocks of HH:MM=degrees or off, days "
                                   "separated by ;");
         gateway_set_schedule(g, (uint8_t)zone, &sched);
         return ok(o);

@@ -41,7 +41,7 @@
 #define INSTALL_NAME_MAX    23 /* bytes of UTF-8 */
 #define INSTALL_SERIAL_MAX  15
 #define INSTALL_TIMEZONE_MAX 47
-#define INSTALL_SOURCE_MAX  127 /* "schedule." and a Home Assistant object id */
+#define INSTALL_SOURCE_MAX  63 /* "schedule." and a Home Assistant object id (the blueprint refuses a longer one) */
 #define INSTALL_VERSION     3 /* 1 and 2 never ran on a gateway: nothing to read them from */
 #define INSTALL_TAG_END      0
 #define INSTALL_TAG_SETTINGS 1

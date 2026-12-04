@@ -34,6 +34,9 @@ struct schedule {
  * or in the setpoint range. */
 bool schedule_valid(const struct schedule *s);
 
+/* The same blocks every day (what is past each day's n does not count). */
+bool schedule_equal(const struct schedule *a, const struct schedule *b);
+
 /* The whole week at one setpoint. */
 void schedule_all_day(struct schedule *s, uint16_t setpoint);
 

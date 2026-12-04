@@ -6,6 +6,10 @@
 #include <stddef.h>
 #include <stdio.h>
 
+/* A number macro as a string literal, for fixed messages: STR(12) is "12". */
+#define STR_(x) #x
+#define STR(x) STR_(x)
+
 /* Text (JSON) written into a bounded buffer: once something does not fit,
  * full is set and nothing more is written, so a caller checks once at the
  * end instead of after every piece. */

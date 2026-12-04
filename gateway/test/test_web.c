@@ -80,9 +80,9 @@ static void the_installation_survives_its_encoding(void)
         full.rooms[i] = (struct install_room){.zone = (uint8_t)(i + 1), .name = "12345678901234567890123",
                                               .setpoint = 2000, .auto_mode = true,
                                               .options = {INSTALL_KP_MAX, INSTALL_KI_MAX, INSTALL_KD_MAX, true,
-                                                          INSTALL_WINDOW_S_MAX},
-                                              .source = "schedule.a_room_with_a_very_long_schedule_name_a_room_with_a_very_long_schedule_name_a_room_with_a_very_long_schedule_name_a_ro"};
-        _Static_assert(sizeof "schedule.a_room_with_a_very_long_schedule_name_a_room_with_a_very_long_schedule_name_a_room_with_a_very_long_schedule_name_a_ro" == INSTALL_SOURCE_MAX + 1, "the longest");
+                                                          INSTALL_WINDOW_S_MAX},};
+        memset(full.rooms[i].source, 'a', INSTALL_SOURCE_MAX); /* the longest source */
+        memcpy(full.rooms[i].source, "schedule.", 9);
         for (size_t d = 0; d < SCHEDULE_DAYS; d++) { /* every day full */
             full.rooms[i].schedule.day[d].n = SCHEDULE_DAY_BLOCKS;
             for (size_t b = 0; b < SCHEDULE_DAY_BLOCKS; b++)

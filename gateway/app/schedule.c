@@ -160,6 +160,14 @@ static bool same_day(const struct schedule_day *a, const struct schedule_day *b)
     return true;
 }
 
+bool schedule_equal(const struct schedule *a, const struct schedule *b)
+{
+    for (size_t d = 0; d < SCHEDULE_DAYS; d++)
+        if (!same_day(&a->day[d], &b->day[d]))
+            return false;
+    return true;
+}
+
 size_t schedule_device_document(const struct schedule *s, uint8_t *out, size_t cap)
 {
     struct tado_week_entry entries[SCHEDULE_DAYS][SCHEDULE_DAY_BLOCKS];

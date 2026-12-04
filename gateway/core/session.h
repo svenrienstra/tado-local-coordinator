@@ -64,7 +64,7 @@
 #define SESSION_MAX_PACKET  MAC_UNICAST_MAX_PACKET /* what one unicast frame carries */
 /* The zone document is the largest: about 230 bytes with one member and
  * about 150 more per valve member (its z/cpe, z/p and z/s URIs). */
-#define SESSION_MAX_DOCUMENT 1024 /* a zone's config (about 740 bytes at most), a week of 12 blocks a day (868) */
+#define SESSION_MAX_DOCUMENT 1024 /* a zone's config (about 740 bytes at most) or a week (the app checks it fits) */
 
 enum session_pair_state {
     SESSION_PAIR_IDLE,        /* no pair window */
