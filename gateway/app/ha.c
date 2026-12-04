@@ -104,25 +104,60 @@ void ha_merge(struct tado_report *into, const struct tado_report *from)
     into->fields |= f;
 }
 
-uint32_t ha_device_entities(const struct ha_device *d)
+unsigned ha_battery_cells(enum ha_kind kind)
 {
-    uint32_t e = 0;
+    return kind == HA_KIND_VALVE ? 2 : kind == HA_KIND_SENSOR || kind == HA_KIND_THERMOSTAT ? 3 : 0;
+}
+
+void ha_battery_update(struct ha_battery *b, unsigned cells, uint16_t mv, uint32_t now_ms)
+{
+    if (!b->known || now_ms - b->bucket_ms >= 2 * HA_BATTERY_BUCKET_MS) {
+        *b = (struct ha_battery){.known = true, .low = b->known && b->low, .bucket_ms = now_ms};
+    } else if (now_ms - b->bucket_ms >= HA_BATTERY_BUCKET_MS) {
+        b->peak[1] = b->peak[0];
+        b->peak[0] = 0;
+        b->bucket_ms += HA_BATTERY_BUCKET_MS;
+    }
+    if (mv > b->peak[0])
+        b->peak[0] = mv;
+    uint32_t level = b->peak[0] > b->peak[1] ? b->peak[0] : b->peak[1];
+    if (level < HA_BATTERY_LOW_CELL_MV * cells)
+        b->low = true;
+    else if (level > HA_BATTERY_BACK_CELL_MV * cells)
+        b->low = false;
+}
+
+unsigned ha_battery_percent(const struct ha_battery *b, unsigned cells)
+{
+    uint32_t level = b->peak[0] > b->peak[1] ? b->peak[0] : b->peak[1];
+    if (!b->known || !cells || level <= HA_BATTERY_LOW_CELL_MV * cells)
+        return 0;
+    uint32_t pct = (level - HA_BATTERY_LOW_CELL_MV * cells) * 100u /
+                   ((HA_BATTERY_FULL_CELL_MV - HA_BATTERY_LOW_CELL_MV) * cells);
+    return pct > 100 ? 100 : pct;
+}
+
+uint64_t ha_device_entities(const struct ha_device *d)
+{
+    uint64_t e = 0;
     if (d->r.fields & TADO_TEMPERATURE)
-        e |= 1u << HA_TEMPERATURE;
+        e |= 1ull << HA_TEMPERATURE;
     if (d->r.fields & TADO_HUMIDITY)
-        e |= 1u << HA_HUMIDITY;
+        e |= 1ull << HA_HUMIDITY;
     if (d->r.fields & TADO_BATTERY)
-        e |= 1u << HA_BATTERY;
+        e |= 1ull << HA_BATTERY;
+    if (d->battery.known && ha_battery_cells(d->kind))
+        e |= 1ull << HA_BATTERY_LEVEL | 1ull << HA_BATTERY_LOW;
     if (d->has_rssi)
-        e |= 1u << HA_SIGNAL;
+        e |= 1ull << HA_SIGNAL;
     if (d->last_seen)
-        e |= 1u << HA_LAST_SEEN;
+        e |= 1ull << HA_LAST_SEEN;
     if (d->kind == HA_KIND_VALVE)
-        e |= 1u << HA_CHILD_LOCK;
+        e |= 1ull << HA_CHILD_LOCK;
     if (d->r.fields & TADO_FAULT)
-        e |= 1u << HA_STATUS | 1u << HA_PROBLEM;
+        e |= 1ull << HA_STATUS | 1ull << HA_PROBLEM;
     if (d->r.fields & TADO_CALIBRATION)
-        e |= 1u << HA_CALIBRATION;
+        e |= 1ull << HA_CALIBRATION;
     static const struct { uint32_t field; enum ha_entity e; } BOILER[] = {
         {TADO_FLAME, HA_BURNER}, {TADO_HEAT_ACTIVE, HA_HEATING}, {TADO_MODULATION, HA_MODULATION},
         {TADO_FLOW, HA_FLOW}, {TADO_RETURN, HA_RETURN}, {TADO_OUTSIDE, HA_OUTSIDE},
@@ -134,9 +169,9 @@ uint32_t ha_device_entities(const struct ha_device *d)
         if (d->r.fields & BOILER[i].field)
             e |= 1u << BOILER[i].e;
     if (d->r.fields & TADO_BOILER_CODE)
-        e |= 1u << HA_BOILER_CODE | 1u << HA_BOILER_PROBLEM;
+        e |= 1ull << HA_BOILER_CODE | 1ull << HA_BOILER_PROBLEM;
     if (d->kind == HA_KIND_THERMOSTAT)
-        e |= 1u << HA_MODULE | 1u << HA_BOILER_PROBLEM;
+        e |= 1ull << HA_MODULE | 1ull << HA_BOILER_PROBLEM;
     return e;
 }
 
@@ -165,22 +200,22 @@ bool ha_reported_setpoint(const struct tado_report *z, uint16_t *c)
     return true;
 }
 
-uint32_t ha_zone_entities(const struct tado_report *z, const struct ha_target *target)
+uint64_t ha_zone_entities(const struct tado_report *z, const struct ha_target *target)
 {
     int16_t t;
     uint16_t c;
-    uint32_t e = 0;
+    uint64_t e = 0;
     if (zone_temperature(z, &t))
-        e |= 1u << HA_ZONE_TEMPERATURE;
+        e |= 1ull << HA_ZONE_TEMPERATURE;
     if (ha_reported_setpoint(z, &c))
-        e |= 1u << HA_ZONE_SETPOINT;
+        e |= 1ull << HA_ZONE_SETPOINT;
     if (z->fields & TADO_DEMAND)
-        e |= 1u << HA_ZONE_DEMAND;
+        e |= 1ull << HA_ZONE_DEMAND;
     if (target->auto_mode)
-        e |= 1u << HA_ZONE_NEXT_CHANGE | 1u << HA_ZONE_NEXT_TARGET;
+        e |= 1ull << HA_ZONE_NEXT_CHANGE | 1ull << HA_ZONE_NEXT_TARGET;
     if (target->known)
-        e |= 1u << HA_ZONE_WINDOW | 1u << HA_ZONE_WINDOW_RESET;
-    return e | 1u << HA_ZONE_CLIMATE;
+        e |= 1ull << HA_ZONE_WINDOW | 1ull << HA_ZONE_WINDOW_RESET;
+    return e | 1ull << HA_ZONE_CLIMATE;
 }
 
 enum ha_zone_command ha_zone_command(const char *topic, unsigned *zone)
@@ -362,6 +397,11 @@ size_t ha_device_state(char *out, size_t cap, const struct ha_device *d)
         put_fixed(&o, "humidity", d->r.humidity, 1);
     if (d->r.fields & TADO_BATTERY)
         put_fixed(&o, "battery", d->r.battery_mv, 3);
+    unsigned cells = ha_battery_cells(d->kind);
+    if (d->battery.known && cells) {
+        put_fixed(&o, "battery_level", (int32_t)ha_battery_percent(&d->battery, cells), 0);
+        put_bool(&o, "battery_low", d->battery.low);
+    }
     if (d->has_rssi)
         put_fixed(&o, "rssi", d->rssi, 0);
     if (d->last_seen)
@@ -453,6 +493,8 @@ static const struct entity ENTITIES[] = {
     [HA_TEMPERATURE] = {"temperature", "Temperature", "temperature", DEGREES_C, true, false, NULL, false},
     [HA_HUMIDITY] = {"humidity", "Humidity", "humidity", "%", true, false, NULL, false},
     [HA_BATTERY] = {"battery", "Battery", "voltage", "V", true, true, NULL, false},
+    [HA_BATTERY_LEVEL] = {"battery_level", "Battery level", "battery", "%", true, true, NULL, false},
+    [HA_BATTERY_LOW] = {"battery_low", "Battery low", "battery", NULL, false, true, NULL, true},
     [HA_SIGNAL] = {"rssi", "Signal", "signal_strength", "dBm", true, true, NULL, false},
     [HA_LAST_SEEN] = {"last_seen", "Last seen", "timestamp", NULL, false, true, NULL, false},
     [HA_STATUS] = {"status", "Status", NULL, NULL, false, true, "mdi:alert-circle-outline", false},

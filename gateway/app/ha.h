@@ -30,6 +30,8 @@ enum ha_entity {
     HA_TEMPERATURE,
     HA_HUMIDITY,
     HA_BATTERY,
+    HA_BATTERY_LEVEL, /* % (ha_battery_percent) */
+    HA_BATTERY_LOW,   /* binary */
     HA_SIGNAL,
     HA_LAST_SEEN,
     HA_CHILD_LOCK, /* a valve's child lock: a switch */
@@ -94,6 +96,29 @@ static inline bool ha_setpoint_ok(int32_t centi) { return centi >= HA_SETPOINT_M
 enum ha_kind { HA_KIND_UNKNOWN, HA_KIND_SENSOR, HA_KIND_VALVE, HA_KIND_THERMOSTAT };
 enum ha_kind ha_kind_of(const char *serial);
 
+/* A device's battery as freedo rates it (docs/API.md, low_battery_cell_mv):
+ * its level is the highest reading of the last few hours (here of the
+ * current and the previous HA_BATTERY_BUCKET_MS), since a cell sags while
+ * the radio or motor runs; low below 1.10 V a cell, and no longer low above
+ * 1.15 V a cell; 0 % at 1.10 V and 100 % at 1.50 V a cell, linear. */
+#define HA_BATTERY_LOW_CELL_MV  1100u
+#define HA_BATTERY_BACK_CELL_MV 1150u
+#define HA_BATTERY_FULL_CELL_MV 1500u
+#define HA_BATTERY_BUCKET_MS    (90u * 60000u)
+struct ha_battery {
+    bool known, low;
+    uint16_t peak[2]; /* the highest reading of this bucket and of the one before */
+    uint32_t bucket_ms;
+};
+
+/* Its cells, from its kind: a valve two (freedo), the wall thermostat three
+ * (freedo), the sensor three (it reports 4 V and more: more than two
+ * cells); 0 for a device of unknown kind, which then gets no level. */
+unsigned ha_battery_cells(enum ha_kind kind);
+void ha_battery_update(struct ha_battery *b, unsigned cells, uint16_t mv, uint32_t now_ms);
+/* 0-100; 0 when its level is not known. */
+unsigned ha_battery_percent(const struct ha_battery *b, unsigned cells);
+
 struct ha_device {
     char serial[16];         /* from d/<serial>/...; "" until one came */
     struct tado_report r;
@@ -104,6 +129,7 @@ struct ha_device {
     bool locked;             /* its child lock, as the gateway keeps it */
     uint16_t module;         /* a wall thermostat's interface module id, held, served and kept; 0: none */
     bool module_missing;     /* none held for GATEWAY_MODULE_MISSING_MS: it drives no boiler */
+    struct ha_battery battery;
 };
 
 /* A setpoint as Home Assistant and the page send it: degrees C ("21",
@@ -127,10 +153,10 @@ bool ha_fault_problem(uint32_t word);
 void ha_merge(struct tado_report *into, const struct tado_report *from);
 
 /* The entities that have a value (a room's climate entity always): bits of
- * 1u << enum ha_entity. */
-uint32_t ha_device_entities(const struct ha_device *d);
+ * 1ull << enum ha_entity. */
+uint64_t ha_device_entities(const struct ha_device *d);
 struct ha_target;
-uint32_t ha_zone_entities(const struct tado_report *zone, const struct ha_target *target);
+uint64_t ha_zone_entities(const struct tado_report *zone, const struct ha_target *target);
 
 size_t ha_device_state_topic(char *out, size_t cap, const char *serial);
 size_t ha_device_state(char *out, size_t cap, const struct ha_device *d);

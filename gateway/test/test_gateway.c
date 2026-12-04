@@ -516,7 +516,7 @@ static void publishes_a_report_for_home_assistant(void)
     CHECK(last_on("homeassistant/sensor/tado_SU9876543210/rssi/config") != NULL);
     CHECK(last_on("homeassistant/sensor/tado_SU9876543210/last_seen/config") != NULL);
     const char *state = last_on("tado/device/SU9876543210/state");
-    CHECK(state && strcmp(state, "{\"temperature\":18.66,\"humidity\":56.5,\"battery\":4.175,\"rssi\":-61,"
+    CHECK(state && strcmp(state, "{\"temperature\":18.66,\"humidity\":56.5,\"battery\":4.175,\"battery_level\":72,\"battery_low\":false,\"rssi\":-61,"
                                  "\"last_seen\":\"2026-11-06T12:00:00Z\"}") == 0);
     const char *zone_config = last_on("homeassistant/sensor/tado_zone_11/temperature/config");
     CHECK(zone_config && strstr(zone_config, "\"name\":\"Living\"")); /* the room's name */

@@ -165,7 +165,7 @@ struct gateway {
         uint32_t week_due_ms;
         uint32_t week_read_ms; /* when it last read the week, 0 never */
         struct ha_device d;   /* with its serial, "" until a request named it */
-        uint32_t discovered;  /* entities whose discovery config went out */
+        uint64_t discovered;  /* entities whose discovery config went out */
     } devices[INSTALL_MAX_DEVICES];
     struct gateway_room {
         bool used, dirty;
@@ -179,7 +179,7 @@ struct gateway {
         struct ha_target target; /* as last published */
         bool unconfirmed;     /* since unconfirmed_ms its device has not confirmed its target */
         uint32_t unconfirmed_ms;
-        uint32_t discovered;
+        uint64_t discovered;
         /* Auto: the room follows its schedule. What is in force is known once
          * the clock is: until then a room in Auto gets no write. */
         bool auto_mode;

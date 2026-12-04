@@ -322,7 +322,7 @@ function bigTemp(c) {
 
 function deviceFacts(s) {
   return [
-    s.battery != null ? `${s.battery.toFixed(2)} V` : null,
+    s.battery != null ? `${s.battery_low ? "battery low · " : ""}${s.battery_level != null ? `${s.battery_level}% ` : ""}${s.battery.toFixed(2)} V` : null,
     s.rssi != null ? `${s.rssi} dBm` : null,
     ago(s.last_seen),
   ].filter(Boolean).join(" · ") || "no report yet";

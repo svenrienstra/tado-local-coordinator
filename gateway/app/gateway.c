@@ -463,9 +463,9 @@ static void publish_device(struct gateway *g, struct gateway_device *dev)
     const struct ha_device *d = &dev->d;
     if (!d->serial[0])
         return;
-    uint32_t fresh = ha_device_entities(d) & ~dev->discovered;
+    uint64_t fresh = ha_device_entities(d) & ~dev->discovered;
     for (int e = 0; e <= HA_DEVICE_LAST; e++)
-        if ((fresh & 1u << e) &&
+        if ((fresh & 1ull << e) &&
             ha_device_discovery(g->topic, sizeof g->topic, g->payload, sizeof g->payload, d->serial, e))
             publish(g);
     dev->discovered |= fresh;
@@ -555,9 +555,9 @@ static struct ha_target target_of(struct gateway *g, struct gateway_room *r)
 
 static void publish_room(struct gateway *g, struct gateway_room *room)
 {
-    uint32_t fresh = ha_zone_entities(&room->r, &room->target) & ~room->discovered;
+    uint64_t fresh = ha_zone_entities(&room->r, &room->target) & ~room->discovered;
     for (int e = HA_ZONE_FIRST; e <= HA_ZONE_LAST; e++)
-        if ((fresh & 1u << e) && ha_zone_discovery(g->topic, sizeof g->topic, g->payload, sizeof g->payload,
+        if ((fresh & 1ull << e) && ha_zone_discovery(g->topic, sizeof g->topic, g->payload, sizeof g->payload,
                                                    room->zone, room->name, e))
             publish(g);
     room->discovered |= fresh;
@@ -884,6 +884,8 @@ static void session_report(void *ctx, const uint8_t device[8], const char *path,
     if (!d)
         return;
     ha_merge(&d->d.r, r);
+    if (r->fields & TADO_BATTERY)
+        ha_battery_update(&d->d.battery, ha_battery_cells(d->d.kind), r->battery_mv, now(g));
     d->dirty = true;
     if ((r->fields & TADO_MODULE) && is_thermostat(d))
         heard_module(g, d, r->module);

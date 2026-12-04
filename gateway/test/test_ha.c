@@ -83,7 +83,7 @@ static void a_zone_shows_the_setpoint_it_heats_to(void)
                             .zone_temperature = 1875};
     ha_merge(&z, &m);
     CHECK(ha_zone_state(out, sizeof out, &z, &(struct ha_target){0}) && strcmp(out, "{\"temperature\":18.75,\"setpoint\":21.00}") == 0);
-    CHECK(ha_zone_entities(&z, &(struct ha_target){0}) == (1u << HA_ZONE_TEMPERATURE | 1u << HA_ZONE_SETPOINT | 1u << HA_ZONE_CLIMATE));
+    CHECK(ha_zone_entities(&z, &(struct ha_target){0}) == (1ull << HA_ZONE_TEMPERATURE | 1ull << HA_ZONE_SETPOINT | 1ull << HA_ZONE_CLIMATE));
 }
 
 /* The room's thermostat: what it shows comes from the room's state, what is
@@ -118,7 +118,7 @@ static void a_room_is_a_climate_entity(void)
                  "\"availability_mode\":\"all\","
                  "\"device\":{\"identifiers\":[\"tado_zone_11\"],\"name\":\"Living\",\"manufacturer\":\"tado\"}}") == 0);
     struct tado_report none = {0};
-    CHECK(ha_zone_entities(&none, &(struct ha_target){0}) == 1u << HA_ZONE_CLIMATE); /* from the start */
+    CHECK(ha_zone_entities(&none, &(struct ha_target){0}) == 1ull << HA_ZONE_CLIMATE); /* from the start */
 
     /* The largest one fits the gateway's publishing buffer. */
     static struct gateway g;
@@ -165,7 +165,7 @@ static void a_valves_child_lock_switch(void)
 {
     char topic[96], payload[1536], serial[16];
     struct ha_device d = {.serial = "VA9876543210", .kind = HA_KIND_VALVE, .locked = true};
-    CHECK(ha_device_entities(&d) == 1u << HA_CHILD_LOCK);
+    CHECK(ha_device_entities(&d) == 1ull << HA_CHILD_LOCK);
     CHECK(ha_device_discovery(topic, sizeof topic, payload, sizeof payload, d.serial, HA_CHILD_LOCK));
     CHECK(strcmp(topic, "homeassistant/switch/tado_VA9876543210/child_lock/config") == 0);
     CHECK(strstr(payload, "\"command_topic\":\"tado/device/VA9876543210/lock/set\""));
@@ -200,7 +200,7 @@ static void a_valves_status_and_calibration(void)
     char out[256];
     CHECK(ha_device_state(out, sizeof out, &d) &&
           strcmp(out, "{\"child_lock\":false,\"status\":\"ok\",\"problem\":false,\"calibration\":\"started\"}") == 0);
-    CHECK(ha_device_entities(&d) == (1u << HA_CHILD_LOCK | 1u << HA_STATUS | 1u << HA_PROBLEM | 1u << HA_CALIBRATION));
+    CHECK(ha_device_entities(&d) == (1ull << HA_CHILD_LOCK | 1ull << HA_STATUS | 1ull << HA_PROBLEM | 1ull << HA_CALIBRATION));
 
     /* Off its radiator (code 8), as freedo measured; a failed calibration. */
     static const uint8_t err_unmounted[] = {0x01, 0xa3, 0x04, 0x00, 0x00, 0x40, 0x00};
@@ -255,9 +255,9 @@ static void the_boiler_on_the_thermostats_device(void)
     CHECK(strcmp(out, "{\"burner\":true,\"heating\":false,\"modulation\":46,\"flow\":57.40,"
                       "\"dhw_temperature\":42.80,\"boiler_demand\":0,\"boiler_code\":\"fault 28\","
                       "\"boiler_problem\":true,\"module\":\"80 (ebus_a)\"}") == 0);
-    uint32_t want = 1u << HA_BURNER | 1u << HA_HEATING | 1u << HA_MODULATION | 1u << HA_FLOW |
-                    1u << HA_DHW_TEMPERATURE | 1u << HA_BOILER_DEMAND | 1u << HA_BOILER_CODE |
-                    1u << HA_BOILER_PROBLEM | 1u << HA_MODULE;
+    uint32_t want = 1ull << HA_BURNER | 1ull << HA_HEATING | 1ull << HA_MODULATION | 1ull << HA_FLOW |
+                    1ull << HA_DHW_TEMPERATURE | 1ull << HA_BOILER_DEMAND | 1ull << HA_BOILER_CODE |
+                    1ull << HA_BOILER_PROBLEM | 1ull << HA_MODULE;
     CHECK(ha_device_entities(&d) == want);
 
     char topic[96], payload[1536];
@@ -288,7 +288,7 @@ static void the_boiler_on_the_thermostats_device(void)
     struct ha_device lost = {.serial = "RU1234567890", .kind = HA_KIND_THERMOSTAT};
     CHECK(ha_device_state(out, sizeof out, &lost) &&
           strcmp(out, "{\"boiler_problem\":false,\"module\":\"not set: set it on the setup page\"}") == 0);
-    CHECK(ha_device_entities(&lost) == (1u << HA_MODULE | 1u << HA_BOILER_PROBLEM));
+    CHECK(ha_device_entities(&lost) == (1ull << HA_MODULE | 1ull << HA_BOILER_PROBLEM));
     lost.module_missing = true;
     CHECK(ha_device_state(out, sizeof out, &lost) && strstr(out, "\"boiler_problem\":true"));
 }
@@ -332,13 +332,59 @@ static void away_and_boost(void)
           strcmp(out, "{\"mode\":\"heat\",\"target\":20.00,\"confirmed\":true,\"window\":true}") == 0);
 }
 
+/* A battery's level: the highest reading of the last buckets, so a sag
+ * while the motor runs does not count; low below 1.10 V a cell, back above
+ * 1.15 V; a percentage linear from 1.10 to 1.50 V a cell. */
+static void rates_a_battery_as_freedo_does(void)
+{
+    CHECK(ha_battery_cells(HA_KIND_VALVE) == 2 && ha_battery_cells(HA_KIND_SENSOR) == 3 &&
+          ha_battery_cells(HA_KIND_THERMOSTAT) == 3 && ha_battery_cells(HA_KIND_UNKNOWN) == 0);
+    struct ha_battery b = {0};
+    CHECK(ha_battery_percent(&b, 2) == 0);
+    uint32_t t = 1000;
+    ha_battery_update(&b, 2, 2900, t); /* 1.45 V a cell */
+    CHECK(b.known && !b.low && ha_battery_percent(&b, 2) == 87);
+    ha_battery_update(&b, 2, 2100, t + 60000u); /* a sag while the motor runs */
+    CHECK(!b.low && ha_battery_percent(&b, 2) == 87);
+    ha_battery_update(&b, 2, 2150, t + HA_BATTERY_BUCKET_MS + 1000u); /* the peak is one bucket back */
+    CHECK(!b.low && ha_battery_percent(&b, 2) == 87);
+    ha_battery_update(&b, 2, 2150, t + 2 * HA_BATTERY_BUCKET_MS + 1000u); /* now it is gone */
+    CHECK(b.low && ha_battery_percent(&b, 2) == 0);
+    ha_battery_update(&b, 2, 2280, t + 2 * HA_BATTERY_BUCKET_MS + 2000u); /* 1.14 V: not back yet */
+    CHECK(b.low && ha_battery_percent(&b, 2) == 10);
+    ha_battery_update(&b, 2, 3300, t + 2 * HA_BATTERY_BUCKET_MS + 3000u); /* new cells, over full */
+    CHECK(!b.low && ha_battery_percent(&b, 2) == 100);
+    /* A long silence starts afresh, keeping the low flag until a reading says otherwise. */
+    b = (struct ha_battery){0};
+    ha_battery_update(&b, 3, 3000, t);
+    CHECK(b.low);
+    ha_battery_update(&b, 3, 3400, t + 10 * HA_BATTERY_BUCKET_MS);
+    CHECK(b.low && ha_battery_percent(&b, 3) == 8);
+
+    /* Level and low on the device's state and as entities, for a known kind only. */
+    struct ha_device d = {.kind = HA_KIND_VALVE};
+    ha_battery_update(&d.battery, 2, 2900, t);
+    CHECK(ha_device_entities(&d) & 1ull << HA_BATTERY_LEVEL && ha_device_entities(&d) & 1ull << HA_BATTERY_LOW);
+    char out[256];
+    CHECK(ha_device_state(out, sizeof out, &d) && strstr(out, "\"battery_level\":87,\"battery_low\":false"));
+    d.kind = HA_KIND_UNKNOWN;
+    CHECK(!(ha_device_entities(&d) & 1ull << HA_BATTERY_LEVEL));
+    CHECK(ha_device_state(out, sizeof out, &d) && !strstr(out, "battery_level"));
+    char topic[96], payload[1536];
+    CHECK(ha_device_discovery(topic, sizeof topic, payload, sizeof payload, "VA1234567890", HA_BATTERY_LOW));
+    CHECK(strcmp(topic, "homeassistant/binary_sensor/tado_VA1234567890/battery_low/config") == 0 &&
+          strstr(payload, "\"device_class\":\"battery\"") && strstr(payload, "\"entity_category\":\"diagnostic\""));
+    CHECK(ha_device_discovery(topic, sizeof topic, payload, sizeof payload, "VA1234567890", HA_BATTERY_LEVEL));
+    CHECK(strstr(payload, "\"unit_of_measurement\":\"%\"") && strstr(payload, "value_json.battery_level"));
+}
+
 /* A room's open window: a window binary sensor on its state, and a button
  * that closes it, for every room the gateway knows. */
 static void a_rooms_window_sensor_and_button(void)
 {
     struct tado_report none = {0};
     CHECK(ha_zone_entities(&none, &(struct ha_target){.known = true}) ==
-          (1u << HA_ZONE_WINDOW | 1u << HA_ZONE_WINDOW_RESET | 1u << HA_ZONE_CLIMATE));
+          (1ull << HA_ZONE_WINDOW | 1ull << HA_ZONE_WINDOW_RESET | 1ull << HA_ZONE_CLIMATE));
     char topic[96], payload[1536];
     CHECK(ha_zone_discovery(topic, sizeof topic, payload, sizeof payload, 4, "Den", HA_ZONE_WINDOW));
     CHECK(strcmp(topic, "homeassistant/binary_sensor/tado_zone_4/window/config") == 0);
@@ -354,6 +400,7 @@ void run_ha_tests(void)
 {
     reads_a_zone_command_topic();
     a_rooms_window_sensor_and_button();
+    rates_a_battery_as_freedo_does();
     away_and_boost();
     a_room_is_a_climate_entity();
     a_valves_child_lock_switch();
