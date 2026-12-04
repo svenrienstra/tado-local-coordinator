@@ -32,13 +32,16 @@
  * After a room's flags came its controller and open-window options: kp, ki,
  * kd, window_s u16 (tado_zone_options; all 0: the defaults), with flag bit 2
  * for open-window detection off; a room without them, or with values out of
- * install_options_ok, gets the defaults. */
+ * install_options_ok, gets the defaults. After them came the room's week
+ * source: source_len, source (install_source_ok; empty: the week is edited
+ * here). */
 
 #define INSTALL_MAX_ROOMS   SESSION_MAX_ZONES
 #define INSTALL_MAX_DEVICES 16
 #define INSTALL_NAME_MAX    23 /* bytes of UTF-8 */
 #define INSTALL_SERIAL_MAX  15
 #define INSTALL_TIMEZONE_MAX 47
+#define INSTALL_SOURCE_MAX  47 /* "schedule." and a Home Assistant object id */
 #define INSTALL_VERSION     3 /* 1 and 2 never ran on a gateway: nothing to read them from */
 #define INSTALL_TAG_END      0
 #define INSTALL_TAG_SETTINGS 1
@@ -54,7 +57,7 @@
 #define INSTALL_STALE_MINUTES_DEFAULT 30
 #define INSTALL_STALE_MINUTES_MAX     1440
 #define INSTALL_MAX_BLOB \
-    (1 + 8 + INSTALL_TIMEZONE_MAX + INSTALL_MAX_ROOMS * (17 + INSTALL_NAME_MAX) + INSTALL_MAX_DEVICES * (15 + INSTALL_SERIAL_MAX) + 2)
+    (1 + 8 + INSTALL_TIMEZONE_MAX + INSTALL_MAX_ROOMS * (18 + INSTALL_NAME_MAX + INSTALL_SOURCE_MAX) + INSTALL_MAX_DEVICES * (15 + INSTALL_SERIAL_MAX) + 2)
 #define INSTALL_MAX_SCHEDULES_BLOB (1 + INSTALL_MAX_ROOMS * SCHEDULE_DAYS * (5 + 4 * SCHEDULE_DAY_BLOCKS) + 2)
 
 struct install_room {
@@ -65,6 +68,7 @@ struct install_room {
     bool off;               /* switched off: no heating, home or away */
     bool auto_mode;         /* follows its schedule */
     struct tado_zone_options options; /* zeroed: the defaults */
+    char source[INSTALL_SOURCE_MAX + 1]; /* who edits its week: "" here, else a Home Assistant schedule */
     struct schedule schedule;
 };
 
@@ -91,6 +95,10 @@ struct install {
 /* A room name: 1-23 bytes, no control characters, quotes or backslashes, so
  * it goes into JSON and MQTT payloads as it is. */
 bool install_name_ok(const char *name, size_t len);
+
+/* A room's week source: "schedule." and an object id of a-z, 0-9 and '_',
+ * up to INSTALL_SOURCE_MAX in all. */
+bool install_source_ok(const char *source, size_t len);
 
 /* A time zone: up to INSTALL_TIMEZONE_MAX printable characters, none that
  * JSON or a form would need escaped (quotes, backslash, '&', '='). */

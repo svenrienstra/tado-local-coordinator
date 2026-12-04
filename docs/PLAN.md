@@ -755,17 +755,28 @@ rooms that heat only while the boiler runs (3.8).
     publishes retained in the room's state. The setup page then shows the
     week read-only, with "Stop managing from HA". Without that, an edit on
     the page would be overwritten silently at the next sync.
-  - **Limit:** the gateway holds 6 blocks a day. With gaps, that is two
+  - **Limit:** the gateway held 6 blocks a day. With gaps, that is two
     ranges a day (three when one touches midnight). The devices take up to
     255 bytes a day program (freedo PROTOCOL.md), about 20 blocks, so raise
     `SCHEDULE_DAY_BLOCKS` to 12. That costs flash and the text form's
     length (`SCHEDULE_TEXT_MAX`, `WEB_MAX_BODY`), both still small.
   - **Steps:**
-    1. Raise the day blocks to 12.
-    2. Add the source topic and the page's read-only week.
-    3. Write the blueprint and a test helper on the plant.
+    1. Raise the day blocks to 12. Built (2026-12-04).
+    2. Add the source topic and the page's read-only week. Built
+       (2026-12-04): `source/set` takes `schedule.<id>` or `none` (an empty
+       command is dropped), kept in flash with the room, shown in
+       `/api/state`; the gateway publishes no source topic, nothing needs
+       it. A page `POST .../schedule` answers 409 while it is set. The
+       echo now also comes for an unchanged week, else the hourly run
+       would never be confirmed.
+    3. Write the blueprint (built, `homeassistant/blueprints/`; its week
+       template checked in Home Assistant's template engine) and a test
+       helper on the plant (to do, with the user's go-ahead).
     4. Check what event a helper edit fires.
-    5. Document it.
+    5. Document it (gateway/README.md).
+    6. Still to see on the plant: a device reading a week of several Block2
+       blocks to the end (12 blocks on seven different days is about 870
+       bytes; so far only a 128-byte week was seen).
   - **Not chosen:**
     - A custom Lovelace card that edits the gateway's week. That means a JS
       resource to ship, and HA's own helper editor exists already.

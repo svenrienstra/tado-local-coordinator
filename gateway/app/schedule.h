@@ -11,7 +11,7 @@
  * block heats to its setpoint or is off. Times are the home's local time. */
 
 #define SCHEDULE_DAYS       7 /* Monday first */
-#define SCHEDULE_DAY_BLOCKS 6
+#define SCHEDULE_DAY_BLOCKS 12 /* a day program of 12 is about 130 of the devices' 255 bytes */
 #define SCHEDULE_OFF        0 /* a block's setpoint: no heating */
 #define SCHEDULE_TEXT_MAX   (SCHEDULE_DAYS * SCHEDULE_DAY_BLOCKS * 12 + 8)
 

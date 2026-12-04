@@ -104,6 +104,8 @@ static void put_state(struct gateway *g, struct out *o)
             wrote(o, ha_zone_state(o->buf + o->len, o->cap - o->len, &r->r, &r->target));
         if (r->auto_mode && r->sched_has_next)
             put_next(g, o, r);
+        if (r->source[0])
+            put(o, ",\"source\":\"%s\"", r->source);
         put(o, "}");
         first = false;
     }
@@ -307,16 +309,27 @@ static int rooms(struct gateway *g, bool get, const char *rest, const char *body
             put(o, "{\"schedule\":\"%s\"}", text);
             return answer(o, 200, NULL);
         }
+        if (r->source[0])
+            return answer(o, 409, "its week comes from Home Assistant: stop that first");
+        _Static_assert(SCHEDULE_DAY_BLOCKS == 12, "the answer below says 12");
         struct schedule sched;
         if (web_form(body, len, "schedule", text, sizeof text) != WEB_FIELD_OK ||
             !schedule_parse(text, strlen(text), &sched))
-            return answer(o, 400, "schedule: each day from 00:00, up to 6 blocks of HH:MM=degrees or off, days "
+            return answer(o, 400, "schedule: each day from 00:00, up to 12 blocks of HH:MM=degrees or off, days "
                                   "separated by ;");
         gateway_set_schedule(g, (uint8_t)zone, &sched);
         return ok(o);
     }
     if (strcmp(rest, "/options") == 0)
         return room_options(g, r, get, body, len, o);
+    if (strcmp(rest, "/source") == 0 && !get) {
+        /* source=none: its week is edited here again (or a schedule.<id>). */
+        char v[INSTALL_SOURCE_MAX + 1];
+        if (web_form(body, len, "source", v, sizeof v) != WEB_FIELD_OK ||
+            !gateway_set_room_source(g, r->zone, v, strlen(v)))
+            return answer(o, 400, "source: none or schedule.<id>");
+        return ok(o);
+    }
     if (strcmp(rest, "/window") == 0 && !get) {
         /* state=open|closed (a window sensor) or reset (a person). */
         char v[8];

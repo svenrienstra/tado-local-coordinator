@@ -236,6 +236,8 @@ enum ha_zone_command ha_zone_command(const char *topic, unsigned *zone)
         return HA_ZONE_SCHEDULE_SET;
     if (strcmp(topic + end, "window/set") == 0)
         return HA_ZONE_WINDOW_SET;
+    if (strcmp(topic + end, "source/set") == 0)
+        return HA_ZONE_SOURCE_SET;
     return HA_ZONE_NO_COMMAND;
 }
 

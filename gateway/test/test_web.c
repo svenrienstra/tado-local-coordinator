@@ -80,12 +80,14 @@ static void the_installation_survives_its_encoding(void)
         full.rooms[i] = (struct install_room){.zone = (uint8_t)(i + 1), .name = "12345678901234567890123",
                                               .setpoint = 2000, .auto_mode = true,
                                               .options = {INSTALL_KP_MAX, INSTALL_KI_MAX, INSTALL_KD_MAX, true,
-                                                          INSTALL_WINDOW_S_MAX}};
+                                                          INSTALL_WINDOW_S_MAX},
+                                              .source = "schedule.a_room_with_the_longest_object_id_xxxx"};
+        _Static_assert(sizeof "schedule.a_room_with_the_longest_object_id_xxxx" == INSTALL_SOURCE_MAX + 1, "the longest");
         for (size_t d = 0; d < SCHEDULE_DAYS; d++) { /* every day full */
             full.rooms[i].schedule.day[d].n = SCHEDULE_DAY_BLOCKS;
             for (size_t b = 0; b < SCHEDULE_DAY_BLOCKS; b++)
                 full.rooms[i].schedule.day[d].b[b] =
-                    (struct schedule_block){(uint16_t)(b * 120 + d), (uint16_t)(b == 2 ? SCHEDULE_OFF : 1500 + 100 * b)};
+                    (struct schedule_block){(uint16_t)(b * 120 + d), (uint16_t)(b == 2 ? SCHEDULE_OFF : 1500 + 50 * b)};
             full.rooms[i].schedule.day[d].b[0].start = 0;
         }
     }
@@ -102,7 +104,7 @@ static void the_installation_survives_its_encoding(void)
     CHECK(install_decode_schedules(sched, sn, &back));
     for (size_t i = 0; i < INSTALL_MAX_ROOMS; i++)
         CHECK(back.rooms[i].auto_mode && !back.rooms[i].off && back.rooms[i].options.window_off &&
-              back.rooms[i].options.kd == INSTALL_KD_MAX &&
+              back.rooms[i].options.kd == INSTALL_KD_MAX && strcmp(back.rooms[i].source, full.rooms[i].source) == 0 &&
               memcmp(&back.rooms[i].schedule, &full.rooms[i].schedule, sizeof full.rooms[i].schedule) == 0);
 }
 

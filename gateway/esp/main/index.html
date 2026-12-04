@@ -232,13 +232,14 @@
 </main>
 <dialog id="sched">
   <div class="sched-head"><svg><use href="#i-cal"/></svg><b id="sched-title">Schedule</b><button id="sched-close" title="Close">✕</button></div>
-  <div class="hint">Each day starts at 00:00; up to 6 blocks a day, each heats to its temperature until the next one. Empty temperature: off. In Auto the room follows this week; a change on the device or here holds until the next block.</div>
+  <div class="hint" id="sched-source" hidden><span id="sched-source-text"></span> <button id="sched-unlink">Stop managing from HA</button></div>
+  <div class="hint">Each day starts at 00:00; up to <span id="sched-blocks">12</span> blocks a day, each heats to its temperature until the next one. Empty temperature: off. In Auto the room follows this week; a change on the device or here holds until the next block.</div>
   <div class="sched-body" id="sched-days"></div>
   <div class="error" id="sched-error" style="padding: 0 16px"></div>
   <div class="sched-foot">
-    <button id="copy-weekdays">Monday → Tue–Fri</button>
+    <span id="sched-copy"><button id="copy-weekdays">Monday → Tue–Fri</button>
     <button id="copy-all">Monday → every day</button>
-    <button id="copy-weekend">Saturday → Sunday</button>
+    <button id="copy-weekend">Saturday → Sunday</button></span>
     <span class="spacer"></span>
     <button id="sched-cancel">Cancel</button>
     <button class="primary" id="sched-save">Save</button>
@@ -411,7 +412,7 @@ function roomTile(r) {
     const v = prompt("Temperature while away, in °C (empty: off)", r.away_setpoint ? String(r.away_setpoint / 100) : "");
     if (v !== null) act(`/api/rooms/${r.zone}`, { away_setpoint: v.trim() === "" ? "off" : v.trim().replace(",", ".") });
   };
-  const sched = el("button", { title: "Schedule" }, icon("cal"));
+  const sched = el("button", { title: r.source ? `Schedule, from Home Assistant (${r.source})` : "Schedule" }, icon("cal"));
   sched.onclick = () => openSchedule(r);
   const tune = el("button", { title: "Tuning: controller and open window" }, icon("tune"));
   tune.onclick = () => openOptions(r);
@@ -501,7 +502,7 @@ function deviceCard(d) {
 /* --- the week editor ---------------------------------------------------- */
 /* The week in the gateway's text form: "00:00=17,06:30=21;..." Monday first. */
 const DAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
-let editing = null; /* {zone, days: [[{t: "HH:MM", v: "21" | ""}]]} */
+let editing = null; /* {zone, locked, days: [[{t: "HH:MM", v: "21" | ""}]]}; locked: its week comes from Home Assistant */
 
 function parseWeek(text) {
   return text.split(";").map((day) => day.split(",").map((b) => {
@@ -535,10 +536,10 @@ function drawDay(i) {
   });
   const blocks = el("div", { className: "blocks" });
   day.forEach((b, k) => {
-    const time = el("input", { type: "time", value: b.t, disabled: k === 0, step: 60, title: k === 0 ? "Each day starts at 00:00" : "Start" });
+    const time = el("input", { type: "time", value: b.t, disabled: k === 0 || editing.locked, step: 60, title: k === 0 ? "Each day starts at 00:00" : "Start" });
     time.onchange = () => { b.t = time.value || b.t; drawDays(); };
     const v = el("input", { className: "deg", type: "number", min: state.setpoint_min / 100, max: state.setpoint_max / 100,
-      step: 0.5, placeholder: "off", value: b.v, title: "°C, empty: off" });
+      step: 0.5, placeholder: "off", value: b.v, title: "°C, empty: off", disabled: editing.locked });
     v.onchange = () => {
       /* Text the browser cannot read as a number has value "", which is off here. */
       if (v.validity.badInput) { $("sched-error").textContent = `${DAYS[i]} ${b.t}: not a temperature`; v.value = b.v; return; }
@@ -547,10 +548,10 @@ function drawDay(i) {
     };
     const del = el("button", { textContent: "✕", title: "Remove" });
     del.onclick = () => { day.splice(k, 1); drawDays(); };
-    blocks.append(el("div", { className: "block" }, time, v, "°", k ? del : null));
+    blocks.append(el("div", { className: "block" }, time, v, "°", k && !editing.locked ? del : null));
   });
   const last = minutes(day[day.length - 1].t);
-  if (day.length < state.day_blocks && last < 1439) {
+  if (!editing.locked && day.length < state.day_blocks && last < 1439) {
     const add = el("button", { className: "add-block", textContent: "+ block" });
     add.onclick = () => {
       const at = Math.min(last + 60, Math.floor((last + 1440) / 2)); /* before midnight */
@@ -585,9 +586,14 @@ async function openSchedule(r) {
   $("error").textContent = "";
   const res = await fetch(`/api/rooms/${r.zone}/schedule`).catch((e) => e);
   if (res instanceof Error || !res.ok) { $("error").textContent = "Could not read the schedule"; return; }
-  editing = { zone: r.zone, days: parseWeek((await res.json()).schedule) };
+  editing = { zone: r.zone, locked: !!r.source, days: parseWeek((await res.json()).schedule) };
   $("sched-title").textContent = `Schedule · ${r.name}${r.auto ? "" : " (in Heat: Auto follows it)"}`;
   $("sched-error").textContent = "";
+  $("sched-blocks").textContent = state.day_blocks;
+  $("sched-source").hidden = !editing.locked;
+  $("sched-source-text").textContent = `🔒 This week comes from Home Assistant (${r.source}): edit it there. ` +
+    "To edit it here, stop managing it from Home Assistant, and turn off its sync automation there too, or it takes the week back at its next run.";
+  $("sched-copy").hidden = $("sched-save").hidden = editing.locked;
   drawDays();
   $("sched").showModal();
 }
@@ -601,6 +607,11 @@ $("copy-weekdays").onclick = () => copyDay(0, [1, 2, 3, 4]);
 $("copy-all").onclick = () => copyDay(0, [1, 2, 3, 4, 5, 6]);
 $("copy-weekend").onclick = () => copyDay(5, [6]);
 $("sched-cancel").onclick = $("sched-close").onclick = () => $("sched").close();
+$("sched-unlink").onclick = async () => {
+  if (!(await act(`/api/rooms/${editing.zone}/source`, { source: "none" }, $("sched-error")))) return;
+  const r = state.rooms.find((x) => x.zone === editing.zone);
+  if (r) { $("sched").close(); openSchedule(r); }
+};
 $("sched-save").onclick = async () => {
   const problem = weekProblem(editing.days);
   if (problem) { $("sched-error").textContent = problem; return; }

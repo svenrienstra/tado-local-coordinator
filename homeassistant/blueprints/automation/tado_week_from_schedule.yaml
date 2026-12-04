@@ -1,0 +1,180 @@
+blueprint:
+  name: tado room week from a schedule
+  description: >-
+    Sends a Schedule helper's week to a room of the tado local gateway, which
+    runs it (also without Home Assistant) and gives it to the room's devices.
+    Each block of the helper needs its temperature as Additional data, for
+    example `temperature: 21` (or `temperature: "off"`). A time without a
+    block heats to the between-blocks temperature. Up to 12 changes a day.
+    While this runs, the gateway's setup page shows the room's week read-only.
+  domain: automation
+  source_url: https://github.com/svenrienstra/tado-local-coordinator/blob/master/homeassistant/blueprints/automation/tado_week_from_schedule.yaml
+  homeassistant:
+    min_version: "2025.6.0"
+  input:
+    schedule_entity:
+      name: Schedule
+      description: The Schedule helper with the room's week.
+      selector:
+        entity:
+          domain: schedule
+    room:
+      name: Room
+      description: The room's thermostat from the tado gateway.
+      selector:
+        entity:
+          domain: climate
+          integration: mqtt
+    between:
+      name: Between blocks
+      description: The temperature outside the helper's blocks, in °C. 0 is off.
+      default: 0
+      selector:
+        number:
+          min: 0
+          max: 25
+          step: 0.5
+          unit_of_measurement: °C
+          mode: box
+
+mode: restart
+
+triggers:
+  - trigger: homeassistant
+    event: start
+  - trigger: state
+    entity_id: !input schedule_entity
+    note: Any change, attributes too, which may include an edit of the helper.
+  - trigger: time_pattern
+    minutes: 7
+    note: Hourly catch-up; an unchanged week costs the gateway nothing.
+
+variables:
+  schedule_entity: !input schedule_entity
+  room: !input room
+  between: !input between
+  zone: >-
+    {%- set ns = namespace(zone=0) -%}
+    {%- for i in device_attr(device_id(room), 'identifiers') or [] -%}
+      {%- if i[0] == 'mqtt' and i[1].startswith('tado_zone_') -%}{%- set ns.zone = i[1][10:] | int(0) -%}{%- endif -%}
+    {%- endfor -%}
+    {{ ns.zone }}
+
+conditions:
+  - condition: template
+    value_template: "{{ zone | int(0) > 0 }}"
+    note: The room must be one of the gateway's.
+
+actions:
+  - action: schedule.get_schedule
+    target:
+      entity_id: "{{ schedule_entity }}"
+    response_variable: got
+  - variables:
+      # The gateway's text form: Monday first, days separated by ';', each
+      # day's blocks HH:MM=T from 00:00, T in °C as the gateway writes it
+      # ("21", "20.5") or "off". Equal neighbours are merged.
+      result: >-
+        {%- set ns = namespace(days=[], error='') -%}
+        {%- set names = ['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday'] -%}
+        {%- set gap_c = (between | float(0) * 100) | round | int -%}
+        {%- set gap = 'off' if gap_c == 0 else gap_c -%}
+        {%- for day in names -%}
+          {%- set d = namespace(blocks=[], at=0, last=none) -%}
+          {%- for r in got.get(schedule_entity, {}).get(day, []) | sort(attribute='from') -%}
+            {%- set f = (r['from'] | string) -%}
+            {%- set t = (r['to'] | string) -%}
+            {%- set fm = f[0:2] | int * 60 + f[3:5] | int -%}
+            {%- set tm = 1440 if t[0:2] == '24' or t.startswith('23:59:59') else t[0:2] | int * 60 + t[3:5] | int -%}
+            {%- set raw = (r['data'] | default({}, true)).get('temperature') -%}
+            {%- if raw is none -%}
+              {%- set ns.error = ns.error or (day | capitalize ~ ' ' ~ f[0:5] ~ ': the block has no temperature') -%}
+            {%- elif raw | string | lower == 'off' -%}
+              {%- set v = 'off' -%}
+            {%- else -%}
+              {%- set v = (raw | float(-1) * 100) | round | int -%}
+              {%- if v < 500 or v > 2500 -%}
+                {%- set ns.error = ns.error or (day | capitalize ~ ' ' ~ f[0:5] ~ ': ' ~ raw ~ ' is not 5 to 25 °C') -%}
+              {%- endif -%}
+            {%- endif -%}
+            {%- if fm > d.at and d.last != gap -%}
+              {%- set d.blocks = d.blocks + [[d.at, gap]] -%}{%- set d.last = gap -%}
+            {%- endif -%}
+            {%- if raw is not none and d.last != v -%}
+              {%- set d.blocks = d.blocks + [[fm, v]] -%}{%- set d.last = v -%}
+            {%- endif -%}
+            {%- set d.at = tm -%}
+          {%- endfor -%}
+          {%- if d.at < 1440 and d.last != gap -%}
+            {%- set d.blocks = d.blocks + [[d.at, gap]] -%}
+          {%- endif -%}
+          {%- if d.blocks | count > 12 -%}
+            {%- set ns.error = ns.error or (day | capitalize ~ ' needs ' ~ d.blocks | count ~ ' changes, the gateway holds 12: merge blocks or close a gap') -%}
+          {%- endif -%}
+          {%- set text = namespace(parts=[]) -%}
+          {%- for b in d.blocks -%}
+            {%- set c = b[1] -%}
+            {%- if c == 'off' -%}{%- set deg = 'off' -%}
+            {%- elif c % 100 == 0 -%}{%- set deg = (c // 100) | string -%}
+            {%- elif c % 10 == 0 -%}{%- set deg = '%d.%d' | format(c // 100, (c % 100) // 10) -%}
+            {%- else -%}{%- set deg = '%d.%02d' | format(c // 100, c % 100) -%}
+            {%- endif -%}
+            {%- set text.parts = text.parts + ['%02d:%02d=%s' | format(b[0] // 60, b[0] % 60, deg)] -%}
+          {%- endfor -%}
+          {%- set ns.days = ns.days + [text.parts | join(',')] -%}
+        {%- endfor -%}
+        {{ {'text': ns.days | join(';'), 'error': ns.error} }}
+      notification_id: "tado_week_zone_{{ zone }}"
+  - if:
+      - condition: template
+        value_template: "{{ result.error != '' }}"
+    then:
+      - action: persistent_notification.create
+        data:
+          notification_id: "{{ notification_id }}"
+          title: "tado: {{ state_attr(room, 'friendly_name') }} week not sent"
+          message: "{{ state_attr(schedule_entity, 'friendly_name') }}: {{ result.error }}. The room keeps its last week."
+      - stop: "{{ result.error }}"
+  - action: mqtt.publish
+    data:
+      topic: "tado/zone/{{ zone }}/source/set"
+      payload: "{{ schedule_entity }}"
+      qos: 1
+    note: The gateway's page shows the week read-only while this is set.
+  - parallel:
+      - sequence:
+          - wait_for_trigger:
+              - trigger: mqtt
+                topic: "tado/zone/{{ zone }}/schedule"
+                payload: "{{ result.text }}"
+            timeout:
+              seconds: 30
+            note: >-
+              The gateway echoes the week it holds, also an unchanged one; a
+              refused week is not echoed.
+          - if:
+              - condition: template
+                value_template: "{{ wait.completed }}"
+            then:
+              - action: persistent_notification.dismiss
+                data:
+                  notification_id: "{{ notification_id }}"
+            else:
+              - action: persistent_notification.create
+                data:
+                  notification_id: "{{ notification_id }}"
+                  title: "tado: {{ state_attr(room, 'friendly_name') }} week not confirmed"
+                  message: >-
+                    The gateway did not echo the week of
+                    {{ state_attr(schedule_entity, 'friendly_name') }} within
+                    30 s: it is offline, or refused it (see its log on
+                    tado/log). It is sent again within the hour.
+      - sequence:
+          - delay:
+              seconds: 1
+            note: Lets the wait above subscribe first; the echo is retained as well.
+          - action: mqtt.publish
+            data:
+              topic: "tado/zone/{{ zone }}/schedule/set"
+              payload: "{{ result.text }}"
+              qos: 1

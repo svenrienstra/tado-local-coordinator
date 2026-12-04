@@ -332,6 +332,7 @@ static void save_install(struct gateway *g)
         o->auto_mode = r->auto_mode;
         o->options = r->options;
         memcpy(o->name, r->name, sizeof o->name);
+        memcpy(o->source, r->source, sizeof o->source);
     }
     for (size_t i = 0; i < INSTALL_MAX_DEVICES; i++) {
         const struct gateway_device *d = &g->devices[i];
@@ -972,6 +973,7 @@ void gateway_init(struct gateway *g, const struct gateway_identity *id, const st
         r->options = in->rooms[i].options;
         r->schedule = in->rooms[i].schedule;
         memcpy(r->name, in->rooms[i].name, sizeof r->name);
+        memcpy(r->source, in->rooms[i].source, sizeof r->source);
     }
     for (size_t i = 0; i < in->n_devices && i < INSTALL_MAX_DEVICES; i++) {
         struct gateway_device *d = &g->devices[i];
@@ -1193,6 +1195,26 @@ bool gateway_set_room_options(struct gateway *g, uint8_t zone, const struct tado
     return true;
 }
 
+bool gateway_set_room_source(struct gateway *g, uint8_t zone, const char *source, size_t len)
+{
+    struct gateway_room *r = gateway_room(g, zone);
+    bool none = len == 4 && memcmp(source, "none", 4) == 0;
+    if (!r || (!none && !install_source_ok(source, len)))
+        return false;
+    if (none)
+        len = 0;
+    if (strlen(r->source) == len && memcmp(r->source, source, len) == 0)
+        return true;
+    memcpy(r->source, source, len);
+    r->source[len] = '\0';
+    save_soon(g);
+    if (len)
+        notice(g, "room %s: its week comes from Home Assistant (%s)", r->name, r->source);
+    else
+        notice(g, "room %s: its week is edited here again", r->name);
+    return true;
+}
+
 bool gateway_set_off(struct gateway *g, uint8_t zone, bool off)
 {
     struct gateway_room *r = gateway_room(g, zone);
@@ -1350,8 +1372,10 @@ bool gateway_set_schedule(struct gateway *g, uint8_t zone, const struct schedule
     struct gateway_room *r = gateway_room(g, zone);
     if (!r || !schedule_valid(sched))
         return false;
-    if (memcmp(&r->schedule, sched, sizeof *sched) == 0)
+    if (memcmp(&r->schedule, sched, sizeof *sched) == 0) {
+        publish_schedule(g, r); /* the echo a sender waits for, as for a new week */
         return true;
+    }
     r->schedule = *sched;
     r->dirty = true;
     save_schedules(g);
@@ -1760,6 +1784,9 @@ void gateway_command(struct gateway *g, const char *topic, const char *payload, 
             ok = (boost || payload_is(payload, len, "none")) && gateway_boost(g, (uint8_t)zone, boost) == GATEWAY_BOOST_OK;
             break;
         }
+        case HA_ZONE_SOURCE_SET:
+            ok = gateway_set_room_source(g, (uint8_t)zone, payload, len);
+            break;
         case HA_ZONE_WINDOW_SET: {
             enum session_window w;
             ok = gateway_window_word(payload, len, &w) && gateway_window(g, (uint8_t)zone, w);

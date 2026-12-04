@@ -303,7 +303,8 @@ static void on_mqtt(void *arg, esp_event_base_t base, int32_t id, void *data)
 {
     (void)arg, (void)base;
     esp_mqtt_event_handle_t ev = data;
-    struct command c = {0};
+    static struct command c; /* about 1 KB, off the MQTT task's stack; only that task runs this */
+    memset(&c, 0, sizeof c);
     switch ((esp_mqtt_event_id_t)id) {
     case MQTT_EVENT_CONNECTED:
         ESP_LOGI(TAG, "mqtt connected");
@@ -320,8 +321,8 @@ static void on_mqtt(void *arg, esp_event_base_t base, int32_t id, void *data)
         atomic_store(&mqtt_up, false);
         break;
     case MQTT_EVENT_DATA:
-        /* Whole short messages only: a command is a few bytes. */
-        if (ev->topic_len <= 0 || (size_t)ev->topic_len >= sizeof c.topic || ev->data_len > ev->total_data_len ||
+        /* Whole messages only, never the first part of a longer one. */
+        if (ev->topic_len <= 0 || (size_t)ev->topic_len >= sizeof c.topic || ev->data_len != ev->total_data_len ||
             ev->current_data_offset != 0 || (size_t)ev->data_len > sizeof c.payload)
             break;
         c.kind = COMMAND_MESSAGE;
@@ -440,7 +441,7 @@ static esp_err_t on_api(httpd_req_t *req)
     call.body[call.len] = '\0';
     strcpy(call.method, post ? "POST" : "GET");
     strcpy(call.path, req->uri);
-    struct command c = {.kind = COMMAND_WEB};
+    static struct command c = {.kind = COMMAND_WEB}; /* off the server's stack; one request at a time */
     xQueueSend(commands, &c, portMAX_DELAY);
     xSemaphoreTake(call.done, portMAX_DELAY);
     httpd_resp_set_status(req, status_line(call.status));
@@ -512,7 +513,7 @@ static esp_err_t on_firmware(httpd_req_t *req)
     snprintf(out, sizeof out, "{\"firmware\":\"%.32s\",\"restarting\":true}", desc.version);
     httpd_resp_set_type(req, "application/json");
     httpd_resp_sendstr(req, out);
-    struct command c = {.kind = COMMAND_RESTART};
+    static struct command c = {.kind = COMMAND_RESTART}; /* off the server's stack */
     snprintf(c.payload, sizeof c.payload, "%.32s", desc.version);
     xQueueSend(commands, &c, portMAX_DELAY);
     return ESP_OK;

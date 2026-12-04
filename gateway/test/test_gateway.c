@@ -1646,6 +1646,58 @@ static void a_schedule_comes_over_mqtt(void)
     char text[SCHEDULE_TEXT_MAX];
     size_t tn = schedule_format(&gateway_room(&gw, 11)->schedule, text, sizeof text);
     CHECK(tn == strlen(WEEK) && memcmp(text, WEEK, tn) == 0);
+
+    /* The same week again, as Home Assistant's sync sends it each hour: it
+     * is echoed, which the sync waits for, and nothing else happens. */
+    size_t published_before = n_published;
+    jobs_before = jobs;
+    gateway_command(&gw, "tado/zone/11/schedule/set", WEEK, strlen(WEEK), false);
+    run(40); /* past the 30 s after which a new week is offered to the devices */
+    CHECK(n_published > published_before && strcmp(published[published_before].topic, "tado/zone/11/schedule") == 0 &&
+          strcmp(published[published_before].payload, WEEK) == 0);
+    CHECK(jobs == jobs_before);
+    CHECK(schedule_saves == 1);
+    memset(&inst.timezone, 0, sizeof inst.timezone);
+}
+
+/* A room whose week comes from Home Assistant: the source over MQTT, kept in
+ * flash and shown on the page, which may not edit the week then; "none" from
+ * either side ends it. */
+static void a_week_from_home_assistant_locks_the_page_editor(void)
+{
+    struct gateway_identity id = identity_in_auto();
+    start(&id);
+    run(3);
+    static char out[8192];
+    static const char *const bad[] = {"schedule.", "schedule.Living", "input_text.week", "schedule.a-b", "",
+                                      "schedule.a_room_with_the_longest_object_id_xxxxx"};
+    for (size_t i = 0; i < sizeof bad / sizeof bad[0]; i++) {
+        gateway_command(&gw, "tado/zone/11/source/set", bad[i], strlen(bad[i]), false);
+        CHECK(gateway_room(&gw, 11)->source[0] == '\0');
+    }
+    const char *src = "schedule.living_room_heating";
+    gateway_command(&gw, "tado/zone/11/source/set", src, strlen(src), false);
+    CHECK(strcmp(gateway_room(&gw, 11)->source, src) == 0 &&
+          logged("room Living: its week comes from Home Assistant (schedule.living_room_heating)"));
+    CHECK(web("GET", "/api/state", "", out, sizeof out) == 200 && strstr(out, "\"source\":\"schedule.living_room_heating\""));
+    const char *week = "schedule=00%3A00%3D20%3B00%3A00%3D20%3B00%3A00%3D20%3B00%3A00%3D20%3B00%3A00%3D20%3B00%3A00%3D20%3B"
+                       "00%3A00%3D20";
+    struct schedule held = gateway_room(&gw, 11)->schedule;
+    CHECK(web("POST", "/api/rooms/11/schedule", week, out, sizeof out) == 409 &&
+          memcmp(&gateway_room(&gw, 11)->schedule, &held, sizeof held) == 0);
+    /* Home Assistant's own week still comes in. */
+    static const char WEEK[] = "00:00=19;00:00=19;00:00=19;00:00=19;00:00=19;00:00=19;00:00=19";
+    gateway_command(&gw, "tado/zone/11/schedule/set", WEEK, strlen(WEEK), false);
+    CHECK(gateway_room(&gw, 11)->schedule.day[0].b[0].setpoint == 1900);
+
+    run_past_save();
+    restart_from_flash();
+    CHECK(strcmp(gateway_room(&gw, 11)->source, src) == 0);
+    CHECK(web("POST", "/api/rooms/11/source", "source=nothing", out, sizeof out) == 400);
+    CHECK(web("POST", "/api/rooms/11/source", "source=none", out, sizeof out) == 200 &&
+          gateway_room(&gw, 11)->source[0] == '\0' && logged("room Living: its week is edited here again"));
+    CHECK(web("GET", "/api/state", "", out, sizeof out) == 200 && !strstr(out, "\"source\""));
+    CHECK(web("POST", "/api/rooms/11/schedule", week, out, sizeof out) == 200);
     memset(&inst.timezone, 0, sizeof inst.timezone);
 }
 
@@ -1666,7 +1718,7 @@ static void a_schedule_and_mode_over_the_page_api(void)
     CHECK(web("GET", "/api/rooms/11/delete", "", out, sizeof out) == 404 && gateway_room(&gw, 11));
     /* The next change in the home's time, today's without a day. */
     CHECK(web("GET", "/api/state", "", out, sizeof out) == 200 &&
-          strstr(out, "\"next_at\":\"13:02\",\"next_setpoint\":2100") && strstr(out, "\"day_blocks\":6"));
+          strstr(out, "\"next_at\":\"13:02\",\"next_setpoint\":2100") && strstr(out, "\"day_blocks\":12"));
     /* 00:00=20,06:30=off on Monday, 20 the rest of the week */
     const char *week = "schedule=00%3A00%3D20%2C06%3A30%3Doff%3B00%3A00%3D20%3B00%3A00%3D20%3B00%3A00%3D20%3B"
                        "00%3A00%3D20%3B00%3A00%3D20%3B00%3A00%3D20";
@@ -2305,6 +2357,7 @@ void run_gateway_tests(void)
     the_next_change_counts_summer_time();
     the_devices_hold_the_rooms_week();
     a_schedule_and_mode_over_the_page_api();
+    a_week_from_home_assistant_locks_the_page_editor();
     a_valves_config_written_when_it_gets_a_room();
     a_boost_from_home_assistant();
     a_room_whose_device_does_not_confirm_goes_unavailable();

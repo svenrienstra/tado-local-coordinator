@@ -175,6 +175,7 @@ struct gateway {
         bool off;             /* switched off: no heating, home or away */
         struct tado_zone_options options; /* controller and open window; zeroed: the defaults */
         char name[INSTALL_NAME_MAX + 1];
+        char source[INSTALL_SOURCE_MAX + 1]; /* "": its week is edited here; else the Home Assistant schedule that sends it */
         struct tado_report r; /* its owner's reports */
         struct ha_target target; /* as last published */
         bool unconfirmed;     /* since unconfirmed_ms its device has not confirmed its target */
@@ -269,6 +270,12 @@ bool gateway_window_word(const char *word, size_t len, enum session_window *w);
  * write (a written config would home a valve's motor), and reset their
  * controller then. False for no such room or values out of bounds. */
 bool gateway_set_room_options(struct gateway *g, uint8_t zone, const struct tado_zone_options *o);
+
+/* Who edits a room's week: "none" (the setup page) or a Home Assistant
+ * schedule (install_source_ok), whose sync sends it over MQTT. Kept in
+ * flash; the page then shows the week read-only. False for no such room or
+ * a bad source. */
+bool gateway_set_room_source(struct gateway *g, uint8_t zone, const char *source, size_t len);
 
 /* Starts the room's boost (GATEWAY_BOOST_SETPOINT for GATEWAY_BOOST_MS), or
  * ends it. */

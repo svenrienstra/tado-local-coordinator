@@ -174,7 +174,7 @@ in its next window, as one from Home Assistant's climate entity does
 (`tado/zone/<n>/setpoint/set`). The tile's status line shows what the device
 confirmed.
 
-**Schedules.** Each room has a weekly program: per day up to six blocks from
+**Schedules.** Each room has a weekly program: per day up to 12 blocks from
 00:00, each a temperature or off. Heat and Auto on the tile (and the climate
 entity's modes heat and auto, `tado/zone/<n>/mode/set`) choose between the
 room's own setpoint and its schedule; the calendar button opens the week
@@ -187,8 +187,27 @@ runs on over a block; Away and Off take precedence. Home Assistant shows the
 next change and its temperature as sensors. The week travels as text,
 `00:00=17,06:30=21,22:30=17;...` (Monday first), over HTTP
 (`GET`/`POST /api/rooms/<n>/schedule`) and MQTT (`tado/zone/<n>/schedule`,
-retained, and `.../schedule/set`). Schedules are kept in flash apart from the
-rest, written only when one changes.
+retained, and `.../schedule/set`; a week sent is echoed back, also an
+unchanged one, a refused one is not). Schedules are kept in flash apart from
+the rest, written only when one changes. Firmware older than 12 blocks a day
+reads a saved week with more blocks as none, and gives that room one block
+all week.
+
+**The week from Home Assistant.** A room's week can be edited in a Home
+Assistant Schedule helper instead, with
+[`homeassistant/blueprints/automation/tado_week_from_schedule.yaml`](../homeassistant/blueprints/automation/tado_week_from_schedule.yaml):
+one automation per room, with the helper, the room's climate entity and a
+between-blocks temperature (0: off). Each helper block needs
+`temperature: 21` (or `"off"`) as its Additional data. The automation runs
+when Home Assistant starts, when the helper changes, and hourly; it turns the
+helper into the text form, sends `tado/zone/<n>/source/set` with the
+helper's id and then the week, and waits for the echo. A block without a
+temperature, one outside 5-25 C, or a day of more than 12 changes sends
+nothing and raises a notification, as does a week the gateway does not echo
+within 30 s. While a room has a source, the page's week editor is read-only
+(and `POST .../schedule` answers 409); "Stop managing from HA" there, or
+`source/set none`, ends it. Turn the automation off too, or it takes the
+room back at its next run.
 
 The devices hold a copy for when the gateway is down: after 25 minutes
 without it they run the week on their own, on the home's offset from UTC,

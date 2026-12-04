@@ -56,7 +56,7 @@ static void a_bad_text_is_refused(void)
         "00:60=17;00:00=17;00:00=17;00:00=17;00:00=17;00:00=17;00:00=17",
         "00:00=hot;00:00=17;00:00=17;00:00=17;00:00=17;00:00=17;00:00=17",
         "00:00=17,;00:00=17;00:00=17;00:00=17;00:00=17;00:00=17;00:00=17",
-        "00:00=17,01:00=17,02:00=17,03:00=17,04:00=17,05:00=17,06:00=17;00:00=17;00:00=17;00:00=17;00:00=17;00:00=17;00:00=17", /* seven blocks in a day */
+        "00:00=17,01:00=17,02:00=17,03:00=17,04:00=17,05:00=17,06:00=17,07:00=17,08:00=17,09:00=17,10:00=17,11:00=17,12:00=17;00:00=17;00:00=17;00:00=17;00:00=17;00:00=17;00:00=17", /* thirteen blocks in a day */
     };
     struct schedule s;
     schedule_all_day(&s, 1900);
@@ -115,14 +115,15 @@ static void the_device_document_as_freedo_encodes_it(void)
     CHECK_VEC(tag, sizeof tag, "sched.week_etag");
     CHECK(schedule_device_document(&s, doc, n - 1) == 0);
 
-    /* Seven different days of six blocks fit SCHEDULE_DEVICE_MAX. */
+    /* Seven different days of SCHEDULE_DAY_BLOCKS fit SCHEDULE_DEVICE_MAX,
+     * each day program under the devices' 255 bytes (tado_week_document). */
     for (size_t d = 0; d < SCHEDULE_DAYS; d++) {
         s.day[d].n = SCHEDULE_DAY_BLOCKS;
         for (size_t i = 0; i < SCHEDULE_DAY_BLOCKS; i++)
             s.day[d].b[i] = (struct schedule_block){(uint16_t)(i ? 23 * 60 + 50 - (SCHEDULE_DAY_BLOCKS - i) : 0),
                                                      (uint16_t)(2400 + d)};
     }
-    CHECK(schedule_valid(&s) && schedule_device_document(&s, doc, sizeof doc) > 400);
+    CHECK(schedule_valid(&s) && schedule_device_document(&s, doc, sizeof doc) > 800);
 }
 
 void run_schedule_tests(void)

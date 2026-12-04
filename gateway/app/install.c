@@ -17,6 +17,20 @@ bool install_name_ok(const char *name, size_t len)
     return true;
 }
 
+bool install_source_ok(const char *source, size_t len)
+{
+    static const char prefix[] = "schedule.";
+    size_t p = sizeof prefix - 1;
+    if (len <= p || len > INSTALL_SOURCE_MAX || memcmp(source, prefix, p) != 0)
+        return false;
+    for (size_t i = p; i < len; i++) {
+        char c = source[i];
+        if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_'))
+            return false;
+    }
+    return true;
+}
+
 /* A record: tag, length, value. */
 struct w {
     uint8_t *out;
@@ -86,6 +100,9 @@ size_t install_encode(const struct install *in, uint8_t *out, size_t cap)
         w_u16(&w, room->options.ki);
         w_u16(&w, room->options.kd);
         w_u16(&w, room->options.window_s);
+        size_t src = strlen(room->source);
+        w_byte(&w, (uint8_t)src);
+        w_bytes(&w, room->source, src);
         record_end(&w, r);
     }
     for (size_t i = 0; i < in->n_devices; i++) {
@@ -192,6 +209,9 @@ static bool decode(const uint8_t *blob, size_t len, struct install *in, bool nee
                                                         .window_s = get16(&v[k + 6])};
             if (!install_options_ok(&r->options)) /* the defaults, but detection as it was */
                 r->options = (struct tado_zone_options){.window_off = r->options.window_off};
+            k += 8;
+            if (!take_string(v, n, &k, r->source, INSTALL_SOURCE_MAX) || !install_source_ok(r->source, strlen(r->source)))
+                r->source[0] = '\0'; /* none saved, or a bad one: edited here */
             break;
         }
         case INSTALL_TAG_DAY: {
