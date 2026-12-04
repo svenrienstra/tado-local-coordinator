@@ -193,6 +193,9 @@ static void link_write(void *ctx, const uint8_t *bytes, size_t len)
 static size_t link_read(void *ctx, uint8_t *buf, size_t cap, uint32_t timeout_ms)
 {
     (void)ctx;
+    /* Every wait on the CC1312 reads here, a TX it answers busy for 8 s too:
+     * a task still waiting on it is not stuck. */
+    esp_task_wdt_reset();
     int n = uart_read_bytes(CC1312_UART, buf, 1, pdMS_TO_TICKS(timeout_ms));
     if (n <= 0)
         return 0;
@@ -225,6 +228,15 @@ static void cc1312_reset(void *ctx)
     gpio_set_level(CONFIG_TADO_CC1312_RESET_GPIO, 1);
 }
 
+/* Only the ESP restarted (an update, esp_restart, a crash, a watchdog): the
+ * CC1312 kept running and kept the devices joined; it gets CONFIG again,
+ * which it takes while running. */
+static bool esp_restarted_alone(esp_reset_reason_t r)
+{
+    return r == ESP_RST_SW || r == ESP_RST_PANIC || r == ESP_RST_INT_WDT || r == ESP_RST_TASK_WDT ||
+           r == ESP_RST_WDT;
+}
+
 static void cc1312_init(void)
 {
     const uart_config_t uart = {
@@ -249,8 +261,10 @@ static void cc1312_init(void)
     };
     ESP_ERROR_CHECK(gpio_set_level(CONFIG_TADO_CC1312_RESET_GPIO, 1));
     ESP_ERROR_CHECK(gpio_config(&reset));
-    /* Start it from reset, so its state is known; the gateway configures it. */
-    cc1312_reset(NULL);
+    /* Otherwise start it from reset, so its state is known; the gateway
+     * configures it, and resets it again if it stays silent. */
+    if (!esp_restarted_alone(esp_reset_reason()))
+        cc1312_reset(NULL);
 }
 
 /* --- MQTT and its messages to the gateway task ------------------------------ */
@@ -431,6 +445,10 @@ static esp_err_t on_firmware(httpd_req_t *req)
 {
     if (!authorized(req) || !marked(req))
         return ESP_OK;
+    esp_ota_img_states_t running;
+    if (esp_ota_get_state_partition(esp_ota_get_running_partition(), &running) == ESP_OK &&
+        running == ESP_OTA_IMG_PENDING_VERIFY)
+        return refuse(req, "409 Conflict", "the running build is not kept yet: try again in 30 s");
     const esp_partition_t *slot = esp_ota_get_next_update_partition(NULL);
     if (!slot)
         return refuse(req, "500 Internal Server Error", "no app slot to update");
@@ -447,7 +465,7 @@ static esp_err_t on_firmware(httpd_req_t *req)
     while (got < req->content_len) {
         int n = httpd_req_recv(req, chunk, sizeof chunk);
         if (n == HTTPD_SOCK_ERR_TIMEOUT && ++waits < 4)
-            continue;
+            continue; /* up to 4 in a row */
         if (n <= 0) {
             esp_ota_abort(ota);
             return ESP_FAIL;
@@ -458,6 +476,7 @@ static esp_err_t on_firmware(httpd_req_t *req)
             return refuse(req, "400 Bad Request", esp_err_to_name(err));
         }
         got += (size_t)n;
+        waits = 0;
     }
     err = esp_ota_end(ota); /* checks the image: its chip, segments and hash */
     if (err != ESP_OK)
@@ -487,10 +506,15 @@ static void firmware_settled(void)
     static bool done;
     if (done || esp_timer_get_time() < 30 * 1000000LL || !atomic_load(&wifi_up))
         return;
-    done = true;
     esp_ota_img_states_t st;
-    if (esp_ota_get_state_partition(esp_ota_get_running_partition(), &st) == ESP_OK && st == ESP_OTA_IMG_PENDING_VERIFY &&
-        esp_ota_mark_app_valid_cancel_rollback() == ESP_OK) {
+    if (esp_ota_get_state_partition(esp_ota_get_running_partition(), &st) != ESP_OK)
+        return; /* again at the next run */
+    if (st != ESP_OTA_IMG_PENDING_VERIFY) {
+        done = true;
+        return;
+    }
+    if (esp_ota_mark_app_valid_cancel_rollback() == ESP_OK) {
+        done = true;
         char line[96];
         snprintf(line, sizeof line, "firmware %s kept: it runs", esp_app_get_description()->version);
         gw_log(NULL, line);
@@ -503,6 +527,7 @@ static void web_start(void)
     call.done = xSemaphoreCreateBinary();
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
     cfg.uri_match_fn = httpd_uri_match_wildcard;
+    cfg.stack_size = 8192; /* on_firmware: esp_ota_end hashes the image on it */
     httpd_handle_t server;
     ESP_ERROR_CHECK(httpd_start(&server, &cfg));
     static const httpd_uri_t uris[] = {
@@ -528,6 +553,8 @@ static void on_wifi(void *arg, esp_event_base_t base, int32_t id, void *data)
     } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
         ESP_LOGI(TAG, "wifi up");
         atomic_store(&wifi_up, true);
+    } else if (base == IP_EVENT && id == IP_EVENT_STA_LOST_IP) {
+        atomic_store(&wifi_up, false);
     }
 }
 
@@ -540,6 +567,7 @@ static void wifi_start(void)
     ESP_ERROR_CHECK(esp_wifi_init(&init));
     ESP_ERROR_CHECK(esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID, on_wifi, NULL));
     ESP_ERROR_CHECK(esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP, on_wifi, NULL));
+    ESP_ERROR_CHECK(esp_event_handler_register(IP_EVENT, IP_EVENT_STA_LOST_IP, on_wifi, NULL));
     wifi_config_t cfg = {0};
     strncpy((char *)cfg.sta.ssid, CONFIG_TADO_WIFI_SSID, sizeof cfg.sta.ssid);
     strncpy((char *)cfg.sta.password, CONFIG_TADO_WIFI_PASSWORD, sizeof cfg.sta.password);
@@ -579,8 +607,9 @@ static const char *reset_reason_name(esp_reset_reason_t r)
 }
 
 /* The gateway task stuck this long restarts the ESP; the CC1312 keeps the
- * devices joined meanwhile (PLAN.md 3.2). Its longest legitimate waits are a
- * TX the CC1312 answers busy (8 s) and the MQTT client's lock during a write
+ * devices joined meanwhile (PLAN.md 3.2; cc1312_init does not reset it after
+ * such a restart). Fed per command and per wait on the CC1312 (link_read);
+ * the longest wait without either is the MQTT client's lock during a write
  * to a broker gone silent (its 10 s network timeout). */
 #define GATEWAY_TASK_WDT_MS 60000u
 #if CONFIG_ESP_TASK_WDT_CHECK_IDLE_TASK_CPU0 && CONFIG_ESP_TASK_WDT_CHECK_IDLE_TASK_CPU1
@@ -612,6 +641,7 @@ static void gateway_task(void *arg)
     for (;;) {
         esp_task_wdt_reset();
         while (xQueueReceive(commands, &c, 0) == pdTRUE) {
+            esp_task_wdt_reset();
             if (c.kind == COMMAND_ANNOUNCE) {
                 gateway_announce(&gw);
             } else if (c.kind == COMMAND_WEB) {
@@ -650,7 +680,7 @@ void app_main(void)
 {
     reset_reason = reset_reason_name(esp_reset_reason());
     const esp_app_desc_t *app = esp_app_get_description();
-    snprintf(firmware, sizeof firmware, "%.32s, %.6s %.5s", app->version, app->date, app->time);
+    snprintf(firmware, sizeof firmware, "%.32s, %.11s %.5s", app->version, app->date, app->time);
     ESP_LOGI(TAG, "started: %s; firmware %s", reset_reason, firmware);
     esp_err_t err = nvs_flash_init();
     if (err != ESP_OK) {

@@ -111,8 +111,9 @@ struct gateway {
     uint32_t counter_next;    /* the next frame counter the CC1312 gives out */
     uint32_t next_config_ms;  /* when to try again after a failed CONFIG */
     bool radio_doubt;         /* a request went unanswered: PING it at the next run */
-    bool radio_silent;        /* the CC1312 does not answer, since radio_silent_ms */
-    uint32_t radio_silent_ms;
+    bool radio_silent;        /* the CC1312 does not answer, since radio_silent_since_ms */
+    uint32_t radio_silent_since_ms;
+    uint32_t radio_reset_ms;  /* the last reset pulse, or the silence's start */
     uint32_t radio_reset_wait_ms; /* silence before the next reset; doubles while it stays silent */
     bool restated;            /* each room was written once since our boot */
     bool sync_due;            /* a device's kind became known in a session callback */

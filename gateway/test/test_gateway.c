@@ -24,6 +24,7 @@ static bool verbose, clock_set;
 static bool radio_stalled; /* the firmware's main loop does not run: its queue never drains */
 static bool radio_dead;    /* the CC1312 runs nothing: hung, or held in reset */
 static bool radio_held;    /* a reset pulse does not bring it back (a probe holds nRST low) */
+static bool radio_deaf_to_config; /* its PING answers, its CONFIG never does */
 static uint32_t radio_resets[16]; /* when the gateway pulsed its reset line */
 static int n_radio_resets;
 
@@ -32,6 +33,8 @@ static int n_radio_resets;
 static void link_write(void *ctx, const uint8_t *b, size_t n)
 {
     (void)ctx;
+    if (radio_deaf_to_config && n > 5 && b[5] == HL_CONFIG) /* 7E A5 len seq type */
+        return;
     if (!radio_dead)
         coord_on_host_bytes(&fw, b, n);
 }
@@ -149,7 +152,7 @@ static void gw_save_schedules(void *ctx, const uint8_t *blob, size_t len)
 /* A CC1312 that boots fresh: the firmware as after its reset line. */
 static void radio_boots(void)
 {
-    radio_dead = false;
+    radio_dead = radio_deaf_to_config = false;
     fw_out_len = 0;
     coord_init(&fw);
     coord_boot(&fw, "pin");
@@ -250,7 +253,7 @@ static void start(const struct gateway_identity *id)
     fw_unsupported = false;
     clock_set = true;
     unix_base = 1793966400u;
-    radio_stalled = radio_dead = radio_held = false;
+    radio_stalled = radio_dead = radio_held = radio_deaf_to_config = false;
     n_radio_resets = 0;
     coord_boot(&fw, "pin");
     gateway_init(&gw, id, &inst, &OPS, &LINK);
@@ -2080,6 +2083,16 @@ static void a_cc1312_that_hangs_is_reset_and_the_write_goes_out(void)
     CHECK(memmem(write.payload, write.payload_len, setpoint_21, sizeof setpoint_21) != NULL);
 }
 
+/* One that answers PING but not CONFIG is no working CC1312 either. */
+static void a_cc1312_that_takes_no_config_is_reset(void)
+{
+    struct gateway_identity id = identity(5000);
+    start(&id);
+    radio_deaf_to_config = true;
+    CHECK(configured_within(20000));
+    CHECK(n_radio_resets == 1 && logged("refused CONFIG (status -1)"));
+}
+
 /* A quiet but healthy CC1312 gets a PING now and then, and no reset. */
 static void a_quiet_cc1312_is_only_pinged(void)
 {
@@ -2181,6 +2194,7 @@ void run_gateway_tests(void)
     a_busy_cc1312_is_retried_then_given_up();
     a_silent_cc1312_is_reset();
     a_cc1312_that_hangs_is_reset_and_the_write_goes_out();
+    a_cc1312_that_takes_no_config_is_reset();
     a_quiet_cc1312_is_only_pinged();
     a_cc1312_held_in_reset_is_pulsed_less_and_less();
     without_a_clock_there_is_no_last_seen();

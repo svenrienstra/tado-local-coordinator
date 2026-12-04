@@ -93,17 +93,17 @@ static void unanswered(struct gateway *g)
 {
     if (!g->radio_silent) {
         g->radio_silent = true;
-        g->radio_silent_ms = now(g);
-        if (g->radio_reset_wait_ms == 0)
-            g->radio_reset_wait_ms = GATEWAY_RADIO_SILENT_MS;
+        g->radio_silent_since_ms = g->radio_reset_ms = now(g);
+        g->radio_reset_wait_ms = GATEWAY_RADIO_SILENT_MS;
         return;
     }
-    if (now(g) - g->radio_silent_ms < g->radio_reset_wait_ms || !g->ops.reset_radio)
+    if (now(g) - g->radio_reset_ms < g->radio_reset_wait_ms || !g->ops.reset_radio)
         return;
-    notice(g, "cc1312 has not answered for %lu s: resetting it", (unsigned long)((now(g) - g->radio_silent_ms) / 1000));
+    notice(g, "cc1312 has not answered for %lu s: resetting it",
+           (unsigned long)((now(g) - g->radio_silent_since_ms) / 1000));
     g->ops.reset_radio(g->ops.ctx);
     g->config_floor = 0; /* whatever CONFIG it may have taken is gone */
-    g->radio_silent_ms = now(g);
+    g->radio_reset_ms = now(g);
     g->radio_reset_wait_ms *= 2;
     if (g->radio_reset_wait_ms > GATEWAY_RADIO_RESET_MAX_MS)
         g->radio_reset_wait_ms = GATEWAY_RADIO_RESET_MAX_MS;
@@ -112,9 +112,8 @@ static void unanswered(struct gateway *g)
 static void answered(struct gateway *g)
 {
     if (g->radio_silent)
-        notice(g, "cc1312 answers again after %lu s", (unsigned long)((now(g) - g->radio_silent_ms) / 1000));
+        notice(g, "cc1312 answers again after %lu s", (unsigned long)((now(g) - g->radio_silent_since_ms) / 1000));
     g->radio_silent = false;
-    g->radio_reset_wait_ms = 0;
 }
 
 static void configure(struct gateway *g)
@@ -127,7 +126,6 @@ static void configure(struct gateway *g)
         g->next_config_ms = now(g) + CONFIG_RETRY_MS;
         return;
     }
-    answered(g);
     /* A block per CONFIG the CC1312 may have taken, not per attempt: a refused
      * one goes again from the same floor. */
     if (g->config_floor == 0)
@@ -140,11 +138,14 @@ static void configure(struct gateway *g)
     status = gwlink_config(&g->link, g->id.coordinator, g->id.network_key, floor, g->id.channel_khz);
     if (status != HL_OK) {
         notice(g, "cc1312 refused CONFIG (status %d)", status);
-        if (status < 0)
+        if (status < 0) {
             g->config_floor = 0; /* unanswered: it may run on that floor already */
+            unanswered(g);       /* PINGs alone are not a working CC1312 */
+        }
         g->next_config_ms = now(g) + CONFIG_RETRY_MS;
         return;
     }
+    answered(g);
     g->configured = true;
     g->config_order = g->link.last_reply_order;
     g->config_floor = 0;

@@ -119,7 +119,9 @@ one. The `.bin` holds the WiFi and MQTT credentials: send it to the gateway
 only, never publish it. `/api/state` shows the running build under
 `resources.firmware`.
 
-The CC1312 keeps the devices joined while the ESP restarts. A CC1312 that
+An ESP restart of its own (an update, a crash, a watchdog) leaves the CC1312
+running: it keeps the devices joined and takes CONFIG again. At power-on, or
+a restart from the USB port, the ESP resets it first. A CC1312 that
 stops answering is reset by the gateway (5 s of silence, then less and less
 often while it stays silent), and a gateway task stuck for 60 s restarts the
 ESP (task watchdog).
