@@ -4,9 +4,12 @@
 
 /* hlc's callbacks: copy out, act after hlc_feed returns (hlc.h). */
 
+static uint32_t now(struct gwlink *l) { return l->ops.now_ms(l->ops.ctx); }
+
 static void on_reply(void *ctx, const struct hlc_reply *r)
 {
     struct gwlink *l = ctx;
+    l->heard_ms = now(l);
     l->reply.got = true;
     l->reply.type = r->type;
     l->reply.status = r->status;
@@ -28,6 +31,7 @@ static void rebase(struct gwlink_event *e)
 static void on_event(void *ctx, const struct link_event *ev)
 {
     struct gwlink *l = ctx;
+    l->heard_ms = now(l);
     if (l->count == GWLINK_MAX_EVENTS) {
         l->events_dropped++;
         return;
@@ -61,9 +65,8 @@ void gwlink_init(struct gwlink *l, const struct gwlink_ops *ops, uint8_t first_s
     l->ops = *ops;
     struct hlc_ops h = {.ctx = l, .write = write_bytes, .on_reply = on_reply, .on_event = on_event};
     hlc_init(&l->hlc, &h, first_seq);
+    l->heard_ms = now(l);
 }
-
-static uint32_t now(struct gwlink *l) { return l->ops.now_ms(l->ops.ctx); }
 
 void gwlink_poll(struct gwlink *l, uint32_t timeout_ms)
 {

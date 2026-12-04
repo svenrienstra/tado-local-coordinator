@@ -87,15 +87,47 @@ static uint32_t reserve_counters(struct gateway *g)
 
 /* --- the CC1312 ------------------------------------------------------------- */
 
+/* Another request the CC1312 did not answer: after GATEWAY_RADIO_SILENT_MS of
+ * them, a pulse on its reset line, then waits that double. */
+static void unanswered(struct gateway *g)
+{
+    if (!g->radio_silent) {
+        g->radio_silent = true;
+        g->radio_silent_ms = now(g);
+        if (g->radio_reset_wait_ms == 0)
+            g->radio_reset_wait_ms = GATEWAY_RADIO_SILENT_MS;
+        return;
+    }
+    if (now(g) - g->radio_silent_ms < g->radio_reset_wait_ms || !g->ops.reset_radio)
+        return;
+    notice(g, "cc1312 has not answered for %lu s: resetting it", (unsigned long)((now(g) - g->radio_silent_ms) / 1000));
+    g->ops.reset_radio(g->ops.ctx);
+    g->config_floor = 0; /* whatever CONFIG it may have taken is gone */
+    g->radio_silent_ms = now(g);
+    g->radio_reset_wait_ms *= 2;
+    if (g->radio_reset_wait_ms > GATEWAY_RADIO_RESET_MAX_MS)
+        g->radio_reset_wait_ms = GATEWAY_RADIO_RESET_MAX_MS;
+}
+
+static void answered(struct gateway *g)
+{
+    if (g->radio_silent)
+        notice(g, "cc1312 answers again after %lu s", (unsigned long)((now(g) - g->radio_silent_ms) / 1000));
+    g->radio_silent = false;
+    g->radio_reset_wait_ms = 0;
+}
+
 static void configure(struct gateway *g)
 {
     uint16_t fw;
     int status = gwlink_ping(&g->link, &fw);
     if (status != HL_OK) {
         say(g, "cc1312 does not answer (status %d)", status);
+        unanswered(g);
         g->next_config_ms = now(g) + CONFIG_RETRY_MS;
         return;
     }
+    answered(g);
     /* A block per CONFIG the CC1312 may have taken, not per attempt: a refused
      * one goes again from the same floor. */
     if (g->config_floor == 0)
@@ -656,6 +688,8 @@ static int session_tx(void *ctx, const struct link_tx *tx)
         if (status == HL_NOT_CONFIGURED) {
             g->configured = false;
             notice(g, "cc1312 lost its CONFIG: configuring it again");
+        } else if (status < 0) {
+            g->radio_doubt = true; /* no answer at all: is it still there? */
         }
         return -1;
     }
@@ -1570,8 +1604,26 @@ static void watch_pairing(struct gateway *g)
 
 /* --- the loop --------------------------------------------------------------- */
 
+/* A configured CC1312 that went quiet, or left a request unanswered, gets a
+ * PING; one that does not answer it is configured again from scratch, which
+ * resets it when it stays silent. */
+static void check_radio(struct gateway *g)
+{
+    if (!g->configured || (!g->radio_doubt && now(g) - g->link.heard_ms < GATEWAY_RADIO_QUIET_MS))
+        return;
+    g->radio_doubt = false;
+    uint16_t fw;
+    if (gwlink_ping(&g->link, &fw) == HL_OK)
+        return;
+    g->configured = false;
+    notice(g, "cc1312 stopped answering: configuring it again");
+    unanswered(g);
+    g->next_config_ms = now(g);
+}
+
 void gateway_run(struct gateway *g, uint32_t timeout_ms)
 {
+    check_radio(g);
     if (!g->configured && (int32_t)(now(g) - g->next_config_ms) >= 0)
         configure(g);
     gwlink_poll(&g->link, timeout_ms);

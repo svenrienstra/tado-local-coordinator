@@ -50,6 +50,14 @@
  * known is a problem in Home Assistant (in freedo #37 the report came 6 to 8
  * minutes after the join). */
 #define GATEWAY_MODULE_MISSING_MS (10u * 60000u)
+/* The CC1312 says something every few seconds (its carrier offset, devices'
+ * frames); one not heard this long gets a PING. One that answers nothing this
+ * long has its reset line pulsed, and again after twice as long while it
+ * stays silent, up to the most (a probe on its JTAG header can hold it in
+ * reset: docs/WIRING.md). */
+#define GATEWAY_RADIO_QUIET_MS       30000u
+#define GATEWAY_RADIO_SILENT_MS      5000u
+#define GATEWAY_RADIO_RESET_MAX_MS   (5u * 60000u)
 /* Counters the CC1312 may use on its own (beacon answers) between two TXs. */
 #define GATEWAY_COUNTER_MARGIN  256u
 
@@ -78,6 +86,8 @@ struct gateway_ops {
     void (*save_install)(void *ctx, const uint8_t *blob, size_t len);
     /* The rooms' schedules (install_encode_schedules), whenever one changed. */
     void (*save_schedules)(void *ctx, const uint8_t *blob, size_t len);
+    /* Pulses the CC1312's reset line; NULL where there is none. */
+    void (*reset_radio)(void *ctx);
 };
 
 enum gateway_pair_state {
@@ -100,6 +110,10 @@ struct gateway {
     uint32_t config_floor;    /* reserved for a CONFIG not yet taken, or 0 */
     uint32_t counter_next;    /* the next frame counter the CC1312 gives out */
     uint32_t next_config_ms;  /* when to try again after a failed CONFIG */
+    bool radio_doubt;         /* a request went unanswered: PING it at the next run */
+    bool radio_silent;        /* the CC1312 does not answer, since radio_silent_ms */
+    uint32_t radio_silent_ms;
+    uint32_t radio_reset_wait_ms; /* silence before the next reset; doubles while it stays silent */
     bool restated;            /* each room was written once since our boot */
     bool sync_due;            /* a device's kind became known in a session callback */
     uint32_t configs_after_ms; /* config writes wait for a free slot until then; 0: none waits */

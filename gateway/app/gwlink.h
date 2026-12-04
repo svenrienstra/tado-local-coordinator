@@ -45,6 +45,7 @@ struct gwlink {
     struct gwlink_ops ops;
     uint32_t order;
     uint32_t last_reply_order;
+    uint32_t heard_ms; /* when the CC1312 last sent anything, reply or event */
     uint32_t events_dropped; /* the queue was full: v0 accepts losing an event */
     size_t head, count;
     struct gwlink_event events[GWLINK_MAX_EVENTS];

@@ -22,13 +22,18 @@ static struct gateway gw;
 static uint32_t clock_ms;
 static bool verbose, clock_set;
 static bool radio_stalled; /* the firmware's main loop does not run: its queue never drains */
+static bool radio_dead;    /* the CC1312 runs nothing: hung, or held in reset */
+static bool radio_held;    /* a reset pulse does not bring it back (a probe holds nRST low) */
+static uint32_t radio_resets[16]; /* when the gateway pulsed its reset line */
+static int n_radio_resets;
 
 /* --- the byte stream to the firmware ---------------------------------------- */
 
 static void link_write(void *ctx, const uint8_t *b, size_t n)
 {
     (void)ctx;
-    coord_on_host_bytes(&fw, b, n);
+    if (!radio_dead)
+        coord_on_host_bytes(&fw, b, n);
 }
 
 /* What the firmware wrote; when nothing, the wait passes and the firmware
@@ -39,7 +44,7 @@ static size_t link_read(void *ctx, uint8_t *buf, size_t cap, uint32_t timeout_ms
     if (fw_out_len == 0) {
         clock_ms += timeout_ms ? timeout_ms : 1;
         fw_ms = clock_ms;
-        if (!radio_stalled)
+        if (!radio_stalled && !radio_dead)
             coord_poll(&fw);
     }
     size_t n = fw_out_len < cap ? fw_out_len : cap;
@@ -141,6 +146,32 @@ static void gw_save_schedules(void *ctx, const uint8_t *blob, size_t len)
     schedule_saves++;
 }
 
+/* A CC1312 that boots fresh: the firmware as after its reset line. */
+static void radio_boots(void)
+{
+    radio_dead = false;
+    fw_out_len = 0;
+    coord_init(&fw);
+    coord_boot(&fw, "pin");
+}
+
+static void gw_reset_radio(void *ctx)
+{
+    (void)ctx;
+    if (n_radio_resets < (int)(sizeof radio_resets / sizeof radio_resets[0]))
+        radio_resets[n_radio_resets] = clock_ms;
+    n_radio_resets++;
+    if (!radio_held)
+        radio_boots();
+}
+
+/* It stops: what it had written and not delivered is lost with it. */
+static void radio_dies(void)
+{
+    radio_dead = true;
+    fw_out_len = 0;
+}
+
 static const struct gateway_ops OPS = {.log = gw_log,
                                        .rng = gw_rng,
                                        .unix_time = gw_unix,
@@ -148,7 +179,8 @@ static const struct gateway_ops OPS = {.log = gw_log,
                                        .save_counter_floor = gw_save_floor,
                                        .save_channel = gw_save_channel,
                                        .save_install = gw_save_install,
-                                       .save_schedules = gw_save_schedules};
+                                       .save_schedules = gw_save_schedules,
+                                       .reset_radio = gw_reset_radio};
 
 /* The last message on topic, or NULL. */
 static const char *last_on(const char *topic)
@@ -218,7 +250,8 @@ static void start(const struct gateway_identity *id)
     fw_unsupported = false;
     clock_set = true;
     unix_base = 1793966400u;
-    radio_stalled = false;
+    radio_stalled = radio_dead = radio_held = false;
+    n_radio_resets = 0;
     coord_boot(&fw, "pin");
     gateway_init(&gw, id, &inst, &OPS, &LINK);
 }
@@ -1988,6 +2021,97 @@ static void a_busy_cc1312_is_retried_then_given_up(void)
     CHECK(clock_ms - from >= GWLINK_BUSY_GIVE_UP_MS && clock_ms - from < GWLINK_BUSY_GIVE_UP_MS + 500);
 }
 
+/* Runs until the gateway has the CC1312 configured, at most limit_ms. */
+static bool configured_within(uint32_t limit_ms)
+{
+    uint32_t from = clock_ms;
+    while (!(gw.configured && fw.configured) && clock_ms - from < limit_ms)
+        run(1);
+    return gw.configured && fw.configured;
+}
+
+/* A CC1312 silent from the start (it missed the reset at power-up): after
+ * GATEWAY_RADIO_SILENT_MS of unanswered PINGs the gateway pulses its reset
+ * line once, and it is configured. */
+static void a_silent_cc1312_is_reset(void)
+{
+    struct gateway_identity id = identity(5000);
+    start(&id);
+    radio_dies();
+    run(3);
+    CHECK(!gw.configured && n_radio_resets == 0); /* one missed PING is no reason */
+    CHECK(configured_within(15000));
+    CHECK(n_radio_resets == 1);
+    CHECK(radio_resets[0] >= GATEWAY_RADIO_SILENT_MS && radio_resets[0] < GATEWAY_RADIO_SILENT_MS + 3000);
+    CHECK(logged("resetting it") && logged("answers again"));
+}
+
+/* A CC1312 that hangs while configured, with a setpoint on its way: the
+ * unanswered TX makes the gateway PING it at once rather than after
+ * GATEWAY_RADIO_QUIET_MS; it is reset, configured from a fresh block, and the
+ * write reaches the device. */
+static void a_cc1312_that_hangs_is_reset_and_the_write_goes_out(void)
+{
+    struct gateway_identity id = identity_with_room(5000);
+    start(&id);
+    run(3);
+    CHECK(gw.configured);
+    radio_dies();
+    uint32_t from = clock_ms;
+    gateway_command(&gw, "tado/zone/11/setpoint/set", "21", 2, false);
+    while (gw.configured && clock_ms - from < GATEWAY_RADIO_QUIET_MS)
+        run(1);
+    CHECK(!gw.configured && logged("stopped answering"));
+    CHECK(clock_ms - from < GATEWAY_RADIO_QUIET_MS / 2);
+    CHECK(configured_within(15000) && n_radio_resets == 1);
+    CHECK(fw.counter == 5000 + GATEWAY_COUNTER_BLOCK); /* a fresh block */
+    int before = jobs;
+    for (int i = 0; i < 3000 && jobs == before; i++)
+        run(1);
+    struct coap_msg write;
+    CHECK(radio_job_coap(network_key(), &write) && coap_path_is(&write, "z/s"));
+    static const uint8_t setpoint_21[] = {0x62, 0x00, 0x02, 0x08, 0x34}; /* 6200 = 2100 */
+    CHECK(memmem(write.payload, write.payload_len, setpoint_21, sizeof setpoint_21) != NULL);
+}
+
+/* A quiet but healthy CC1312 gets a PING now and then, and no reset. */
+static void a_quiet_cc1312_is_only_pinged(void)
+{
+    struct gateway_identity id = identity(5000);
+    start(&id);
+    run(3);
+    radio_stalled = true; /* its main loop says nothing, its host link answers */
+    uint32_t from = clock_ms;
+    while (clock_ms - from < 3 * GATEWAY_RADIO_QUIET_MS)
+        run(1);
+    CHECK(gw.configured && n_radio_resets == 0 && !logged("stopped answering"));
+}
+
+/* A CC1312 held in reset (a probe on its JTAG header without power): the
+ * pulses come further and further apart, up to GATEWAY_RADIO_RESET_MAX_MS,
+ * and once it is let go it is configured again. */
+static void a_cc1312_held_in_reset_is_pulsed_less_and_less(void)
+{
+    struct gateway_identity id = identity(5000);
+    start(&id);
+    radio_dies();
+    radio_held = true;
+    while (clock_ms < 20u * 60000u)
+        run(1);
+    CHECK(n_radio_resets >= 6 && n_radio_resets <= 10);
+    uint32_t want = GATEWAY_RADIO_SILENT_MS; /* each wait as set, give or take a PING's round */
+    CHECK(radio_resets[0] >= want && radio_resets[0] < want + 2000);
+    for (int i = 1; i < n_radio_resets && i < 16; i++) {
+        want = 2 * want < GATEWAY_RADIO_RESET_MAX_MS ? 2 * want : GATEWAY_RADIO_RESET_MAX_MS;
+        uint32_t gap = radio_resets[i] - radio_resets[i - 1];
+        CHECK(gap >= want && gap < want + 2000);
+    }
+    radio_held = false;
+    radio_boots(); /* the probe let go */
+    CHECK(configured_within(5000));
+    CHECK(logged("answers again"));
+}
+
 /* Before SNTP no time goes out, and no last_seen either. */
 static void without_a_clock_there_is_no_last_seen(void)
 {
@@ -2049,5 +2173,9 @@ void run_gateway_tests(void)
     a_join_under_way_outlasts_its_window();
     a_pair_window_without_a_joiner_closes_at_its_end();
     a_busy_cc1312_is_retried_then_given_up();
+    a_silent_cc1312_is_reset();
+    a_cc1312_that_hangs_is_reset_and_the_write_goes_out();
+    a_quiet_cc1312_is_only_pinged();
+    a_cc1312_held_in_reset_is_pulsed_less_and_less();
     without_a_clock_there_is_no_last_seen();
 }

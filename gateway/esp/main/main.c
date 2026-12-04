@@ -212,6 +212,15 @@ static uint32_t link_now(void *ctx)
 
 /* --- the CC1312 ------------------------------------------------------------- */
 
+/* Pulls nRST low for 10 ms; the gateway's reset_radio too. */
+static void cc1312_reset(void *ctx)
+{
+    (void)ctx;
+    gpio_set_level(CONFIG_TADO_CC1312_RESET_GPIO, 0);
+    vTaskDelay(pdMS_TO_TICKS(10));
+    gpio_set_level(CONFIG_TADO_CC1312_RESET_GPIO, 1);
+}
+
 static void cc1312_init(void)
 {
     const uart_config_t uart = {
@@ -235,9 +244,7 @@ static void cc1312_init(void)
     ESP_ERROR_CHECK(gpio_set_level(CONFIG_TADO_CC1312_RESET_GPIO, 1));
     ESP_ERROR_CHECK(gpio_config(&reset));
     /* Start it from reset, so its state is known; the gateway configures it. */
-    gpio_set_level(CONFIG_TADO_CC1312_RESET_GPIO, 0);
-    vTaskDelay(pdMS_TO_TICKS(10));
-    gpio_set_level(CONFIG_TADO_CC1312_RESET_GPIO, 1);
+    cc1312_reset(NULL);
 }
 
 /* --- MQTT and its messages to the gateway task ------------------------------ */
@@ -534,7 +541,8 @@ void app_main(void)
                                            .save_counter_floor = gw_save_floor,
                                            .save_channel = gw_save_channel,
                                            .save_install = gw_save_install,
-                                           .save_schedules = gw_save_schedules};
+                                           .save_schedules = gw_save_schedules,
+                                           .reset_radio = cc1312_reset};
     static const struct gwlink_ops link = {.write = link_write, .read = link_read, .now_ms = link_now};
     gateway_init(&gw, &id, &install, &ops, &link);
 
