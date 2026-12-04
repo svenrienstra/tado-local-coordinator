@@ -732,6 +732,8 @@ static void rooms_and_devices_on_the_setup_page(void)
     CHECK(strcmp(last_on("homeassistant/sensor/tado_zone_11/temperature/config"), "") == 0);
     CHECK(strcmp(last_on("homeassistant/sensor/tado_zone_11/setpoint/config"), "") == 0);
     CHECK(strcmp(last_on("homeassistant/sensor/tado_zone_11/demand/config"), "") == 0);
+    CHECK(strcmp(last_on("homeassistant/binary_sensor/tado_zone_11/window/config"), "") == 0);
+    CHECK(strcmp(last_on("homeassistant/button/tado_zone_11/window_reset/config"), "") == 0);
     CHECK(strcmp(last_on("tado/zone/11/state"), "") == 0);
     CHECK(saved.n_rooms == 0 && saved.devices[1].zone == 0);
 

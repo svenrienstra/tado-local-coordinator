@@ -739,17 +739,22 @@ rooms that heat only while the boiler runs (3.8).
   - **Sync:** a blueprint, one automation per room. It is triggered by Home
     Assistant starting, by the helper changing, and once an hour as a
     catch-up, since editing a helper may fire no event an automation sees.
-    That last point is to be checked. It renders the text form and publishes
-    `tado/zone/<n>/schedule/set`, sending only when the result differs from
-    the retained `tado/zone/<n>/schedule`. That comparison is also its
-    confirmation. A refusal (too many blocks, a missing temperature) sends
+    That last point is to be checked. It renders the text form and always
+    publishes it to `tado/zone/<n>/schedule/set`; an unchanged week costs
+    nothing (`gateway_set_schedule` returns early on an equal one: no flash
+    write, no `POST d/sched`). It confirms with a `wait_for_trigger` on the
+    gateway's `tado/zone/<n>/schedule` (an automation cannot read a retained
+    topic on demand, and a week is longer than an entity state's 255
+    characters). A refusal (too many blocks, a missing temperature) sends
     nothing and raises a persistent notification. No custom component is
     needed: this is all MQTT and templates.
   - **Who owns the week:** Home Assistant, while a room is linked. The
-    gateway marks it so (a retained `tado/zone/<n>/schedule/source`, set by
-    the blueprint). The setup page then shows the week read-only, with "Stop
-    managing from HA". Without that, an edit on the page would be
-    overwritten silently at the next sync.
+    blueprint says so with a plain command, `tado/zone/<n>/source/set`
+    (`schedule.<id>` or empty; the gateway takes no retained command and
+    subscribes to `tado/zone/+/+/set`), which the gateway keeps in flash and
+    publishes retained in the room's state. The setup page then shows the
+    week read-only, with "Stop managing from HA". Without that, an edit on
+    the page would be overwritten silently at the next sync.
   - **Limit:** the gateway holds 6 blocks a day. With gaps, that is two
     ranges a day (three when one touches midnight). The devices take up to
     255 bytes a day program (freedo PROTOCOL.md), about 20 blocks, so raise
