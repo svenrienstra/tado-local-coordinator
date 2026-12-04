@@ -150,6 +150,7 @@ static void reads_a_zone_command_topic(void)
     CHECK(ha_zone_command("tado/zone/11/setpoint/set", &zone) == HA_ZONE_SETPOINT_SET && zone == 11);
     CHECK(ha_zone_command("tado/zone/3/preset/set", &zone) == HA_ZONE_PRESET_SET && zone == 3);
     CHECK(ha_zone_command("tado/zone/7/mode/set", &zone) == HA_ZONE_MODE_SET && zone == 7);
+    CHECK(ha_zone_command("tado/zone/5/window/set", &zone) == HA_ZONE_WINDOW_SET && zone == 5);
     CHECK(ha_zone_command("tado/zone/11/setpoint/set/x", &zone) == HA_ZONE_NO_COMMAND);
     CHECK(ha_zone_command("tado/zone/11/state", &zone) == HA_ZONE_NO_COMMAND);
     CHECK(ha_zone_command("tado/zone/0/setpoint/set", &zone) == HA_ZONE_NO_COMMAND);
@@ -326,11 +327,33 @@ static void away_and_boost(void)
     t = (struct ha_target){.known = true, .on = true, .setpoint = 2000, .stale = true};
     CHECK(ha_zone_state(out, sizeof out, &empty, &t) &&
           strcmp(out, "{\"mode\":\"heat\",\"target\":20.00,\"confirmed\":false,\"stale\":true}") == 0);
+    t = (struct ha_target){.known = true, .on = true, .setpoint = 2000, .confirmed = true, .window = true};
+    CHECK(ha_zone_state(out, sizeof out, &empty, &t) &&
+          strcmp(out, "{\"mode\":\"heat\",\"target\":20.00,\"confirmed\":true,\"window\":true}") == 0);
+}
+
+/* A room's open window: a window binary sensor on its state, and a button
+ * that closes it, for every room the gateway knows. */
+static void a_rooms_window_sensor_and_button(void)
+{
+    struct tado_report none = {0};
+    CHECK(ha_zone_entities(&none, &(struct ha_target){.known = true}) ==
+          (1u << HA_ZONE_WINDOW | 1u << HA_ZONE_WINDOW_RESET | 1u << HA_ZONE_CLIMATE));
+    char topic[96], payload[1536];
+    CHECK(ha_zone_discovery(topic, sizeof topic, payload, sizeof payload, 4, "Den", HA_ZONE_WINDOW));
+    CHECK(strcmp(topic, "homeassistant/binary_sensor/tado_zone_4/window/config") == 0);
+    CHECK(strstr(payload, "\"device_class\":\"window\"") && strstr(payload, "\"state_topic\":\"tado/zone/4/state\"") &&
+          strstr(payload, "value_json.window | default(false)") && !strstr(payload, "entity_category"));
+    CHECK(ha_zone_discovery(topic, sizeof topic, payload, sizeof payload, 4, "Den", HA_ZONE_WINDOW_RESET));
+    CHECK(strcmp(topic, "homeassistant/button/tado_zone_4/window_reset/config") == 0);
+    CHECK(strstr(payload, "\"command_topic\":\"tado/zone/4/window/set\"") && strstr(payload, "\"payload_press\":\"reset\"") &&
+          strstr(payload, "\"identifiers\":[\"tado_zone_4\"]"));
 }
 
 void run_ha_tests(void)
 {
     reads_a_zone_command_topic();
+    a_rooms_window_sensor_and_button();
     away_and_boost();
     a_room_is_a_climate_entity();
     a_valves_child_lock_switch();

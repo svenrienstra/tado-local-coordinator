@@ -324,6 +324,18 @@ static int rooms(struct gateway *g, bool get, const char *rest, const char *body
     }
     if (strcmp(rest, "/options") == 0)
         return room_options(g, r, get, body, len, o);
+    if (strcmp(rest, "/window") == 0 && !get) {
+        /* state=open|closed (a window sensor) or reset (a person). */
+        static const char *const WORDS[] = {[SESSION_WINDOW_OPEN] = "open", [SESSION_WINDOW_CLOSED] = "closed",
+                                            [SESSION_WINDOW_RESET] = "reset"};
+        char v[8];
+        if (web_form(body, len, "state", v, sizeof v) == WEB_FIELD_OK)
+            for (size_t w = 0; w < sizeof WORDS / sizeof WORDS[0]; w++)
+                if (strcmp(v, WORDS[w]) == 0)
+                    return gateway_window(g, r->zone, (enum session_window)w) ? ok(o)
+                                                                               : answer(o, 409, "the room has no device");
+        return answer(o, 400, "state: open, closed or reset");
+    }
     if (get)
         return answer(o, 404, "not found");
     if (strcmp(rest, "/delete") == 0) {

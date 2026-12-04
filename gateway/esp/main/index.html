@@ -164,6 +164,7 @@
   <symbol id="i-power" viewBox="0 0 24 24"><path d="M12 3v9"/><path d="M6.3 6.3a8 8 0 1 0 11.4 0"/></symbol>
   <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></symbol>
   <symbol id="i-cal" viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="15" rx="2"/><path d="M4 10h16M9 3v4M15 3v4"/></symbol>
+  <symbol id="i-window" viewBox="0 0 24 24"><rect x="5" y="3" width="14" height="18" rx="1"/><path d="M12 3v18M5 12h14"/></symbol>
   <symbol id="i-tune" viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/></symbol>
   <symbol id="i-out" viewBox="0 0 24 24"><path d="M9 21H5V3h4M16 17l5-5-5-5M21 12H9"/></symbol>
 </svg>
@@ -378,6 +379,13 @@ function roomTile(r) {
   const chips = el("div", { className: "chips" });
   if (ds.humidity != null) chips.append(chip("drop", `${ds.humidity.toFixed(0)}%`));
   if (heating) chips.append(chip("flame", `${s.demand}%`));
+  if (s.window) {
+    const w = chip("window", "window open · close");
+    w.title = "The room holds off for an open window. Click to close it.";
+    w.style.cursor = "pointer";
+    w.onclick = () => act(`/api/rooms/${r.zone}/window`, { state: "reset" });
+    chips.append(w);
+  }
   if (d && d.waiting) chips.append(chip("clock", "taking the room"));
   if (r.boost_left > 0) chips.append(chip("bolt", `boost ${Math.ceil(r.boost_left / 60)} min`));
   if (d && s.stale) chips.append(chip("clock", `unconfirmed ${state.stale_minutes}+ min`));
@@ -413,6 +421,7 @@ function roomTile(r) {
   tile.append(el("div", { className: "room", textContent: r.name }));
   const line = !d ? [icon("plus"), r.off ? "Off · no device yet" : "No device yet"]
     : r.off ? [icon("power"), s.confirmed === false ? "Switching off" : "Off"]
+    : s.window ? [icon("window"), "Window open · not heating"]
     : heating ? [icon("flame"), s.setpoint != null ? `Heating to ${deg(s.setpoint)}` : "Heating"]
     : s.temperature != null ? [icon("check"), s.setpoint != null ? `Idle · ${deg(s.setpoint)}` : "Idle"]
     : [icon("clock"), "Waiting for its first report"];

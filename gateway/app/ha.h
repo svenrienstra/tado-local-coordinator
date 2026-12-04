@@ -57,6 +57,8 @@ enum ha_entity {
     HA_ZONE_DEMAND,
     HA_ZONE_NEXT_CHANGE,  /* in Auto: when the schedule next changes (timestamp) */
     HA_ZONE_NEXT_TARGET,  /* and to what: "17.0 °C" or "off" */
+    HA_ZONE_WINDOW,       /* binary: the room holds off for an open window */
+    HA_ZONE_WINDOW_RESET, /* a button: closes it (tado/zone/<n>/window/set "reset") */
     HA_ZONE_CLIMATE, /* the room's thermostat: set its setpoint from Home Assistant */
 };
 #define HA_DEVICE_LAST HA_MODULE
@@ -73,6 +75,7 @@ enum ha_zone_command {
     HA_ZONE_MODE_SET,
     HA_ZONE_PRESET_SET,
     HA_ZONE_SCHEDULE_SET, /* tado/zone/<n>/schedule/set: the week in schedule.h's text form */
+    HA_ZONE_WINDOW_SET,   /* tado/zone/<n>/window/set: "open", "closed" (a window sensor) or "reset" (a person) */
 };
 enum ha_zone_command ha_zone_command(const char *topic, unsigned *zone);
 /* What Home Assistant sends a valve: tado/device/<serial>/lock/set, "ON" or
@@ -145,6 +148,7 @@ struct ha_target {
     bool stale; /* unconfirmed for longer than the gateway's stale time */
     bool boost; /* a boost the gateway started runs */
     bool auto_mode; /* the room follows its schedule (mode "auto") */
+    bool window;    /* it holds off for an open window */
     bool has_next;  /* in Auto, when its schedule next changes */
     uint32_t next_unix;
     uint16_t next_setpoint; /* centi-degrees C, 0: off */

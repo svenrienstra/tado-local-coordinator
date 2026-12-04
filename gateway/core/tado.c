@@ -210,7 +210,7 @@ size_t tado_zone_block(uint8_t *out, size_t cap, const struct tado_zone_block *b
         if (b->overlay_on)
             tlv_u16(&o, 0x6280, b->overlay_setpoint);
     }
-    tlv_u8(&o, 0x62e0, 0); /* window closed */
+    tlv_u8(&o, 0x62e0, b->window_open);
     if (b->marker)
         tlv_u16(&o, 0x6440, 1);
     return done(&o);

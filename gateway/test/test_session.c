@@ -1501,6 +1501,107 @@ static void a_device_ends_its_overlay_with_delete_and_reports_an_open_window(voi
     CHECK(coap_of(n_sent - 1).code == COAP_CODE(2, 4));
 }
 
+/* The zone state written to its owner last is want; the owner ACKs it. */
+static bool last_zone_write(struct session *s, const struct tado_zone_block *want)
+{
+    struct coap_msg write = {0};
+    size_t at = n_sent;
+    while (at > 0 && !coap_path_is(&write, "z/s"))
+        if (sent[--at].tx.unicast)
+            write = coap_of(at);
+    tx_done(s, (int)at + 1, LINK_ACKED); /* the stub's handles are index + 1 */
+    uint8_t wanted[64];
+    size_t wn = tado_zone_block(wanted, sizeof wanted, want);
+    bool ok = write.type == COAP_CON && coap_path_is(&write, "z/s") && write.payload_len == wn &&
+              memcmp(write.payload, wanted, wn) == 0;
+    struct coap_msg a = ack(write.mid, COAP_CODE(2, 4));
+    from_joiner(s, false, &a);
+    return ok;
+}
+
+/* A member's detector (PUT z/<n>/ow): the zone holds off with 62e0=1,
+ * written to its owner at once with no 6440 and the overlay kept, served the
+ * same, until the window time (900 s by default) and 5 s more; then 62e0=0. */
+static void an_open_window_a_member_detects_holds_the_zone_for_its_window_time(void)
+{
+    static struct session s;
+    serving_zone11(&s, 3600000u);
+    struct coap_msg m = overlay_put(0x0331, "h/4242/z/11/overlay", OVERLAY_21C, sizeof OVERLAY_21C);
+    from_joiner(&s, false, &m);
+    size_t before = unicasts();
+    struct coap_msg ow = msg(COAP_CON, COAP_PUT, 0x0332, "h/4242/z/11/ow");
+    from_joiner(&s, false, &ow);
+    CHECK(unicasts() == before + 2 && coap_of((size_t)unicast(before + 1)).code == COAP_CODE(2, 5));
+    struct tado_zone_block open = {.on = true, .setpoint = 1800, .overlay = TADO_OVERLAY_MANUAL, .overlay_on = true,
+                                   .overlay_setpoint = 2100, .window_open = true};
+    CHECK(last_zone_write(&s, &open) && session_window_open(&s, 11, now));
+    struct coap_msg get11 = get(0x0333, "h/4242/z/11/s");
+    from_joiner(&s, false, &get11);
+    uint8_t want[64];
+    size_t wn = tado_zone_block(want, sizeof want, &open);
+    struct coap_msg st = coap_of((size_t)unicast(unicasts() - 1));
+    CHECK_BYTES(st.payload, st.payload_len, want, wn);
+
+    /* Another report of it changes nothing; the time runs from the last. */
+    now += 600000u;
+    before = unicasts();
+    ow.mid = 0x0334;
+    from_joiner(&s, false, &ow);
+    CHECK(unicasts() == before + 1); /* its 2.05 only */
+    now += TADO_WINDOW_S_DEFAULT * 1000u;
+    session_tick(&s, now);
+    CHECK(unicasts() == before + 1 && session_window_open(&s, 11, now));
+    now += SESSION_WINDOW_GRACE_MS;
+    session_tick(&s, now);
+    struct tado_zone_block closed = open;
+    closed.window_open = false;
+    CHECK(unicasts() == before + 2 && last_zone_write(&s, &closed) && !session_window_open(&s, 11, now));
+    session_tick(&s, now + 1000);
+    CHECK(unicasts() == before + 2);
+
+    /* A member that closes it (DELETE z/<n>/ow) ends it at once; one that is
+     * no member of the zone opens nothing. */
+    ow.mid = 0x0335;
+    from_joiner(&s, false, &ow);
+    CHECK(last_zone_write(&s, &open));
+    struct coap_msg del = msg(COAP_CON, COAP_DELETE, 0x0336, "h/4242/z/11/ow");
+    from_joiner(&s, false, &del);
+    CHECK(last_zone_write(&s, &closed));
+    struct coap_msg stranger = msg(COAP_CON, COAP_PUT, 0x0337, "h/4242/z/11/ow");
+    from_device(&s, PEER, false, &stranger);
+    CHECK(!session_window_open(&s, 11, now));
+}
+
+/* A window told from outside (Home Assistant): open until closed, at most
+ * two hours; a close from outside keeps what a member detected, a person's
+ * reset ends both. */
+static void a_window_told_from_outside_holds_until_closed(void)
+{
+    static struct session s;
+    serving_zone11(&s, 3600000u);
+    struct tado_zone_block open = {.on = true, .setpoint = 1800, .window_open = true}, closed = open;
+    closed.window_open = false;
+    CHECK(!session_window(&s, 12, SESSION_WINDOW_OPEN, now)); /* no such zone */
+    CHECK(session_window(&s, 11, SESSION_WINDOW_OPEN, now) && last_zone_write(&s, &open));
+    size_t before = unicasts();
+    now += SESSION_WINDOW_OUTSIDE_MAX_MS - 1000u;
+    CHECK(session_window(&s, 11, SESSION_WINDOW_OPEN, now) && unicasts() == before); /* again: its time restarts */
+    now += SESSION_WINDOW_OUTSIDE_MAX_MS - 1000u;
+    session_tick(&s, now);
+    CHECK(unicasts() == before && session_window_open(&s, 11, now));
+    now += 1000u;
+    session_tick(&s, now);
+    CHECK(last_zone_write(&s, &closed)); /* no close came: it ends by itself */
+
+    CHECK(session_window(&s, 11, SESSION_WINDOW_OPEN, now) && last_zone_write(&s, &open));
+    struct coap_msg ow = msg(COAP_CON, COAP_PUT, 0x0341, "h/4242/z/11/ow");
+    from_joiner(&s, false, &ow);
+    before = unicasts();
+    CHECK(session_window(&s, 11, SESSION_WINDOW_CLOSED, now) && unicasts() == before && session_window_open(&s, 11, now));
+    CHECK(session_window(&s, 11, SESSION_WINDOW_RESET, now) && last_zone_write(&s, &closed));
+    CHECK(!session_window_open(&s, 11, now));
+}
+
 /* Turned to off on the valve: our valve's PUT of 2026-12-01 (6280=20.00
  * still in it, 6240=2, 6260=0). Served as off: 6260=0 and no 6280. */
 static void an_overlay_turned_off_on_the_device_is_served_as_off(void)
@@ -2053,6 +2154,8 @@ void run_session_tests(void)
     a_pair_window_does_not_interrupt_serving();
     keeps_a_setpoint_set_on_the_device_for_the_overlay_time_then_writes_the_zone_back();
     a_device_ends_its_overlay_with_delete_and_reports_an_open_window();
+    an_open_window_a_member_detects_holds_the_zone_for_its_window_time();
+    a_window_told_from_outside_holds_until_closed();
     an_overlay_turned_off_on_the_device_is_served_as_off();
     repeats_an_unacknowledged_zone_write_under_its_mid_then_gives_up();
     an_overlay_the_device_ends_or_that_is_not_its_zone_leaves_nothing_to_write();

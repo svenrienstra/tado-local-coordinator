@@ -128,7 +128,7 @@ size_t tado_zone_document(uint8_t *out, size_t cap, const struct tado_zone_doc *
  * the coordinator writes it (PUT z/s?id=<n>), in the captured tag order
  * (freedo PROTOCOL.md "Setpoint write path"):
  *   6160 6180 6020 61e0 [6200] 6240 [6260] [6280] 62e0 [6440]
- * Window closed (62e0=0). */
+ * 62e0=1 while the zone holds off for an open window. */
 struct tado_zone_block {
     bool away;                 /* 6160: 1 home, 2 away (the whole home) */
     bool on;                   /* 61e0; 6200 only when on */
@@ -137,6 +137,7 @@ struct tado_zone_block {
     bool overlay_on;           /* 6260, with an overlay */
     uint16_t overlay_setpoint; /* 6280, with an overlay that is on */
     bool marker;               /* 6440=0001: the write starts or ends an overlay, or changes the target */
+    bool window_open;          /* 62e0: the zone holds off for an open window */
 };
 size_t tado_zone_block(uint8_t *out, size_t cap, const struct tado_zone_block *b);
 

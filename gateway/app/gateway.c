@@ -544,6 +544,7 @@ static struct ha_target target_of(struct gateway *g, struct gateway_room *r)
     }
     t.stale = r->unconfirmed && g->stale_minutes && now(g) - r->unconfirmed_ms >= g->stale_minutes * 60000u;
     t.boost = session_boost_left_ms(&g->session, r->zone, now(g)) > 0;
+    t.window = session_window_open(&g->session, r->zone, now(g));
     /* Off, the target shown is the setpoint it heats to once on again. */
     t.off = r->off;
     if (r->off && !t.on)
@@ -1148,6 +1149,18 @@ bool gateway_set_away_setpoint(struct gateway *g, uint8_t zone, uint16_t centi)
     return true;
 }
 
+bool gateway_window(struct gateway *g, uint8_t zone, enum session_window w)
+{
+    struct gateway_room *r = gateway_room(g, zone);
+    if (!r || !session_window(&g->session, zone, w, now(g)))
+        return false;
+    static const char *const WHAT[] = {[SESSION_WINDOW_OPEN] = "open (from outside)",
+                                       [SESSION_WINDOW_CLOSED] = "closed (from outside)",
+                                       [SESSION_WINDOW_RESET] = "closed"};
+    notice(g, "room %s: window %s", r->name, WHAT[w]);
+    return true;
+}
+
 bool gateway_set_room_options(struct gateway *g, uint8_t zone, const struct tado_zone_options *o)
 {
     struct gateway_room *r = gateway_room(g, zone);
@@ -1733,6 +1746,14 @@ void gateway_command(struct gateway *g, const char *topic, const char *payload, 
         case HA_ZONE_PRESET_SET: {
             bool boost = payload_is(payload, len, "boost");
             ok = (boost || payload_is(payload, len, "none")) && gateway_boost(g, (uint8_t)zone, boost) == GATEWAY_BOOST_OK;
+            break;
+        }
+        case HA_ZONE_WINDOW_SET: {
+            static const char *const WORDS[] = {[SESSION_WINDOW_OPEN] = "open", [SESSION_WINDOW_CLOSED] = "closed",
+                                                [SESSION_WINDOW_RESET] = "reset"};
+            ok = false;
+            for (size_t w = 0; w < sizeof WORDS / sizeof WORDS[0] && !ok; w++)
+                ok = payload_is(payload, len, WORDS[w]) && gateway_window(g, (uint8_t)zone, (enum session_window)w);
             break;
         }
         case HA_ZONE_NO_COMMAND:

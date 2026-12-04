@@ -1273,6 +1273,61 @@ static void a_rooms_controller_options_reach_its_zone_document(void)
     CHECK(zone_doc_etag(0x3c03, 0x53, after) && memcmp(before, after, sizeof before) == 0);
 }
 
+/* The last frame to the radio is a z/s write whose 62e0 is open; the device
+ * ACKs it. */
+static bool window_write_taken(bool open, uint8_t seq, uint32_t counter)
+{
+    struct coap_msg write;
+    if (!radio_job_coap(network_key(), &write) || !coap_path_is(&write, "z/s"))
+        return false;
+    const uint8_t want[] = {0x62, 0xe0, 0x01, open};
+    bool found = false;
+    for (size_t i = 0; i + sizeof want <= write.payload_len && !found; i++)
+        found = memcmp(&write.payload[i], want, sizeof want) == 0;
+    struct coap_msg ack = {.type = COAP_ACK, .code = COAP_CODE(2, 4), .mid = write.mid};
+    device_sends_coap(&ack, seq, counter);
+    run(1);
+    return found;
+}
+
+/* A window: from the device (z/<n>/ow) or told from Home Assistant or the
+ * page; the room holds off, its state says so, and it closes again. */
+static void an_open_window_holds_the_room_and_shows_in_home_assistant(void)
+{
+    struct gateway_identity id = identity_with_room(5000);
+    start(&id);
+    run(3);
+    device_takes_restate(0x50, 0x7000);
+    int before = jobs;
+    gateway_command(&gw, "tado/zone/11/window/set", "open", 4, false);
+    CHECK(logged("room Living: window open (from outside)"));
+    CHECK(a_job_within(before) && window_write_taken(true, 0x51, 0x7001));
+    run(3);
+    CHECK(strstr(last_on("tado/zone/11/state"), "\"window\":true"));
+    CHECK(last_on("homeassistant/binary_sensor/tado_zone_11/window/config") != NULL);
+    CHECK(last_on("homeassistant/button/tado_zone_11/window_reset/config") != NULL);
+    char out[4096];
+    CHECK(web("GET", "/api/state", "", out, sizeof out) == 200 && strstr(out, "\"window\":true"));
+
+    before = jobs;
+    gateway_command(&gw, "tado/zone/11/window/set", "reset", 5, false);
+    CHECK(a_job_within(before) && window_write_taken(false, 0x52, 0x7002));
+    run(3);
+    CHECK(!strstr(last_on("tado/zone/11/state"), "\"window\""));
+    gateway_command(&gw, "tado/zone/11/window/set", "ajar", 4, false);
+    CHECK(logged("tado/zone/11/window/set refused: ajar"));
+
+    /* The page: the same words; another room is refused. */
+    CHECK(web("POST", "/api/rooms/11/window", "state=ajar", out, sizeof out) == 400);
+    CHECK(web("POST", "/api/rooms/12/window", "state=open", out, sizeof out) == 404);
+    before = jobs;
+    CHECK(web("POST", "/api/rooms/11/window", "state=open", out, sizeof out) == 200);
+    CHECK(a_job_within(before) && window_write_taken(true, 0x53, 0x7003));
+    before = jobs;
+    CHECK(web("POST", "/api/rooms/11/window", "state=closed", out, sizeof out) == 200);
+    CHECK(a_job_within(before) && window_write_taken(false, 0x54, 0x7004));
+}
+
 static void a_moved_thermostat_keeps_its_id_and_gets_it_served(void)
 {
     struct gateway_identity id = identity_with_room(5000);
@@ -2238,6 +2293,7 @@ void run_gateway_tests(void)
     a_wall_thermostat_becomes_the_heat_source();
     a_moved_thermostat_keeps_its_id_and_gets_it_served();
     a_rooms_controller_options_reach_its_zone_document();
+    an_open_window_holds_the_room_and_shows_in_home_assistant();
     a_room_in_auto_waits_for_the_clock();
     a_room_in_auto_follows_its_schedule();
     a_schedule_comes_over_mqtt();

@@ -178,6 +178,8 @@ uint32_t ha_zone_entities(const struct tado_report *z, const struct ha_target *t
         e |= 1u << HA_ZONE_DEMAND;
     if (target->auto_mode)
         e |= 1u << HA_ZONE_NEXT_CHANGE | 1u << HA_ZONE_NEXT_TARGET;
+    if (target->known)
+        e |= 1u << HA_ZONE_WINDOW | 1u << HA_ZONE_WINDOW_RESET;
     return e | 1u << HA_ZONE_CLIMATE;
 }
 
@@ -194,6 +196,8 @@ enum ha_zone_command ha_zone_command(const char *topic, unsigned *zone)
         return HA_ZONE_PRESET_SET;
     if (strcmp(topic + end, "schedule/set") == 0)
         return HA_ZONE_SCHEDULE_SET;
+    if (strcmp(topic + end, "window/set") == 0)
+        return HA_ZONE_WINDOW_SET;
     return HA_ZONE_NO_COMMAND;
 }
 
@@ -411,6 +415,8 @@ size_t ha_zone_state(char *out, size_t cap, const struct tado_report *z, const s
         if (target->on || target->off)
             put_fixed(&o, "target", target->setpoint, 2);
         put_bool(&o, "confirmed", target->confirmed);
+        if (target->window)
+            put_bool(&o, "window", true);
         if (target->stale)
             put_bool(&o, "stale", true);
         if (target->auto_mode && !target->off) {
@@ -472,6 +478,7 @@ static const struct entity ENTITIES[] = {
     [HA_ZONE_DEMAND] = {"demand", "Heating demand", NULL, "%", true, false, "mdi:radiator", false},
     [HA_ZONE_NEXT_CHANGE] = {"next_change", "Next schedule change", "timestamp", NULL, false, false, "mdi:calendar-clock", false},
     [HA_ZONE_NEXT_TARGET] = {"next_target", "Next schedule temperature", NULL, NULL, false, false, "mdi:calendar-arrow-right", false},
+    [HA_ZONE_WINDOW] = {"window", "Window", "window", NULL, false, false, NULL, true},
 };
 
 /* A thermostat for the room. Target and current temperature and the action
@@ -542,6 +549,18 @@ static void put_sensor(struct out *o, const struct entity *e, const char *uid, c
     put(o, ",\"availability_topic\":\"" HA_STATUS_TOPIC "\",\"device\":%s}", device);
 }
 
+/* A binary_sensor on a JSON bool of the state topic. */
+static void put_binary(struct out *t, struct out *p, const struct entity *b, const char *uid, const char *state,
+                       const char *device)
+{
+    put(t, "homeassistant/binary_sensor/%s/%s/config", uid, b->key);
+    put(p, "{\"name\":\"%s\",\"unique_id\":\"%s_%s\",\"device_class\":\"%s\",%s\"state_topic\":\"%s\","
+           "\"value_template\":\"{{ 'ON' if value_json.%s | default(false) else 'OFF' }}\","
+           "\"availability_topic\":\"" HA_STATUS_TOPIC "\",\"device\":%s}",
+        b->name, uid, b->key, b->device_class, b->diagnostic ? "\"entity_category\":\"diagnostic\"," : "", state,
+        b->key, device);
+}
+
 enum ha_kind ha_kind_of(const char *serial)
 {
     if (strncmp(serial, "VA", 2) == 0)
@@ -586,13 +605,7 @@ bool ha_device_discovery(char *topic, size_t tcap, char *payload, size_t pcap, c
                 "\"device\":%s}",
             uid, state, serial, device);
     } else if (ENTITIES[e].binary) {
-        const struct entity *b = &ENTITIES[e];
-        put(&t, "homeassistant/binary_sensor/%s/%s/config", uid, b->key);
-        put(&p, "{\"name\":\"%s\",\"unique_id\":\"%s_%s\",\"device_class\":\"%s\",%s\"state_topic\":\"%s\","
-                "\"value_template\":\"{{ 'ON' if value_json.%s | default(false) else 'OFF' }}\","
-                "\"availability_topic\":\"" HA_STATUS_TOPIC "\",\"device\":%s}",
-            b->name, uid, b->key, b->device_class, b->diagnostic ? "\"entity_category\":\"diagnostic\"," : "", state,
-            b->key, device);
+        put_binary(&t, &p, &ENTITIES[e], uid, state, device);
     } else {
         put(&t, "homeassistant/sensor/%s/%s/config", uid, ENTITIES[e].key);
         put_sensor(&p, &ENTITIES[e], uid, state, device);
@@ -616,6 +629,14 @@ bool ha_zone_discovery(char *topic, size_t tcap, char *payload, size_t pcap, uns
     if (e == HA_ZONE_CLIMATE) {
         put(&t, "homeassistant/climate/%s/config", uid);
         put_climate(&p, zone, uid, device);
+    } else if (e == HA_ZONE_WINDOW_RESET) {
+        put(&t, "homeassistant/button/%s/window_reset/config", uid);
+        put(&p, "{\"name\":\"Close window\",\"unique_id\":\"%s_window_reset\",\"icon\":\"mdi:window-closed-variant\","
+                "\"command_topic\":\"tado/zone/%u/window/set\",\"payload_press\":\"reset\","
+                "\"availability_topic\":\"" HA_STATUS_TOPIC "\",\"device\":%s}",
+            uid, zone, device);
+    } else if (ENTITIES[e].binary) {
+        put_binary(&t, &p, &ENTITIES[e], uid, state, device);
     } else {
         put(&t, "homeassistant/sensor/%s/%s/config", uid, ENTITIES[e].key);
         put_sensor(&p, &ENTITIES[e], uid, state, device);

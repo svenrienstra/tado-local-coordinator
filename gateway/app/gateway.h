@@ -256,6 +256,11 @@ void gateway_set_away(struct gateway *g, bool away);
  * for off in away. False for no such room or a value out of range. */
 bool gateway_set_away_setpoint(struct gateway *g, uint8_t zone, uint16_t centi);
 
+/* An open window told from outside (Home Assistant, the setup page): the
+ * room holds off while it is open (session_window). False for no such room
+ * or one with no device. */
+bool gateway_window(struct gateway *g, uint8_t zone, enum session_window w);
+
 /* The room's controller gains and open-window options (install_options_ok;
  * zeroed: the defaults). They go in its zone document under a new ETag: its
  * valves take them at their next config read, within the hour, with no

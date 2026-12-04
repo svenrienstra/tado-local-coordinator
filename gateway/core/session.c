@@ -394,12 +394,19 @@ static void start_overlay(struct session_zone *z, uint8_t kind, bool ours, bool 
     z->overlay_for_ms = for_ms;
 }
 
-/* The zone's state: its program, and the overlay it runs. */
+static bool window_open(const struct session_zone *z, uint32_t now)
+{
+    return (z->window_device && !elapsed(now, z->window_device_ms, z->window_for_ms)) ||
+           (z->window_outside && !elapsed(now, z->window_outside_ms, SESSION_WINDOW_OUTSIDE_MAX_MS));
+}
+
+/* The zone's state: its program, the overlay it runs and its window. */
 static struct tado_zone_block block_of(struct session *s, const struct session_zone *z, uint32_t now)
 {
     struct session_program p;
     s->ops.program(s->ops.ctx, z->zone, &p);
-    struct tado_zone_block b = {.away = p.away, .on = p.on, .setpoint = p.setpoint};
+    struct tado_zone_block b = {.away = p.away, .on = p.on, .setpoint = p.setpoint,
+                                .window_open = window_open(z, now)};
     if (overlay_running(z, now)) {
         b.overlay = z->overlay_kind;
         b.overlay_on = z->overlay_on;
@@ -785,10 +792,13 @@ static void write_zone(struct session *s, struct session_zone *z, uint32_t now, 
     struct tado_zone_block b = block_of(s, z, now);
     b.marker = marker;
     uint16_t c = b.overlay ? b.overlay_setpoint : b.setpoint;
-    if (b.on || b.overlay)
+    if (b.window_open)
+        say(s, "zone %u: %s, writing an open window to its owner", z->zone, why);
+    else if (b.on || b.overlay)
         say(s, "zone %u: %s, writing %u.%02u C to its owner", z->zone, why, c / 100u, c % 100u);
     else
         say(s, "zone %u: %s, writing off to its owner", z->zone, why);
+    z->window_written = b.window_open;
     z->state_len = (uint8_t)tado_zone_block(z->state, sizeof z->state, &b);
     struct session_write *w = &z->write;
     w->len = (uint8_t)tado_zone_state_write(w->packet, sizeof w->packet, z->zone, z->state, z->state_len,
@@ -814,6 +824,56 @@ bool session_restate_zone(struct session *s, uint8_t zone, bool changed, uint32_
     /* A write under a running overlay carries no marker (freedo PROTOCOL.md). */
     write_zone(s, z, now, "new program", false, changed && !overlay_running(z, now));
     return true;
+}
+
+/* The zone's window changed against what its owner was last written: write
+ * it, keeping an overlay, with no 6440 (the bridge's window write). */
+static void window_moved(struct session *s, struct session_zone *z, uint32_t now, const char *why)
+{
+    if (window_open(z, now) != z->window_written)
+        write_zone(s, z, now, why, false, false);
+}
+
+bool session_window(struct session *s, uint8_t zone, enum session_window w, uint32_t now)
+{
+    struct session_zone *z = zone_find(s, zone);
+    if (!z)
+        return false;
+    z->window_outside = w == SESSION_WINDOW_OPEN;
+    z->window_outside_ms = now;
+    if (w == SESSION_WINDOW_RESET)
+        z->window_device = false;
+    window_moved(s, z, now, w == SESSION_WINDOW_OPEN ? "window opened" : "window closed");
+    return true;
+}
+
+bool session_window_open(const struct session *s, uint8_t zone, uint32_t now)
+{
+    const struct session_zone *z = zone_find((struct session *)s, zone);
+    return z && window_open(z, now);
+}
+
+/* A member's detector: PUT h/<home>/z/<n>/ow (no body) when it sees the
+ * window open, DELETE when its zone's 62e0 went to 0 from another source
+ * (freedo PROTOCOL.md "z/ow"). */
+static void on_device_window(struct session *s, const uint8_t device[8], const struct path *p, bool open,
+                             uint32_t now)
+{
+    const struct coap_option *leaf;
+    struct session_zone *z = zone_path(s, p, &leaf);
+    if (!z || !seg_is(leaf, "ow") || !zone_has_member(z, device))
+        return;
+    if (open) {
+        struct tado_zone_options o = {0};
+        if (s->ops.zone_options)
+            s->ops.zone_options(s->ops.ctx, z->zone, &o);
+        z->window_device = true;
+        z->window_device_ms = now;
+        z->window_for_ms = tado_zone_options_served(&o).window_s * 1000u + SESSION_WINDOW_GRACE_MS;
+    } else {
+        z->window_device = false;
+    }
+    window_moved(s, z, now, open ? "a member saw an open window" : "a member closed its window");
 }
 
 bool session_zone_block(struct session *s, uint8_t zone, uint32_t now, struct tado_zone_block *out)
@@ -1170,6 +1230,8 @@ static void on_coap(struct session *s, const struct link_event *ev, const struct
             on_device_overlay(s, src, &m, &p, now);
         else if (m.code == COAP_DELETE && zone_leaf_is(&p, "overlay"))
             on_device_overlay_end(s, src, &p);
+        if ((m.code == COAP_PUT || m.code == COAP_DELETE) && zone_leaf_is(&p, "ow"))
+            on_device_window(s, src, &p, m.code == COAP_PUT, now);
         struct tado_report r;
         if (m.code != COAP_DELETE && s->ops.on_report && tado_report_decode(m.payload, m.payload_len, &r))
             s->ops.on_report(s->ops.ctx, src, path, &r);
@@ -1343,6 +1405,9 @@ void session_tick(struct session *s, uint32_t now)
         if (s->answers[i].used && elapsed(now, s->answers[i].at_ms, SESSION_ANSWER_LIFETIME_MS))
             s->answers[i].used = false;
     end_overlays(s, now);
+    for (size_t i = 0; i < SESSION_MAX_ZONES; i++)
+        if (s->zones[i].used)
+            window_moved(s, &s->zones[i], now, "the window's time is up");
     repeat_zone_writes(s, now);
     tick_hops(s, now);
     if (s->ra_handle < 0 && (int32_t)(now - s->next_ra_ms) >= 0 && ra_allowed(s, now))

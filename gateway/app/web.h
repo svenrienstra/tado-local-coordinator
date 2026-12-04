@@ -33,6 +33,8 @@
  *                                     detection, as served, with the bounds
  *   POST /api/rooms/<zone>/options    kp=&ki=&kd= (all three), window=1|0,
  *                                     window_minutes=<n>; or defaults=1
+ *   POST /api/rooms/<zone>/window     state=open|closed: a window sensor's
+ *                                     word; state=reset: a person closed it
  *   POST /api/rooms/<zone>/delete     its devices go to no room
  *   POST /api/devices/<eui>           zone=<zone>: puts it in a room, 0: none;
  *                                     lock=1|0: a valve's child lock;

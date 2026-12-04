@@ -44,6 +44,12 @@
 /* An hour, as the tado app offers for a manual change. */
 #define SESSION_DEFAULT_OVERLAY_MS   3600000u
 #define SESSION_DEFAULT_SETPOINT     1800 /* centi-degrees C */
+/* An open window a member detected holds the zone for its window time
+ * (62c0) and 5 s more, as the bridge wrote 62e0=0 905 s after 62e0=1 (freedo
+ * PROTOCOL.md "z/ow"); one told from outside (Home Assistant) until it is
+ * closed, or at most this long, so a lost close cannot leave a room cold. */
+#define SESSION_WINDOW_GRACE_MS      5000u
+#define SESSION_WINDOW_OUTSIDE_MAX_MS (2u * 3600000u)
 
 #define SESSION_MAX_ZONES   8
 #define SESSION_MAX_MEMBERS 4 /* devices in one zone, its owner first */
@@ -163,6 +169,11 @@ struct session_zone {
     uint16_t overlay_setpoint;
     /* Compared as elapsed time: any length < 2^32 ms; 0 lasts until changed. */
     uint32_t overlay_start_ms, overlay_for_ms;
+    /* An open window, from each source: a member's detector (PUT z/<n>/ow,
+     * until window_for_ms or its DELETE) and outside (session_window). */
+    bool window_device, window_outside;
+    uint32_t window_device_ms, window_for_ms, window_outside_ms;
+    bool window_written;            /* the last state written to the owner had 62e0=1 */
     struct session_write write;     /* the zone state, to its owner */
     uint8_t state[64];              /* the z/s block that write carries */
     uint8_t state_len;
@@ -322,6 +333,18 @@ bool session_reboot(struct session *s, const uint8_t device[8], uint8_t zone, ui
 /* A manual setpoint the zone holds over its program until changed (a new
  * setpoint ends it, session_write_zone). */
 bool session_hold(struct session *s, uint8_t zone, uint16_t setpoint, uint32_t now_ms);
+
+/* An open window told from outside: SESSION_WINDOW_OPEN holds the zone off
+ * until SESSION_WINDOW_CLOSED or SESSION_WINDOW_OUTSIDE_MAX_MS (an open
+ * again restarts that time); SESSION_WINDOW_RESET, a person's, also ends
+ * what a member detected. A change of the zone's window writes its state
+ * (62e0) to its owner, keeping an overlay, with no 6440; the members take it
+ * from the owner's echo. False when the zone is not served. */
+enum session_window { SESSION_WINDOW_OPEN, SESSION_WINDOW_CLOSED, SESSION_WINDOW_RESET };
+bool session_window(struct session *s, uint8_t zone, enum session_window w, uint32_t now_ms);
+
+/* Whether the zone holds off for an open window now. */
+bool session_window_open(const struct session *s, uint8_t zone, uint32_t now_ms);
 
 /* The zone's state as it is served and written now: its program and the
  * overlay it runs. False when the zone is not served. */
