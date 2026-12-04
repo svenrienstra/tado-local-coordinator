@@ -458,6 +458,11 @@ static atomic_bool firmware_pending;
  * stalls the CC1312's UART for long. Only a whole, valid image of this
  * project is booted; the gateway task restarts into it, and the bootloader
  * goes back to this one unless it comes up (firmware_settled). */
+static const char *image_error(esp_err_t err)
+{
+    return err == ESP_ERR_OTA_VALIDATE_FAILED ? "not a valid image" : esp_err_to_name(err);
+}
+
 static esp_err_t on_firmware(httpd_req_t *req)
 {
     if (!authorized(req) || !marked(req))
@@ -488,14 +493,14 @@ static esp_err_t on_firmware(httpd_req_t *req)
         err = esp_ota_write(ota, chunk, (size_t)n);
         if (err != ESP_OK) {
             esp_ota_abort(ota);
-            return refuse(req, 400, esp_err_to_name(err));
+            return refuse(req, 400, image_error(err));
         }
         got += (size_t)n;
         waits = 0;
     }
     err = esp_ota_end(ota); /* checks the image: its chip, segments and hash */
     if (err != ESP_OK)
-        return refuse(req, 400, err == ESP_ERR_OTA_VALIDATE_FAILED ? "not a valid image" : esp_err_to_name(err));
+        return refuse(req, 400, image_error(err));
     esp_app_desc_t desc;
     if (esp_ota_get_partition_description(slot, &desc) != ESP_OK ||
         strncmp(desc.project_name, esp_app_get_description()->project_name, sizeof desc.project_name) != 0)
