@@ -229,7 +229,7 @@ static int room_options(struct gateway *g, const struct gateway_room *r, bool ge
         struct tado_zone_options v = tado_zone_options_served(&t);
         put(o, "{\"kp\":%u,\"ki\":%u,\"kd\":%u,\"window\":%s,\"window_minutes\":%u,\"default_gains\":%s,"
                "\"limits\":{\"kp\":[%u,%u],\"ki\":[0,%u],\"kd\":[0,%u],\"window_minutes\":[%u,%u]}}",
-            v.kp, v.ki, v.kd, v.window_off ? "false" : "true", v.window_s / 60u, t.kp || t.ki ? "false" : "true",
+            v.kp, v.ki, v.kd, v.window_off ? "false" : "true", v.window_s / 60u, tado_zone_options_own_gains(&t) ? "false" : "true",
             INSTALL_KP_MIN, INSTALL_KP_MAX, INSTALL_KI_MAX, INSTALL_KD_MAX,
             INSTALL_WINDOW_S_MIN / 60u, INSTALL_WINDOW_S_MAX / 60u);
         return answer(o, 200, NULL);
@@ -259,24 +259,17 @@ static int room_options(struct gateway *g, const struct gateway_room *r, bool ge
             return answer(o, 400, "window: 1 or 0");
         if (fm == WEB_FIELD_BAD)
             return answer(o, 400, "window_minutes: a whole number");
-        /* Our bounds, checked here: zeroed options mean the defaults, so a 0
-         * must not slip through as one. */
-        bool bad = (fp == WEB_FIELD_OK && (kp < INSTALL_KP_MIN || kp > INSTALL_KP_MAX || ki > INSTALL_KI_MAX ||
-                                           kd > INSTALL_KD_MAX)) ||
-                   (fm == WEB_FIELD_OK &&
-                    (minutes * 60 < INSTALL_WINDOW_S_MIN || minutes * 60 > INSTALL_WINDOW_S_MAX));
-        if (bad)
-            return options_error(o);
-        if (fp == WEB_FIELD_OK) {
-            bool given_default = kp == TADO_KP_DEFAULT && ki == TADO_KI_DEFAULT && kd == TADO_KD_DEFAULT;
-            t.kp = given_default ? 0 : (uint16_t)kp;
-            t.ki = given_default ? 0 : (uint16_t)ki;
-            t.kd = given_default ? 0 : (uint16_t)kd;
-        }
+        struct tado_zone_options v = tado_zone_options_served(&t);
+        if (fp == WEB_FIELD_OK)
+            v.kp = (uint16_t)kp, v.ki = (uint16_t)ki, v.kd = (uint16_t)kd;
         if (fw == WEB_FIELD_OK)
-            t.window_off = !window;
+            v.window_off = !window;
         if (fm == WEB_FIELD_OK)
-            t.window_s = minutes * 60 == TADO_WINDOW_S_DEFAULT ? 0 : (uint16_t)(minutes * 60);
+            v.window_s = (uint16_t)(minutes * 60);
+        /* As served, so a 0 cannot slip through as "the default". */
+        if (!install_served_options_ok(&v))
+            return options_error(o);
+        t = tado_zone_options_stored(&v);
     }
     return gateway_set_room_options(g, r->zone, &t) ? ok(o) : options_error(o);
 }
@@ -326,15 +319,11 @@ static int rooms(struct gateway *g, bool get, const char *rest, const char *body
         return room_options(g, r, get, body, len, o);
     if (strcmp(rest, "/window") == 0 && !get) {
         /* state=open|closed (a window sensor) or reset (a person). */
-        static const char *const WORDS[] = {[SESSION_WINDOW_OPEN] = "open", [SESSION_WINDOW_CLOSED] = "closed",
-                                            [SESSION_WINDOW_RESET] = "reset"};
         char v[8];
-        if (web_form(body, len, "state", v, sizeof v) == WEB_FIELD_OK)
-            for (size_t w = 0; w < sizeof WORDS / sizeof WORDS[0]; w++)
-                if (strcmp(v, WORDS[w]) == 0)
-                    return gateway_window(g, r->zone, (enum session_window)w) ? ok(o)
-                                                                               : answer(o, 409, "the room has no device");
-        return answer(o, 400, "state: open, closed or reset");
+        enum session_window w;
+        if (web_form(body, len, "state", v, sizeof v) != WEB_FIELD_OK || !gateway_window_word(v, strlen(v), &w))
+            return answer(o, 400, "state: open, closed or reset");
+        return gateway_window(g, r->zone, w) ? ok(o) : answer(o, 409, "the room has no device");
     }
     if (get)
         return answer(o, 404, "not found");

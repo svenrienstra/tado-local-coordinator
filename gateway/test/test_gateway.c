@@ -1300,7 +1300,7 @@ static void an_open_window_holds_the_room_and_shows_in_home_assistant(void)
     device_takes_restate(0x50, 0x7000);
     int before = jobs;
     gateway_command(&gw, "tado/zone/11/window/set", "open", 4, false);
-    CHECK(logged("room Living: window open (from outside)"));
+    CHECK(logged("room Living: window open"));
     CHECK(a_job_within(before) && window_write_taken(true, 0x51, 0x7001));
     run(3);
     CHECK(strstr(last_on("tado/zone/11/state"), "\"window\":true"));

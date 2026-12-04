@@ -109,6 +109,9 @@ unsigned ha_battery_cells(enum ha_kind kind)
     return kind == HA_KIND_VALVE ? 2 : kind == HA_KIND_SENSOR || kind == HA_KIND_THERMOSTAT ? 3 : 0;
 }
 
+/* Its level: the highest reading of this bucket and the one before. */
+static uint32_t battery_level(const struct ha_battery *b) { return b->peak[0] > b->peak[1] ? b->peak[0] : b->peak[1]; }
+
 void ha_battery_update(struct ha_battery *b, unsigned cells, uint16_t mv, uint32_t now_ms)
 {
     if (!b->known || now_ms - b->bucket_ms >= 2 * HA_BATTERY_BUCKET_MS) {
@@ -120,7 +123,7 @@ void ha_battery_update(struct ha_battery *b, unsigned cells, uint16_t mv, uint32
     }
     if (mv > b->peak[0])
         b->peak[0] = mv;
-    uint32_t level = b->peak[0] > b->peak[1] ? b->peak[0] : b->peak[1];
+    uint32_t level = battery_level(b);
     if (level < HA_BATTERY_LOW_CELL_MV * cells)
         b->low = true;
     else if (level > HA_BATTERY_BACK_CELL_MV * cells)
@@ -129,7 +132,7 @@ void ha_battery_update(struct ha_battery *b, unsigned cells, uint16_t mv, uint32
 
 unsigned ha_battery_percent(const struct ha_battery *b, unsigned cells)
 {
-    uint32_t level = b->peak[0] > b->peak[1] ? b->peak[0] : b->peak[1];
+    uint32_t level = battery_level(b);
     if (!b->known || !cells || level <= HA_BATTERY_LOW_CELL_MV * cells)
         return 0;
     uint32_t pct = (level - HA_BATTERY_LOW_CELL_MV * cells) * 100u /

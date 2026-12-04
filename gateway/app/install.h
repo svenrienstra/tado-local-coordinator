@@ -109,6 +109,8 @@ bool install_timezone_ok(const char *tz, size_t len);
 #define INSTALL_WINDOW_S_MIN 300
 #define INSTALL_WINDOW_S_MAX 3600
 bool install_options_ok(const struct tado_zone_options *o);
+/* The same bounds on options as served (no zero standing for a default). */
+bool install_served_options_ok(const struct tado_zone_options *served);
 
 /* A flow limit: 0 (none) or whole degrees TADO_FLOW_LIMIT_MIN_C to _MAX_C. */
 bool install_flow_limit_ok(uint8_t c);

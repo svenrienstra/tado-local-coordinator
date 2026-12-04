@@ -1501,6 +1501,12 @@ static void a_device_ends_its_overlay_with_delete_and_reports_an_open_window(voi
     CHECK(coap_of(n_sent - 1).code == COAP_CODE(2, 4));
 }
 
+static bool window_held(struct session *s)
+{
+    struct tado_zone_block b;
+    return session_zone_block(s, 11, now, &b) && b.window_open;
+}
+
 /* The zone state written to its owner last is want; the owner ACKs it. */
 static bool last_zone_write(struct session *s, const struct tado_zone_block *want)
 {
@@ -1534,7 +1540,7 @@ static void an_open_window_a_member_detects_holds_the_zone_for_its_window_time(v
     CHECK(unicasts() == before + 2 && coap_of((size_t)unicast(before + 1)).code == COAP_CODE(2, 5));
     struct tado_zone_block open = {.on = true, .setpoint = 1800, .overlay = TADO_OVERLAY_MANUAL, .overlay_on = true,
                                    .overlay_setpoint = 2100, .window_open = true};
-    CHECK(last_zone_write(&s, &open) && session_window_open(&s, 11, now));
+    CHECK(last_zone_write(&s, &open) && window_held(&s));
     struct coap_msg get11 = get(0x0333, "h/4242/z/11/s");
     from_joiner(&s, false, &get11);
     uint8_t want[64];
@@ -1550,12 +1556,12 @@ static void an_open_window_a_member_detects_holds_the_zone_for_its_window_time(v
     CHECK(unicasts() == before + 1); /* its 2.05 only */
     now += TADO_WINDOW_S_DEFAULT * 1000u;
     session_tick(&s, now);
-    CHECK(unicasts() == before + 1 && session_window_open(&s, 11, now));
+    CHECK(unicasts() == before + 1 && window_held(&s));
     now += SESSION_WINDOW_GRACE_MS;
     session_tick(&s, now);
     struct tado_zone_block closed = open;
     closed.window_open = false;
-    CHECK(unicasts() == before + 2 && last_zone_write(&s, &closed) && !session_window_open(&s, 11, now));
+    CHECK(unicasts() == before + 2 && last_zone_write(&s, &closed) && !window_held(&s));
     session_tick(&s, now + 1000);
     CHECK(unicasts() == before + 2);
 
@@ -1569,7 +1575,7 @@ static void an_open_window_a_member_detects_holds_the_zone_for_its_window_time(v
     CHECK(last_zone_write(&s, &closed));
     struct coap_msg stranger = msg(COAP_CON, COAP_PUT, 0x0337, "h/4242/z/11/ow");
     from_device(&s, PEER, false, &stranger);
-    CHECK(!session_window_open(&s, 11, now));
+    CHECK(!window_held(&s));
 }
 
 /* A window told from outside (Home Assistant): open until closed, at most
@@ -1588,7 +1594,7 @@ static void a_window_told_from_outside_holds_until_closed(void)
     CHECK(session_window(&s, 11, SESSION_WINDOW_OPEN, now) && unicasts() == before); /* again: its time restarts */
     now += SESSION_WINDOW_OUTSIDE_MAX_MS - 1000u;
     session_tick(&s, now);
-    CHECK(unicasts() == before && session_window_open(&s, 11, now));
+    CHECK(unicasts() == before && window_held(&s));
     now += 1000u;
     session_tick(&s, now);
     CHECK(last_zone_write(&s, &closed)); /* no close came: it ends by itself */
@@ -1597,9 +1603,9 @@ static void a_window_told_from_outside_holds_until_closed(void)
     struct coap_msg ow = msg(COAP_CON, COAP_PUT, 0x0341, "h/4242/z/11/ow");
     from_joiner(&s, false, &ow);
     before = unicasts();
-    CHECK(session_window(&s, 11, SESSION_WINDOW_CLOSED, now) && unicasts() == before && session_window_open(&s, 11, now));
+    CHECK(session_window(&s, 11, SESSION_WINDOW_CLOSED, now) && unicasts() == before && window_held(&s));
     CHECK(session_window(&s, 11, SESSION_WINDOW_RESET, now) && last_zone_write(&s, &closed));
-    CHECK(!session_window_open(&s, 11, now));
+    CHECK(!window_held(&s));
 
     /* A window that ran out stays over, also when the clock wraps. */
     CHECK(session_window(&s, 11, SESSION_WINDOW_OPEN, now) && last_zone_write(&s, &open));
@@ -1609,7 +1615,7 @@ static void a_window_told_from_outside_holds_until_closed(void)
     before = unicasts();
     now += 0xffffffffu - SESSION_WINDOW_OUTSIDE_MAX_MS + 1000u; /* 2^32 ms after it opened */
     session_tick(&s, now);
-    CHECK(unicasts() == before && !session_window_open(&s, 11, now));
+    CHECK(unicasts() == before && !window_held(&s));
 
     /* A window write over a setpoint write not acknowledged yet keeps its
      * 6440; one over an acknowledged write carries none. */

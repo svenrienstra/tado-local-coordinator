@@ -344,8 +344,6 @@ bool session_hold(struct session *s, uint8_t zone, uint16_t setpoint, uint32_t n
 enum session_window { SESSION_WINDOW_OPEN, SESSION_WINDOW_CLOSED, SESSION_WINDOW_RESET };
 bool session_window(struct session *s, uint8_t zone, enum session_window w, uint32_t now_ms);
 
-/* Whether the zone holds off for an open window now. */
-bool session_window_open(const struct session *s, uint8_t zone, uint32_t now_ms);
 
 /* The zone's state as it is served and written now: its program and the
  * overlay it runs. False when the zone is not served. */

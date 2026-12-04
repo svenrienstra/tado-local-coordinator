@@ -187,8 +187,9 @@ static bool decode(const uint8_t *blob, size_t len, struct install *in, bool nee
             r->options.window_off = k < n && (v[k] & INSTALL_ROOM_NO_WINDOW);
             k++;
             if (k + 8 <= n)
-                r->options = (struct tado_zone_options){get16(&v[k]), get16(&v[k + 2]), get16(&v[k + 4]),
-                                                        r->options.window_off, get16(&v[k + 6])};
+                r->options = (struct tado_zone_options){.kp = get16(&v[k]), .ki = get16(&v[k + 2]),
+                                                        .kd = get16(&v[k + 4]), .window_off = r->options.window_off,
+                                                        .window_s = get16(&v[k + 6])};
             if (!install_options_ok(&r->options)) /* the defaults, but detection as it was */
                 r->options = (struct tado_zone_options){.window_off = r->options.window_off};
             break;
@@ -240,13 +241,17 @@ bool install_timezone_ok(const char *tz, size_t len)
     return true;
 }
 
+bool install_served_options_ok(const struct tado_zone_options *v)
+{
+    return v->kp >= INSTALL_KP_MIN && v->kp <= INSTALL_KP_MAX && v->ki <= INSTALL_KI_MAX && v->kd <= INSTALL_KD_MAX &&
+           v->window_s >= INSTALL_WINDOW_S_MIN && v->window_s <= INSTALL_WINDOW_S_MAX && v->window_s % 60 == 0;
+}
+
 bool install_options_ok(const struct tado_zone_options *o)
 {
-    bool gains = o->kp || o->ki || o->kd;
-    if (gains && (o->kp < INSTALL_KP_MIN || o->kp > INSTALL_KP_MAX || o->ki > INSTALL_KI_MAX || o->kd > INSTALL_KD_MAX))
-        return false;
-    return o->window_s == 0 ||
-           (o->window_s >= INSTALL_WINDOW_S_MIN && o->window_s <= INSTALL_WINDOW_S_MAX && o->window_s % 60 == 0);
+    /* A Kd alone, with no Kp or Ki, is no stored form: the defaults have all three zero. */
+    struct tado_zone_options v = tado_zone_options_served(o);
+    return (tado_zone_options_own_gains(o) || !o->kd) && install_served_options_ok(&v);
 }
 
 bool install_flow_limit_ok(uint8_t c)

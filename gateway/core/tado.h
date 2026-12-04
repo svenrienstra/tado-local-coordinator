@@ -110,8 +110,16 @@ struct tado_zone_options {
     bool window_off;   /* open-window detection off */
     uint16_t window_s;
 };
-/* The options as served: the defaults filled in. */
+static inline bool tado_zone_options_own_gains(const struct tado_zone_options *o) { return o->kp || o->ki; }
+/* The options as served: the defaults filled in; and back, values equal to
+ * the defaults zeroed. */
 struct tado_zone_options tado_zone_options_served(const struct tado_zone_options *o);
+struct tado_zone_options tado_zone_options_stored(const struct tado_zone_options *served);
+static inline bool tado_zone_options_same(const struct tado_zone_options *a, const struct tado_zone_options *b)
+{
+    return a->kp == b->kp && a->ki == b->ki && a->kd == b->kd && a->window_off == b->window_off &&
+           a->window_s == b->window_s;
+}
 
 struct tado_zone_doc {
     bool hot_water;

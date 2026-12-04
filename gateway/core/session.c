@@ -394,6 +394,15 @@ static void start_overlay(struct session_zone *z, uint8_t kind, bool ours, bool 
     z->overlay_for_ms = for_ms;
 }
 
+/* The zone's options as the caller keeps them; zeroed (the defaults) without. */
+static struct tado_zone_options zone_options(struct session *s, uint8_t zone)
+{
+    struct tado_zone_options o = {0};
+    if (s->ops.zone_options)
+        s->ops.zone_options(s->ops.ctx, zone, &o);
+    return o;
+}
+
 static bool window_open(const struct session_zone *z, uint32_t now)
 {
     return (z->window_device && !elapsed(now, z->window_device_ms, z->window_for_ms)) ||
@@ -491,9 +500,7 @@ static size_t document_for(struct session *s, const uint8_t device[8], const str
     if (z && seg_is(leaf, "config")) {
         struct tado_zone_doc doc = {.members = z->members, .n_members = z->n_members,
                                     .heat_source = s->has_heat_source ? s->heat_source : NULL,
-                                    .circuit = TADO_CIRCUIT};
-        if (s->ops.zone_options)
-            s->ops.zone_options(s->ops.ctx, z->zone, &doc.options);
+                                    .circuit = TADO_CIRCUIT, .options = zone_options(s, z->zone)};
         return tado_zone_document(s->doc, sizeof s->doc, &doc);
     }
     if (z && seg_is(leaf, "s")) {
@@ -831,13 +838,11 @@ bool session_restate_zone(struct session *s, uint8_t zone, bool changed, uint32_
  * it, keeping an overlay, with no 6440 (the bridge's window write). */
 static void window_moved(struct session *s, struct session_zone *z, uint32_t now, const char *why)
 {
-    /* A window whose time is up is over, not held until the clock wraps. */
-    if (z->window_device && elapsed(now, z->window_device_ms, z->window_for_ms))
-        z->window_device = false;
-    if (z->window_outside && elapsed(now, z->window_outside_ms, SESSION_WINDOW_OUTSIDE_MAX_MS))
-        z->window_outside = false;
+    bool open = window_open(z, now);
+    if (!open) /* over, not held until the clock wraps */
+        z->window_device = z->window_outside = false;
     /* A write still unacknowledged keeps its 6440: this one replaces it. */
-    if (window_open(z, now) != z->window_written)
+    if (open != z->window_written)
         write_zone(s, z, now, why, false, z->write.writing && z->marked);
 }
 
@@ -854,12 +859,6 @@ bool session_window(struct session *s, uint8_t zone, enum session_window w, uint
     return true;
 }
 
-bool session_window_open(const struct session *s, uint8_t zone, uint32_t now)
-{
-    const struct session_zone *z = zone_find((struct session *)s, zone);
-    return z && window_open(z, now);
-}
-
 /* A member's detector: PUT h/<home>/z/<n>/ow (no body) when it sees the
  * window open, DELETE when its zone's 62e0 went to 0 from another source
  * (freedo PROTOCOL.md "z/ow"). */
@@ -871,9 +870,7 @@ static void on_device_window(struct session *s, const uint8_t device[8], const s
     if (!z || !seg_is(leaf, "ow") || !zone_has_member(z, device))
         return;
     if (open) {
-        struct tado_zone_options o = {0};
-        if (s->ops.zone_options)
-            s->ops.zone_options(s->ops.ctx, z->zone, &o);
+        struct tado_zone_options o = zone_options(s, z->zone);
         z->window_device = true;
         z->window_device_ms = now;
         /* The time as served now; a valve that has not read a changed one
@@ -1414,9 +1411,11 @@ void session_tick(struct session *s, uint32_t now)
         if (s->answers[i].used && elapsed(now, s->answers[i].at_ms, SESSION_ANSWER_LIFETIME_MS))
             s->answers[i].used = false;
     end_overlays(s, now);
-    for (size_t i = 0; i < SESSION_MAX_ZONES; i++)
-        if (s->zones[i].used)
-            window_moved(s, &s->zones[i], now, "the window's time is up");
+    for (size_t i = 0; i < SESSION_MAX_ZONES; i++) {
+        struct session_zone *z = &s->zones[i];
+        if (z->used && (z->window_device || z->window_outside || z->window_written))
+            window_moved(s, z, now, "the window's time is up");
+    }
     repeat_zone_writes(s, now);
     tick_hops(s, now);
     if (s->ra_handle < 0 && (int32_t)(now - s->next_ra_ms) >= 0 && ra_allowed(s, now))

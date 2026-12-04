@@ -260,6 +260,8 @@ bool gateway_set_away_setpoint(struct gateway *g, uint8_t zone, uint16_t centi);
  * room holds off while it is open (session_window). False for no such room
  * or one with no device. */
 bool gateway_window(struct gateway *g, uint8_t zone, enum session_window w);
+/* The words for it: "open", "closed" (a window sensor) or "reset" (a person). */
+bool gateway_window_word(const char *word, size_t len, enum session_window *w);
 
 /* The room's controller gains and open-window options (install_options_ok;
  * zeroed: the defaults). They go in its zone document under a new ETag: its

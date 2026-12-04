@@ -187,12 +187,22 @@ size_t tado_zone_document(uint8_t *out, size_t cap, const struct tado_zone_doc *
 
 struct tado_zone_options tado_zone_options_served(const struct tado_zone_options *o)
 {
-    bool gains = o->kp || o->ki;
+    bool gains = tado_zone_options_own_gains(o);
     return (struct tado_zone_options){.kp = gains ? o->kp : TADO_KP_DEFAULT,
                                       .ki = gains ? o->ki : TADO_KI_DEFAULT,
                                       .kd = gains ? o->kd : TADO_KD_DEFAULT,
                                       .window_off = o->window_off,
                                       .window_s = o->window_s ? o->window_s : TADO_WINDOW_S_DEFAULT};
+}
+
+struct tado_zone_options tado_zone_options_stored(const struct tado_zone_options *v)
+{
+    bool defaults = v->kp == TADO_KP_DEFAULT && v->ki == TADO_KI_DEFAULT && v->kd == TADO_KD_DEFAULT;
+    return (struct tado_zone_options){.kp = defaults ? 0 : v->kp,
+                                      .ki = defaults ? 0 : v->ki,
+                                      .kd = defaults ? 0 : v->kd,
+                                      .window_off = v->window_off,
+                                      .window_s = v->window_s == TADO_WINDOW_S_DEFAULT ? 0 : v->window_s};
 }
 
 size_t tado_zone_block(uint8_t *out, size_t cap, const struct tado_zone_block *b)

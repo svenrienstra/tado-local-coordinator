@@ -1151,15 +1151,30 @@ bool gateway_set_away_setpoint(struct gateway *g, uint8_t zone, uint16_t centi)
     return true;
 }
 
+static bool payload_is(const char *payload, size_t len, const char *text)
+{
+    return len == strlen(text) && memcmp(payload, text, len) == 0;
+}
+
+static const char *const WINDOW_WORDS[] = {[SESSION_WINDOW_OPEN] = "open", [SESSION_WINDOW_CLOSED] = "closed",
+                                            [SESSION_WINDOW_RESET] = "reset"};
+
+bool gateway_window_word(const char *word, size_t len, enum session_window *w)
+{
+    for (size_t i = 0; i < sizeof WINDOW_WORDS / sizeof WINDOW_WORDS[0]; i++)
+        if (payload_is(word, len, WINDOW_WORDS[i])) {
+            *w = (enum session_window)i;
+            return true;
+        }
+    return false;
+}
+
 bool gateway_window(struct gateway *g, uint8_t zone, enum session_window w)
 {
     struct gateway_room *r = gateway_room(g, zone);
     if (!r || !session_window(&g->session, zone, w, now(g)))
         return false;
-    static const char *const WHAT[] = {[SESSION_WINDOW_OPEN] = "open (from outside)",
-                                       [SESSION_WINDOW_CLOSED] = "closed (from outside)",
-                                       [SESSION_WINDOW_RESET] = "closed"};
-    notice(g, "room %s: window %s", r->name, WHAT[w]);
+    notice(g, "room %s: window %s", r->name, WINDOW_WORDS[w]);
     return true;
 }
 
@@ -1168,7 +1183,7 @@ bool gateway_set_room_options(struct gateway *g, uint8_t zone, const struct tado
     struct gateway_room *r = gateway_room(g, zone);
     if (!r || !install_options_ok(o))
         return false;
-    if (memcmp(&r->options, o, sizeof *o) == 0)
+    if (tado_zone_options_same(&r->options, o))
         return true;
     r->options = *o;
     save_soon(g);
@@ -1698,11 +1713,6 @@ void gateway_flush(struct gateway *g)
         save_install(g);
 }
 
-static bool payload_is(const char *payload, size_t len, const char *text)
-{
-    return len == strlen(text) && memcmp(payload, text, len) == 0;
-}
-
 void gateway_command(struct gateway *g, const char *topic, const char *payload, size_t len, bool retained)
 {
     /* A retained message is an old command again on every reconnect, and an
@@ -1751,11 +1761,8 @@ void gateway_command(struct gateway *g, const char *topic, const char *payload, 
             break;
         }
         case HA_ZONE_WINDOW_SET: {
-            static const char *const WORDS[] = {[SESSION_WINDOW_OPEN] = "open", [SESSION_WINDOW_CLOSED] = "closed",
-                                                [SESSION_WINDOW_RESET] = "reset"};
-            ok = false;
-            for (size_t w = 0; w < sizeof WORDS / sizeof WORDS[0] && !ok; w++)
-                ok = payload_is(payload, len, WORDS[w]) && gateway_window(g, (uint8_t)zone, (enum session_window)w);
+            enum session_window w;
+            ok = gateway_window_word(payload, len, &w) && gateway_window(g, (uint8_t)zone, w);
             break;
         }
         case HA_ZONE_NO_COMMAND:
