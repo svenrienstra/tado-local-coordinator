@@ -5,6 +5,7 @@
  *
  * One task owns the gateway; the MQTT and HTTP tasks hand it their work
  * through a queue, as the gateway is not thread-safe. */
+#include <stdarg.h>
 #include <stdatomic.h>
 #include <string.h>
 #include <sys/time.h>
@@ -148,6 +149,21 @@ static uint32_t gw_unix(void *ctx)
     (void)ctx;
     time_t t = time(NULL);
     return t > CLOCK_SET_AFTER ? (uint32_t)t : 0;
+}
+
+static void gw_publish(void *ctx, const char *topic, const char *payload, bool retain);
+
+/* A line for the console and the gateway's MQTT log, as notice() in gateway.c. */
+static void esp_notice(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+static void esp_notice(const char *fmt, ...)
+{
+    char line[128];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(line, sizeof line, fmt, ap);
+    va_end(ap);
+    gw_log(NULL, line);
+    gw_publish(NULL, HA_LOG_TOPIC, line, false);
 }
 
 static void gw_publish(void *ctx, const char *topic, const char *payload, bool retain)
@@ -372,9 +388,19 @@ static const char *status_line(int status)
     case 400: return "400 Bad Request";
     case 404: return "404 Not Found";
     case 405: return "405 Method Not Allowed";
+    case 403: return "403 Forbidden";
     case 409: return "409 Conflict";
     default: return "500 Internal Server Error";
     }
+}
+
+static esp_err_t refuse(httpd_req_t *req, int status, const char *error)
+{
+    httpd_resp_set_status(req, status_line(status));
+    httpd_resp_set_type(req, "application/json");
+    char out[160];
+    snprintf(out, sizeof out, "{\"error\":\"%s\"}", error);
+    return httpd_resp_sendstr(req, out);
 }
 
 static esp_err_t on_page(httpd_req_t *req)
@@ -391,8 +417,7 @@ static bool marked(httpd_req_t *req)
     char marker[4];
     if (httpd_req_get_hdr_value_str(req, "X-Tado", marker, sizeof marker) == ESP_OK)
         return true;
-    httpd_resp_set_status(req, "403 Forbidden");
-    httpd_resp_sendstr(req, "{\"error\":\"X-Tado header required\"}");
+    refuse(req, 403, "X-Tado header required");
     return false;
 }
 
@@ -403,10 +428,8 @@ static esp_err_t on_api(httpd_req_t *req)
     bool post = req->method == HTTP_POST;
     if (post && !marked(req))
         return ESP_OK;
-    if (req->content_len > WEB_MAX_BODY || strlen(req->uri) >= sizeof call.path) {
-        httpd_resp_set_status(req, "400 Bad Request");
-        return httpd_resp_sendstr(req, "{\"error\":\"too long\"}");
-    }
+    if (req->content_len > WEB_MAX_BODY || strlen(req->uri) >= sizeof call.path)
+        return refuse(req, 400, "too long");
     call.len = 0;
     while (call.len < req->content_len) {
         int n = httpd_req_recv(req, call.body + call.len, req->content_len - call.len);
@@ -427,14 +450,8 @@ static esp_err_t on_api(httpd_req_t *req)
 
 /* --- firmware updates over WiFi ------------------------------------------ */
 
-static esp_err_t refuse(httpd_req_t *req, const char *status, const char *error)
-{
-    httpd_resp_set_status(req, status);
-    httpd_resp_set_type(req, "application/json");
-    char out[160];
-    snprintf(out, sizeof out, "{\"error\":\"%s\"}", error);
-    return httpd_resp_sendstr(req, out);
-}
+/* The running build is new and not kept yet (firmware_settled). */
+static atomic_bool firmware_pending;
 
 /* POST /api/firmware, the body a gateway build (build/tado_gateway.bin): it
  * goes to the other app slot, erased as it is written, so the flash never
@@ -445,19 +462,17 @@ static esp_err_t on_firmware(httpd_req_t *req)
 {
     if (!authorized(req) || !marked(req))
         return ESP_OK;
-    esp_ota_img_states_t running;
-    if (esp_ota_get_state_partition(esp_ota_get_running_partition(), &running) == ESP_OK &&
-        running == ESP_OTA_IMG_PENDING_VERIFY)
-        return refuse(req, "409 Conflict", "the running build is not kept yet: try again in 30 s");
+    if (atomic_load(&firmware_pending))
+        return refuse(req, 409, "the running build is not kept yet: try again in 30 s");
     const esp_partition_t *slot = esp_ota_get_next_update_partition(NULL);
     if (!slot)
-        return refuse(req, "500 Internal Server Error", "no app slot to update");
+        return refuse(req, 500, "no app slot to update");
     if (req->content_len == 0 || req->content_len > slot->size)
-        return refuse(req, "400 Bad Request", "not a gateway build: wrong size");
+        return refuse(req, 400, "not a gateway build: wrong size");
     esp_ota_handle_t ota;
     esp_err_t err = esp_ota_begin(slot, OTA_WITH_SEQUENTIAL_WRITES, &ota);
     if (err != ESP_OK)
-        return refuse(req, "500 Internal Server Error", esp_err_to_name(err));
+        return refuse(req, 500, esp_err_to_name(err));
     ESP_LOGI(TAG, "firmware: receiving %u bytes for %s", (unsigned)req->content_len, slot->label);
     static char chunk[4096];
     size_t got = 0;
@@ -473,21 +488,21 @@ static esp_err_t on_firmware(httpd_req_t *req)
         err = esp_ota_write(ota, chunk, (size_t)n);
         if (err != ESP_OK) {
             esp_ota_abort(ota);
-            return refuse(req, "400 Bad Request", esp_err_to_name(err));
+            return refuse(req, 400, esp_err_to_name(err));
         }
         got += (size_t)n;
         waits = 0;
     }
     err = esp_ota_end(ota); /* checks the image: its chip, segments and hash */
     if (err != ESP_OK)
-        return refuse(req, "400 Bad Request", err == ESP_ERR_OTA_VALIDATE_FAILED ? "not a valid image" : esp_err_to_name(err));
+        return refuse(req, 400, err == ESP_ERR_OTA_VALIDATE_FAILED ? "not a valid image" : esp_err_to_name(err));
     esp_app_desc_t desc;
     if (esp_ota_get_partition_description(slot, &desc) != ESP_OK ||
         strncmp(desc.project_name, esp_app_get_description()->project_name, sizeof desc.project_name) != 0)
-        return refuse(req, "400 Bad Request", "not a gateway build");
+        return refuse(req, 400, "not a gateway build");
     err = esp_ota_set_boot_partition(slot);
     if (err != ESP_OK)
-        return refuse(req, "500 Internal Server Error", esp_err_to_name(err));
+        return refuse(req, 500, esp_err_to_name(err));
     char out[160];
     snprintf(out, sizeof out, "{\"firmware\":\"%.32s\",\"restarting\":true}", desc.version);
     httpd_resp_set_type(req, "application/json");
@@ -500,26 +515,16 @@ static esp_err_t on_firmware(httpd_req_t *req)
 
 /* A new build that runs and can be reached is kept: after 30 s with WiFi up
  * (the next update needs it) and the gateway task running. Until then, a
- * crash or watchdog restart boots the previous one. */
+ * crash or watchdog restart boots the previous one. Only the bootloader sets
+ * a build pending, at boot: read once (firmware_pending, app_main). */
+
 static void firmware_settled(void)
 {
-    static bool done;
-    if (done || esp_timer_get_time() < 30 * 1000000LL || !atomic_load(&wifi_up))
+    if (!atomic_load(&firmware_pending) || esp_timer_get_time() < 30 * 1000000LL || !atomic_load(&wifi_up) ||
+        esp_ota_mark_app_valid_cancel_rollback() != ESP_OK)
         return;
-    esp_ota_img_states_t st;
-    if (esp_ota_get_state_partition(esp_ota_get_running_partition(), &st) != ESP_OK)
-        return; /* again at the next run */
-    if (st != ESP_OTA_IMG_PENDING_VERIFY) {
-        done = true;
-        return;
-    }
-    if (esp_ota_mark_app_valid_cancel_rollback() == ESP_OK) {
-        done = true;
-        char line[96];
-        snprintf(line, sizeof line, "firmware %s kept: it runs", esp_app_get_description()->version);
-        gw_log(NULL, line);
-        gw_publish(NULL, HA_LOG_TOPIC, line, false);
-    }
+    atomic_store(&firmware_pending, false);
+    esp_notice("firmware %s kept: it runs", esp_app_get_description()->version);
 }
 
 static void web_start(void)
@@ -612,21 +617,19 @@ static const char *reset_reason_name(esp_reset_reason_t r)
  * the longest wait without either is the MQTT client's lock during a write
  * to a broker gone silent (its 10 s network timeout). */
 #define GATEWAY_TASK_WDT_MS 60000u
-#if CONFIG_ESP_TASK_WDT_CHECK_IDLE_TASK_CPU0 && CONFIG_ESP_TASK_WDT_CHECK_IDLE_TASK_CPU1
-#define IDLE_CORES 3u
-#elif CONFIG_ESP_TASK_WDT_CHECK_IDLE_TASK_CPU0
-#define IDLE_CORES 1u
-#elif CONFIG_ESP_TASK_WDT_CHECK_IDLE_TASK_CPU1
-#define IDLE_CORES 2u
-#else
-#define IDLE_CORES 0u
-#endif
 
 static void watch_gateway_task(void)
 {
+    uint32_t idle_cores = 0; /* still watched, as configured */
+#if CONFIG_ESP_TASK_WDT_CHECK_IDLE_TASK_CPU0
+    idle_cores |= 1u;
+#endif
+#if CONFIG_ESP_TASK_WDT_CHECK_IDLE_TASK_CPU1
+    idle_cores |= 2u;
+#endif
     const esp_task_wdt_config_t wdt = {
         .timeout_ms = GATEWAY_TASK_WDT_MS,
-        .idle_core_mask = IDLE_CORES, /* still watched, as configured */
+        .idle_core_mask = idle_cores,
         .trigger_panic = true, /* a restart, not only a log line */
     };
     ESP_ERROR_CHECK(esp_task_wdt_reconfigure(&wdt));
@@ -661,10 +664,7 @@ static void gateway_task(void *arg)
                 xSemaphoreGive(call.done);
             } else if (c.kind == COMMAND_RESTART) {
                 gateway_flush(&gw);
-                char line[96];
-                snprintf(line, sizeof line, "restarting into firmware %.32s", c.payload);
-                gw_log(NULL, line);
-                gw_publish(NULL, HA_LOG_TOPIC, line, false);
+                esp_notice("restarting into firmware %.32s", c.payload);
                 vTaskDelay(pdMS_TO_TICKS(500)); /* the line out over MQTT */
                 esp_restart();
             } else {
@@ -682,6 +682,9 @@ void app_main(void)
     const esp_app_desc_t *app = esp_app_get_description();
     snprintf(firmware, sizeof firmware, "%.32s, %.11s %.5s", app->version, app->date, app->time);
     ESP_LOGI(TAG, "started: %s; firmware %s", reset_reason, firmware);
+    esp_ota_img_states_t st;
+    atomic_store(&firmware_pending, esp_ota_get_state_partition(esp_ota_get_running_partition(), &st) == ESP_OK &&
+                                        st == ESP_OTA_IMG_PENDING_VERIFY);
     esp_err_t err = nvs_flash_init();
     if (err != ESP_OK) {
         /* Not erased here: the partition holds the network key. */

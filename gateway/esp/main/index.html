@@ -272,7 +272,7 @@ function chip(name, text) { return el("span", { className: "chip" }, icon(name),
 async function act(path, fields, error = $("error")) {
   error.textContent = "";
   document.activeElement.blur(); /* refresh draws only while nothing is being edited */
-  const body = new URLSearchParams(fields || {});
+  const body = fields instanceof Blob ? fields : new URLSearchParams(fields || {}); /* a file goes as it is */
   const r = await fetch(path, { method: "POST", headers: { "X-Tado": "1" }, body }).catch((e) => e);
   if (r instanceof Error) error.textContent = r.message;
   else if (!r.ok) error.textContent = (await r.json().catch(() => ({}))).error || r.statusText;
@@ -633,13 +633,7 @@ $("settings").onsubmit = (e) => { e.preventDefault(); act("/api/settings", { sta
 $("timezone-form").onsubmit = (e) => { e.preventDefault(); act("/api/settings", { timezone: $("timezone").value.trim() }); };
 $("firmware-form").onsubmit = async (e) => {
   e.preventDefault();
-  const file = $("firmware-file").files[0], error = $("error");
-  if (!file) return;
-  error.textContent = `Sending ${file.name}…`;
-  const r = await fetch("/api/firmware", { method: "POST", headers: { "X-Tado": "1" }, body: file }).catch((e) => e);
-  if (r instanceof Error) error.textContent = r.message;
-  else if (!r.ok) error.textContent = (await r.json().catch(() => ({}))).error || r.statusText;
-  else error.textContent = `Restarting into ${(await r.json()).firmware}…`;
+  if (await act("/api/firmware", $("firmware-file").files[0])) $("error").textContent = "Restarting into the new build…";
   $("firmware-file").value = "";
 };
 $("flow-limit-form").onsubmit = (e) => { e.preventDefault(); act("/api/settings", { flow_limit: $("flow-limit").value }); };

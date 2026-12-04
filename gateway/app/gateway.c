@@ -91,8 +91,7 @@ static uint32_t reserve_counters(struct gateway *g)
  * them, a pulse on its reset line, then waits that double. */
 static void unanswered(struct gateway *g)
 {
-    if (!g->radio_silent) {
-        g->radio_silent = true;
+    if (!g->radio_reset_wait_ms) {
         g->radio_silent_since_ms = g->radio_reset_ms = now(g);
         g->radio_reset_wait_ms = GATEWAY_RADIO_SILENT_MS;
         return;
@@ -111,9 +110,9 @@ static void unanswered(struct gateway *g)
 
 static void answered(struct gateway *g)
 {
-    if (g->radio_silent)
+    if (g->radio_reset_wait_ms)
         notice(g, "cc1312 answers again after %lu s", (unsigned long)((now(g) - g->radio_silent_since_ms) / 1000));
-    g->radio_silent = false;
+    g->radio_reset_wait_ms = 0;
 }
 
 static void configure(struct gateway *g)
@@ -689,8 +688,6 @@ static int session_tx(void *ctx, const struct link_tx *tx)
         if (status == HL_NOT_CONFIGURED) {
             g->configured = false;
             notice(g, "cc1312 lost its CONFIG: configuring it again");
-        } else if (status < 0) {
-            g->radio_doubt = true; /* no answer at all: is it still there? */
         }
         return -1;
     }
@@ -1605,14 +1602,13 @@ static void watch_pairing(struct gateway *g)
 
 /* --- the loop --------------------------------------------------------------- */
 
-/* A configured CC1312 that went quiet, or left a request unanswered, gets a
- * PING; one that does not answer it is configured again from scratch, which
- * resets it when it stays silent. */
+/* A configured CC1312 that went quiet, or left a request unanswered (any:
+ * a TX, the pair window, STATS), gets a PING; one that does not answer it is
+ * configured again from scratch, which resets it when it stays silent. */
 static void check_radio(struct gateway *g)
 {
-    if (!g->configured || (!g->radio_doubt && now(g) - g->link.heard_ms < GATEWAY_RADIO_QUIET_MS))
+    if (!g->configured || (!g->link.unanswered && now(g) - g->link.heard_ms < GATEWAY_RADIO_QUIET_MS))
         return;
-    g->radio_doubt = false;
     uint16_t fw;
     if (gwlink_ping(&g->link, &fw) == HL_OK)
         return;

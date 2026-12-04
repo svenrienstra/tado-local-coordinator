@@ -9,7 +9,10 @@ static uint32_t now(struct gwlink *l) { return l->ops.now_ms(l->ops.ctx); }
 static void on_reply(void *ctx, const struct hlc_reply *r)
 {
     struct gwlink *l = ctx;
-    l->heard_ms = now(l);
+    /* Status -1 is hlc giving up: nothing was heard. */
+    l->unanswered = r->status < 0;
+    if (!l->unanswered)
+        l->heard_ms = now(l);
     l->reply.got = true;
     l->reply.type = r->type;
     l->reply.status = r->status;
