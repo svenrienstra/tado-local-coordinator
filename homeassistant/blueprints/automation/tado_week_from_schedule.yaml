@@ -4,7 +4,7 @@ blueprint:
     Sends a Schedule helper's week to a room of the tado local gateway, which
     runs it (also without Home Assistant) and gives it to the room's devices.
     Each block of the helper needs its temperature as Additional data, for
-    example `temperature: 21` (or `temperature: "off"`). A time without a
+    example `temperature: 21` (or `temperature: off`). A time without a
     block heats to the between-blocks temperature. Up to 12 changes a day.
     While this runs, the gateway's setup page shows the room's week read-only.
   domain: automation
@@ -27,7 +27,7 @@ blueprint:
           integration: mqtt
     between:
       name: Between blocks
-      description: The temperature outside the helper's blocks, in °C. 0 is off.
+      description: The temperature outside the helper's blocks, 5 to 25 °C, or 0 for off.
       default: 0
       selector:
         number:
@@ -76,6 +76,9 @@ actions:
       # ("21", "20.5") or "off". Equal neighbours are merged.
       result: >-
         {%- set ns = namespace(days=[], error='') -%}
+        {%- if between | float(0) != 0 and not 5 <= between | float(0) <= 25 -%}
+          {%- set ns.error = 'between blocks is ' ~ between ~ ' °C: it must be 0 (off) or 5 to 25' -%}
+        {%- endif -%}
         {%- set names = ['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday'] -%}
         {%- set gap_c = (between | float(0) * 100) | round | int -%}
         {%- set gap = 'off' if gap_c == 0 else gap_c -%}
@@ -89,7 +92,7 @@ actions:
             {%- set raw = (r['data'] | default({}, true)).get('temperature') -%}
             {%- if raw is none -%}
               {%- set ns.error = ns.error or (day | capitalize ~ ' ' ~ f[0:5] ~ ': the block has no temperature') -%}
-            {%- elif raw | string | lower == 'off' -%}
+            {%- elif raw is false or raw | string | lower == 'off' -%}
               {%- set v = 'off' -%}
             {%- else -%}
               {%- set v = (raw | float(-1) * 100) | round | int -%}

@@ -81,8 +81,8 @@ static void the_installation_survives_its_encoding(void)
                                               .setpoint = 2000, .auto_mode = true,
                                               .options = {INSTALL_KP_MAX, INSTALL_KI_MAX, INSTALL_KD_MAX, true,
                                                           INSTALL_WINDOW_S_MAX},
-                                              .source = "schedule.a_room_with_the_longest_object_id_xxxx"};
-        _Static_assert(sizeof "schedule.a_room_with_the_longest_object_id_xxxx" == INSTALL_SOURCE_MAX + 1, "the longest");
+                                              .source = "schedule.a_room_with_a_very_long_schedule_name_a_room_with_a_very_long_schedule_name_a_room_with_a_very_long_schedule_name_a_ro"};
+        _Static_assert(sizeof "schedule.a_room_with_a_very_long_schedule_name_a_room_with_a_very_long_schedule_name_a_room_with_a_very_long_schedule_name_a_ro" == INSTALL_SOURCE_MAX + 1, "the longest");
         for (size_t d = 0; d < SCHEDULE_DAYS; d++) { /* every day full */
             full.rooms[i].schedule.day[d].n = SCHEDULE_DAY_BLOCKS;
             for (size_t b = 0; b < SCHEDULE_DAY_BLOCKS; b++)

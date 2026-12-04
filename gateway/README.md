@@ -197,8 +197,8 @@ all week.
 Assistant Schedule helper instead, with
 [`homeassistant/blueprints/automation/tado_week_from_schedule.yaml`](../homeassistant/blueprints/automation/tado_week_from_schedule.yaml):
 one automation per room, with the helper, the room's climate entity and a
-between-blocks temperature (0: off). Each helper block needs
-`temperature: 21` (or `"off"`) as its Additional data. The automation runs
+between-blocks temperature (5-25 C, or 0: off). Each helper block needs
+`temperature: 21` (or `off`) as its Additional data. The automation runs
 when Home Assistant starts, when the helper changes, and hourly; it turns the
 helper into the text form, sends `tado/zone/<n>/source/set` with the
 helper's id and then the week, and waits for the echo. A block without a

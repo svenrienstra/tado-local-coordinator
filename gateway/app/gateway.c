@@ -1341,6 +1341,8 @@ static void run_schedules(struct gateway *g, bool force)
     }
 }
 
+_Static_assert(SCHEDULE_DEVICE_MAX <= SESSION_MAX_DOCUMENT, "the largest week is served from the session's document");
+
 static void publish_schedule(struct gateway *g, const struct gateway_room *r)
 {
     snprintf(g->topic, sizeof g->topic, "tado/zone/%u/schedule", r->zone);

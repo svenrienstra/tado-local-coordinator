@@ -1670,7 +1670,7 @@ static void a_week_from_home_assistant_locks_the_page_editor(void)
     run(3);
     static char out[8192];
     static const char *const bad[] = {"schedule.", "schedule.Living", "input_text.week", "schedule.a-b", "",
-                                      "schedule.a_room_with_the_longest_object_id_xxxxx"};
+                                      "schedule.xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"};
     for (size_t i = 0; i < sizeof bad / sizeof bad[0]; i++) {
         gateway_command(&gw, "tado/zone/11/source/set", bad[i], strlen(bad[i]), false);
         CHECK(gateway_room(&gw, 11)->source[0] == '\0');
@@ -1795,6 +1795,30 @@ static bool answers_week(const struct coap_msg *a, const struct schedule *week, 
     size_t first = n < 64 ? n : 64;
     return a->code == COAP_CODE(2, 5) && e && e->len == TADO_ETAG_LEN && memcmp(e->value, tag, TADO_ETAG_LEN) == 0 &&
            a->payload_len == first && memcmp(a->payload, doc, first) == 0;
+}
+
+/* The largest week, seven different days of the most blocks, is served
+ * whole (several blocks of 64), not 2.03 for one that does not fit. */
+static void the_largest_week_reaches_the_devices(void)
+{
+    struct gateway_identity id = identity_in_auto();
+    start(&id);
+    run(3);
+    struct tado_report r;
+    CHECK(a_job_within(0) && zone_write_taken(&r, 0x50, 0x7000));
+    struct schedule big;
+    memset(&big, 0, sizeof big);
+    for (size_t d = 0; d < SCHEDULE_DAYS; d++) {
+        big.day[d].n = SCHEDULE_DAY_BLOCKS;
+        for (size_t i = 0; i < SCHEDULE_DAY_BLOCKS; i++)
+            big.day[d].b[i] = (struct schedule_block){(uint16_t)(i * 115 + d), (uint16_t)(2000 + 25 * i + d)};
+        big.day[d].b[0].start = 0;
+    }
+    uint8_t doc[SCHEDULE_DEVICE_MAX], tag[TADO_ETAG_LEN];
+    CHECK(schedule_device_document(&big, doc, sizeof doc) > 800);
+    CHECK(gateway_set_schedule(&gw, 11, &big));
+    struct coap_msg a;
+    CHECK(week_read("z/11/sched", NULL, 0x3201, 0x51, 0x7001, &a) && answers_week(&a, &big, tag));
 }
 
 /* The devices' own week (02b3 on, h/<home>/z/<N>/sched): in Auto the room's
@@ -2356,6 +2380,7 @@ void run_gateway_tests(void)
     auto_without_a_device_and_the_time_zone_setting();
     the_next_change_counts_summer_time();
     the_devices_hold_the_rooms_week();
+    the_largest_week_reaches_the_devices();
     a_schedule_and_mode_over_the_page_api();
     a_week_from_home_assistant_locks_the_page_editor();
     a_valves_config_written_when_it_gets_a_room();
