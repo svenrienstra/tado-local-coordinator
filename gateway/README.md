@@ -221,6 +221,32 @@ as freedo names it: `ok`, `notMounted`, `lowVoltage`, …), its
 **Problem**, on for a fault or a device warning. A valve sends these when they
 change, so after a gateway restart they show again at its next change.
 
+**Open window.** A valve that sees the air cool fast reports an open window
+(`PUT z/<n>/ow`); the gateway then holds the room off (`62e0=1` to its owner,
+an overlay kept) for the room's window time, 15 minutes by default, and
+writes it closed after that, or at once when the valve says so. A window can
+also be told from outside, for a door or window contact in Home Assistant:
+`tado/zone/<n>/window/set` with `open` (holds until `closed`, at most two
+hours; send `open` again to keep it), `closed`, or `reset` (a person closed
+it: also ends what a valve detected), and the same words as `state=` on
+`POST /api/rooms/<n>/window`. Each room has a **Window** binary sensor and a
+**Close window** button; the tile shows "Window open", click it to close.
+
+**Tuning** (the sliders button) sets a room's controller gains, Kp, Ki and
+Kd (1000/500/1500 by default; Kp 100-5000, Ki 0-2000, Kd 0-7500, our own
+bounds since the valve takes any value), and its open-window detection and
+time (5-60 minutes), also `GET`/`POST /api/rooms/<n>/options`. Nothing is
+written to the valves: the room's zone document changes, and they take it at
+their next config read, within the hour, resetting their controller then. A
+valve that has not read a new window time yet still runs its old one; the
+gateway's hold ends at the new one.
+
+**Battery.** Each device has **Battery level** (%) and **Battery low**, as
+freedo rates them: the level is the highest reading of the last 1.5-3 hours
+(a cell sags while the motor or radio runs), low below 1.10 V a cell and back
+above 1.15 V, 0-100 % linear from 1.10 to 1.50 V a cell. A valve has two
+cells, the wall thermostat and the sensor three.
+
 After the gateway starts, each room is written to its device once, so the
 room is confirmed by the device's own ACK (a 2.04 to a state write means the
 device holds that state; it echoes the state only when it changed) rather

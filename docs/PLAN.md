@@ -700,12 +700,71 @@ settings (heating curve, pump, anti-cycling) stay on its menu.
   setting, with our own bounds, since the valve takes any value unclamped.
   A change is a new zone document (new ETag), which the devices read within
   the hour. The thermostat reads them only with zone control (`6400`) on.
+  **Built (2026-12-04), not yet run on the plant:** Tuning on the setup page
+  and `/api/rooms/<n>/options`, Kp 100-5000, Ki 0-2000, Kd 0-7500, with the
+  open-window detection (`60e0`) and time (`62c0`, 5-60 min), kept in flash.
+  To see: a valve's `GET z/<n>/config` 2.05 within the hour after a change.
 
 ### M5 — Home Assistant polish  *(optional / later)*
 Pairing and device removal from Home Assistant, more device features (battery,
 window state, child lock), hot water (a room type, its Home Assistant entity,
 the thermostat's hot-water role), and
 rooms that heat only while the boiler runs (3.8).
+- **Device features (2026-12-04).** The child lock (a switch) and the
+  battery voltage were there. Built, not yet run on the plant:
+  - Battery level (%) and Battery low per device, as freedo rates them
+    (`docs/API.md`, `low_battery_cell_mv`), with 3 cells for the sensor
+    (ours reports 4.07 V).
+  - The open window: until now a valve's `PUT z/<n>/ow` got its 2.05 and
+    nothing else, so a detected window never stopped the room. The gateway
+    now holds the zone (`62e0=1` to the owner, no `6440`, an overlay kept)
+    for the window time plus 5 s, as the bridge did (freedo PROTOCOL.md
+    "z/ow"), or until the member's `DELETE`. Home Assistant can open and
+    close it too (`tado/zone/<n>/window/set`), for a window contact. Each
+    room has a Window binary sensor and a Close window button. To see on the
+    plant: cold air on the valve head (a drop of 0.3 C within a few
+    reports), its `PUT ow`, the write, and the valve closing.
+- **The week from Home Assistant (plan, 2026-12-04).** Edit a room's week
+  in Home Assistant's own Schedule helper; the gateway stays the one that
+  runs it (offline, and in the devices' copy), so Home Assistant only
+  replaces the week, as the page's editor does.
+  - **Source:** one Schedule helper per room. Each block carries its
+    temperature as Additional data (`temperature: 21`). `schedule.get_schedule`
+    (in our HA 2026.11) returns each day's ranges with their `data`.
+  - **Gaps:** a time with no block heats to the room's "between blocks"
+    temperature, set once in the sync (default off). So `06:30-08:30 21,
+    17:00-22:30 21` with 17 between becomes `00:00=17,06:30=21,08:30=17,
+    17:00=21,22:30=17`. A block without a temperature is refused, as is
+    one that overlaps another.
+  - **Sync:** a blueprint, one automation per room. It is triggered by Home
+    Assistant starting, by the helper changing, and once an hour as a
+    catch-up, since editing a helper may fire no event an automation sees.
+    That last point is to be checked. It renders the text form and publishes
+    `tado/zone/<n>/schedule/set`, sending only when the result differs from
+    the retained `tado/zone/<n>/schedule`. That comparison is also its
+    confirmation. A refusal (too many blocks, a missing temperature) sends
+    nothing and raises a persistent notification. No custom component is
+    needed: this is all MQTT and templates.
+  - **Who owns the week:** Home Assistant, while a room is linked. The
+    gateway marks it so (a retained `tado/zone/<n>/schedule/source`, set by
+    the blueprint). The setup page then shows the week read-only, with "Stop
+    managing from HA". Without that, an edit on the page would be
+    overwritten silently at the next sync.
+  - **Limit:** the gateway holds 6 blocks a day. With gaps, that is two
+    ranges a day (three when one touches midnight). The devices take up to
+    255 bytes a day program (freedo PROTOCOL.md), about 20 blocks, so raise
+    `SCHEDULE_DAY_BLOCKS` to 12. That costs flash and the text form's
+    length (`SCHEDULE_TEXT_MAX`, `WEB_MAX_BODY`), both still small.
+  - **Steps:**
+    1. Raise the day blocks to 12.
+    2. Add the source topic and the page's read-only week.
+    3. Write the blueprint and a test helper on the plant.
+    4. Check what event a helper edit fires.
+    5. Document it.
+  - **Not chosen:**
+    - A custom Lovelace card that edits the gateway's week. That means a JS
+      resource to ship, and HA's own helper editor exists already.
+    - Two-way sync. It loops, and needs an owner anyway.
 - **Schedules in the gateway: built (2026-12-02), run on hardware.** The
   gateway is the scheduler (Auto mode on the room's climate entity), so a
   room keeps its program without Home Assistant; the week editor is on the
