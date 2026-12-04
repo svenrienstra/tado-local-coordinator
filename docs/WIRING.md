@@ -104,6 +104,12 @@ remote reflash and not used by the gateway yet.
   high). The RESET button and BTN1 also pull those nets to ground, and while the
   ESP boots its pins float, which reads as released.
 - **Share ground.** Both sides use 3.3 V logic, so no level shifter is needed.
+- **No unpowered XDS110 on the JTAG header.** With the ribbon on the header
+  and the probe's USB unplugged, the CC1312 did not run: after a power cut on
+  2026-12-04 the gateway got no answer from it for minutes, and it booted
+  (reset by its pin) the moment the probe's USB went in. An unpowered probe
+  can hold the shared nRST line low. Either keep the probe powered or take
+  the ribbon off; the gateway itself needs neither.
 
 ### Alternative: reflash by hand
 
