@@ -42,7 +42,7 @@ static void the_installation_survives_its_encoding(void)
 
     /* A room's controller and window options, after its flags; the
      * defaults (zeroed) for a room that has none, and for values out of our
-     * bounds, the window flag with them. */
+     * bounds, keeping detection off as it was. */
     CHECK(memcmp(&out.rooms[0].options, &(struct tado_zone_options){0}, sizeof out.rooms[0].options) == 0);
     in.rooms[0].options = (struct tado_zone_options){.kp = 1500, .ki = 200, .kd = 3000, .window_off = true,
                                                      .window_s = 1200};
@@ -53,7 +53,7 @@ static void the_installation_survives_its_encoding(void)
     CHECK(!out.rooms[1].options.window_off && out.rooms[1].options.kp == 0);
     in.rooms[0].options.kp = INSTALL_KP_MAX + 1;
     n = install_encode(&in, blob, sizeof blob);
-    CHECK(n > 0 && install_decode(blob, n, &out) && out.rooms[0].options.kp == 0 && !out.rooms[0].options.window_off);
+    CHECK(n > 0 && install_decode(blob, n, &out) && out.rooms[0].options.kp == 0 && out.rooms[0].options.window_off);
     in.rooms[0].options = (struct tado_zone_options){.window_s = 90}; /* not whole minutes, and too short */
     n = install_encode(&in, blob, sizeof blob);
     CHECK(n > 0 && install_decode(blob, n, &out) && out.rooms[0].options.window_s == 0);

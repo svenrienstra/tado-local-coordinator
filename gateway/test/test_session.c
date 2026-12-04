@@ -1600,6 +1600,27 @@ static void a_window_told_from_outside_holds_until_closed(void)
     CHECK(session_window(&s, 11, SESSION_WINDOW_CLOSED, now) && unicasts() == before && session_window_open(&s, 11, now));
     CHECK(session_window(&s, 11, SESSION_WINDOW_RESET, now) && last_zone_write(&s, &closed));
     CHECK(!session_window_open(&s, 11, now));
+
+    /* A window that ran out stays over, also when the clock wraps. */
+    CHECK(session_window(&s, 11, SESSION_WINDOW_OPEN, now) && last_zone_write(&s, &open));
+    now += SESSION_WINDOW_OUTSIDE_MAX_MS;
+    session_tick(&s, now);
+    CHECK(last_zone_write(&s, &closed));
+    before = unicasts();
+    now += 0xffffffffu - SESSION_WINDOW_OUTSIDE_MAX_MS + 1000u; /* 2^32 ms after it opened */
+    session_tick(&s, now);
+    CHECK(unicasts() == before && !session_window_open(&s, 11, now));
+
+    /* A window write over a setpoint write not acknowledged yet keeps its
+     * 6440; one over an acknowledged write carries none. */
+    setpoints[11] = 2000;
+    CHECK(session_restate_zone(&s, 11, true, now)); /* a new target: marked */
+    tx_done(&s, (int)n_sent, LINK_ACKED);            /* sent, not acknowledged yet */
+    struct tado_zone_block marked = {.on = true, .setpoint = 2000, .window_open = true, .marker = true};
+    CHECK(session_window(&s, 11, SESSION_WINDOW_OPEN, now) && last_zone_write(&s, &marked));
+    marked.window_open = false;
+    marked.marker = false;
+    CHECK(session_window(&s, 11, SESSION_WINDOW_RESET, now) && last_zone_write(&s, &marked));
 }
 
 /* Turned to off on the valve: our valve's PUT of 2026-12-01 (6280=20.00
@@ -1682,7 +1703,8 @@ static void a_zone_with_an_owner_and_a_member(void)
 
     /* A write goes to the owner, not the member. */
     setpoints[11] = 2000;
-    CHECK(session_write_zone(&s, 11, now));
+    CHECK(session_restate_zone(&s, 11, true, now)); /* a new target: marked */
+    tx_done(&s, (int)n_sent, LINK_ACKED);            /* sent, not acknowledged yet */
     CHECK(memcmp(sent[n_sent - 1].tx.dst, joiner(), 8) == 0);
 
     /* The same owner with another member list keeps the zone's state; a new

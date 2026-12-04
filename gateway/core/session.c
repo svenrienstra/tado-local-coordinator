@@ -799,6 +799,7 @@ static void write_zone(struct session *s, struct session_zone *z, uint32_t now, 
     else
         say(s, "zone %u: %s, writing off to its owner", z->zone, why);
     z->window_written = b.window_open;
+    z->marked = marker;
     z->state_len = (uint8_t)tado_zone_block(z->state, sizeof z->state, &b);
     struct session_write *w = &z->write;
     w->len = (uint8_t)tado_zone_state_write(w->packet, sizeof w->packet, z->zone, z->state, z->state_len,
@@ -830,8 +831,14 @@ bool session_restate_zone(struct session *s, uint8_t zone, bool changed, uint32_
  * it, keeping an overlay, with no 6440 (the bridge's window write). */
 static void window_moved(struct session *s, struct session_zone *z, uint32_t now, const char *why)
 {
+    /* A window whose time is up is over, not held until the clock wraps. */
+    if (z->window_device && elapsed(now, z->window_device_ms, z->window_for_ms))
+        z->window_device = false;
+    if (z->window_outside && elapsed(now, z->window_outside_ms, SESSION_WINDOW_OUTSIDE_MAX_MS))
+        z->window_outside = false;
+    /* A write still unacknowledged keeps its 6440: this one replaces it. */
     if (window_open(z, now) != z->window_written)
-        write_zone(s, z, now, why, false, false);
+        write_zone(s, z, now, why, false, z->write.writing && z->marked);
 }
 
 bool session_window(struct session *s, uint8_t zone, enum session_window w, uint32_t now)
@@ -869,6 +876,8 @@ static void on_device_window(struct session *s, const uint8_t device[8], const s
             s->ops.zone_options(s->ops.ctx, z->zone, &o);
         z->window_device = true;
         z->window_device_ms = now;
+        /* The time as served now; a valve that has not read a changed one
+         * yet (within the hour) runs its own, and ends when we write 0. */
         z->window_for_ms = tado_zone_options_served(&o).window_s * 1000u + SESSION_WINDOW_GRACE_MS;
     } else {
         z->window_device = false;

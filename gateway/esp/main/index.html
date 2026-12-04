@@ -637,9 +637,10 @@ $("opts-defaults").onclick = async () => {
   if (await act(`/api/rooms/${tuning}/options`, { defaults: "1" }, $("opts-error"))) $("opts").close();
 };
 $("opts-save").onclick = async () => {
-  if (await act(`/api/rooms/${tuning}/options`, { kp: $("opt-kp").value, ki: $("opt-ki").value, kd: $("opt-kd").value,
-    window: $("opt-window").checked ? "1" : "0", window_minutes: $("opt-minutes").value }, $("opts-error")))
-    $("opts").close();
+  const on = $("opt-window").checked;
+  const fields = { kp: $("opt-kp").value, ki: $("opt-ki").value, kd: $("opt-kd").value, window: on ? "1" : "0" };
+  if (on) fields.window_minutes = $("opt-minutes").value; /* off, its time is kept as it is */
+  if (await act(`/api/rooms/${tuning}/options`, fields, $("opts-error"))) $("opts").close();
 };
 
 function render() {

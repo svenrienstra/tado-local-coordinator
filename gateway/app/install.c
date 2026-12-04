@@ -189,8 +189,8 @@ static bool decode(const uint8_t *blob, size_t len, struct install *in, bool nee
             if (k + 8 <= n)
                 r->options = (struct tado_zone_options){get16(&v[k]), get16(&v[k + 2]), get16(&v[k + 4]),
                                                         r->options.window_off, get16(&v[k + 6])};
-            if (!install_options_ok(&r->options))
-                r->options = (struct tado_zone_options){0};
+            if (!install_options_ok(&r->options)) /* the defaults, but detection as it was */
+                r->options = (struct tado_zone_options){.window_off = r->options.window_off};
             break;
         }
         case INSTALL_TAG_DAY: {

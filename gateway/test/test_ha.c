@@ -383,8 +383,9 @@ static void rates_a_battery_as_freedo_does(void)
 static void a_rooms_window_sensor_and_button(void)
 {
     struct tado_report none = {0};
-    CHECK(ha_zone_entities(&none, &(struct ha_target){.known = true}) ==
+    CHECK(ha_zone_entities(&none, &(struct ha_target){.known = true, .served = true}) ==
           (1ull << HA_ZONE_WINDOW | 1ull << HA_ZONE_WINDOW_RESET | 1ull << HA_ZONE_CLIMATE));
+    CHECK(ha_zone_entities(&none, &(struct ha_target){.known = true}) == 1ull << HA_ZONE_CLIMATE); /* no device */
     char topic[96], payload[1536];
     CHECK(ha_zone_discovery(topic, sizeof topic, payload, sizeof payload, 4, "Den", HA_ZONE_WINDOW));
     CHECK(strcmp(topic, "homeassistant/binary_sensor/tado_zone_4/window/config") == 0);

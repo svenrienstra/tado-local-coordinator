@@ -174,6 +174,7 @@ struct ha_target {
     bool stale; /* unconfirmed for longer than the gateway's stale time */
     bool boost; /* a boost the gateway started runs */
     bool auto_mode; /* the room follows its schedule (mode "auto") */
+    bool served;    /* it has a device, so a window can hold it */
     bool window;    /* it holds off for an open window */
     bool has_next;  /* in Auto, when its schedule next changes */
     uint32_t next_unix;

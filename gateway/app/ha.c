@@ -167,7 +167,7 @@ uint64_t ha_device_entities(const struct ha_device *d)
     };
     for (size_t i = 0; i < sizeof BOILER / sizeof BOILER[0]; i++)
         if (d->r.fields & BOILER[i].field)
-            e |= 1u << BOILER[i].e;
+            e |= 1ull << BOILER[i].e;
     if (d->r.fields & TADO_BOILER_CODE)
         e |= 1ull << HA_BOILER_CODE | 1ull << HA_BOILER_PROBLEM;
     if (d->kind == HA_KIND_THERMOSTAT)
@@ -213,7 +213,7 @@ uint64_t ha_zone_entities(const struct tado_report *z, const struct ha_target *t
         e |= 1ull << HA_ZONE_DEMAND;
     if (target->auto_mode)
         e |= 1ull << HA_ZONE_NEXT_CHANGE | 1ull << HA_ZONE_NEXT_TARGET;
-    if (target->known)
+    if (target->served)
         e |= 1ull << HA_ZONE_WINDOW | 1ull << HA_ZONE_WINDOW_RESET;
     return e | 1ull << HA_ZONE_CLIMATE;
 }

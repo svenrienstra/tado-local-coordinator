@@ -174,6 +174,7 @@ struct session_zone {
     bool window_device, window_outside;
     uint32_t window_device_ms, window_for_ms, window_outside_ms;
     bool window_written;            /* the last state written to the owner had 62e0=1 */
+    bool marked;                    /* the write in z->write carries 6440 */
     struct session_write write;     /* the zone state, to its owner */
     uint8_t state[64];              /* the z/s block that write carries */
     uint8_t state_len;

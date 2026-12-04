@@ -525,7 +525,7 @@ static struct ha_target target_of(struct gateway *g, struct gateway_room *r)
         schedule_target(r, &t);
         return t;
     }
-    struct ha_target t = {.known = true};
+    struct ha_target t = {.known = true, .served = true};
     t.on = b.overlay ? b.overlay_on : b.on;
     t.setpoint = b.overlay ? b.overlay_setpoint : b.setpoint;
     uint16_t reported;
@@ -544,7 +544,7 @@ static struct ha_target target_of(struct gateway *g, struct gateway_room *r)
     }
     t.stale = r->unconfirmed && g->stale_minutes && now(g) - r->unconfirmed_ms >= g->stale_minutes * 60000u;
     t.boost = session_boost_left_ms(&g->session, r->zone, now(g)) > 0;
-    t.window = session_window_open(&g->session, r->zone, now(g));
+    t.window = b.window_open;
     /* Off, the target shown is the setpoint it heats to once on again. */
     t.off = r->off;
     if (r->off && !t.on)
