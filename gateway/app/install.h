@@ -28,7 +28,11 @@
  * thermostat's interface module id (0: not known). The settings' flow limit
  * (circuit 1, whole degrees C, 0: none) came after stale_minutes later. A
  * room's flag bit 1 is Auto (it follows its schedule); a room without all
- * seven valid days of schedule gets one block all week at its setpoint. */
+ * seven valid days of schedule gets one block all week at its setpoint.
+ * After a room's flags came its controller and open-window options: kp, ki,
+ * kd, window_s u16 (tado_zone_options; all 0: the defaults), with flag bit 2
+ * for open-window detection off; a room without them, or with values out of
+ * install_options_ok, gets the defaults. */
 
 #define INSTALL_MAX_ROOMS   SESSION_MAX_ZONES
 #define INSTALL_MAX_DEVICES 16
@@ -44,12 +48,13 @@
 #define INSTALL_FLAG_AWAY    0x01
 #define INSTALL_ROOM_OFF     0x01
 #define INSTALL_ROOM_AUTO    0x02
+#define INSTALL_ROOM_NO_WINDOW 0x04
 #define INSTALL_DEVICE_LOCKED 0x01
 /* After how long unconfirmed a room shows as unavailable (gateway.h). */
 #define INSTALL_STALE_MINUTES_DEFAULT 30
 #define INSTALL_STALE_MINUTES_MAX     1440
 #define INSTALL_MAX_BLOB \
-    (1 + 8 + INSTALL_TIMEZONE_MAX + INSTALL_MAX_ROOMS * (9 + INSTALL_NAME_MAX) + INSTALL_MAX_DEVICES * (15 + INSTALL_SERIAL_MAX) + 2)
+    (1 + 8 + INSTALL_TIMEZONE_MAX + INSTALL_MAX_ROOMS * (17 + INSTALL_NAME_MAX) + INSTALL_MAX_DEVICES * (15 + INSTALL_SERIAL_MAX) + 2)
 #define INSTALL_MAX_SCHEDULES_BLOB (1 + INSTALL_MAX_ROOMS * SCHEDULE_DAYS * (5 + 4 * SCHEDULE_DAY_BLOCKS) + 2)
 
 struct install_room {
@@ -59,6 +64,7 @@ struct install_room {
     char name[INSTALL_NAME_MAX + 1];
     bool off;               /* switched off: no heating, home or away */
     bool auto_mode;         /* follows its schedule */
+    struct tado_zone_options options; /* zeroed: the defaults */
     struct schedule schedule;
 };
 
@@ -89,6 +95,20 @@ bool install_name_ok(const char *name, size_t len);
 /* A time zone: up to INSTALL_TIMEZONE_MAX printable characters, none that
  * JSON or a form would need escaped (quotes, backslash, '&', '='). */
 bool install_timezone_ok(const char *tz, size_t len);
+
+/* A room's controller and open-window options as the gateway takes them:
+ * all zero (the defaults), or Kp INSTALL_KP_MIN to _MAX, Ki 0 to
+ * INSTALL_KI_MAX, Kd 0 to INSTALL_KD_MAX; and a window time of 0 (the
+ * default) or INSTALL_WINDOW_S_MIN to _MAX in whole minutes. The valve takes
+ * any gain unclamped: these bounds are ours, five times the defaults (four
+ * for Ki), Kp at least a tenth of its default so the room still heats. */
+#define INSTALL_KP_MIN 100
+#define INSTALL_KP_MAX 5000
+#define INSTALL_KI_MAX 2000
+#define INSTALL_KD_MAX 7500
+#define INSTALL_WINDOW_S_MIN 300
+#define INSTALL_WINDOW_S_MAX 3600
+bool install_options_ok(const struct tado_zone_options *o);
 
 /* A flow limit: 0 (none) or whole degrees TADO_FLOW_LIMIT_MIN_C to _MAX_C. */
 bool install_flow_limit_ok(uint8_t c);

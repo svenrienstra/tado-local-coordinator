@@ -103,6 +103,10 @@ struct session_ops {
      * one it holds. Every device's d/config turns the program on (02b3 = 1):
      * after 25 minutes without answers it runs that week on its own. */
     size_t (*schedule)(void *ctx, uint8_t zone, uint8_t *out, size_t cap);
+    /* Optional. The zone's controller and open-window options, served in its
+     * document (a change moves its ETag: a valve takes it at its next config
+     * read, within the hour, with no write); NULL: the defaults. */
+    void (*zone_options)(void *ctx, uint8_t zone, struct tado_zone_options *out);
     /* Optional. Whether the device's child lock is on; NULL: never. */
     bool (*locked)(void *ctx, const uint8_t device[8]);
     /* Optional. A report a device PUT or POSTed (d/<serial>/sen,

@@ -481,11 +481,14 @@ static size_t document_for(struct session *s, const uint8_t device[8], const str
         return tado_device_lock(s->doc, sizeof s->doc, s->ops.locked && s->ops.locked(s->ops.ctx, device));
     const struct coap_option *leaf;
     struct session_zone *z = zone_path(s, p, &leaf);
-    if (z && seg_is(leaf, "config"))
-        return tado_zone_document(s->doc, sizeof s->doc,
-                                  &(struct tado_zone_doc){.members = z->members, .n_members = z->n_members,
-                                                          .heat_source = s->has_heat_source ? s->heat_source : NULL,
-                                                          .circuit = TADO_CIRCUIT});
+    if (z && seg_is(leaf, "config")) {
+        struct tado_zone_doc doc = {.members = z->members, .n_members = z->n_members,
+                                    .heat_source = s->has_heat_source ? s->heat_source : NULL,
+                                    .circuit = TADO_CIRCUIT};
+        if (s->ops.zone_options)
+            s->ops.zone_options(s->ops.ctx, z->zone, &doc.options);
+        return tado_zone_document(s->doc, sizeof s->doc, &doc);
+    }
     if (z && seg_is(leaf, "s")) {
         struct tado_zone_block b = block_of(s, z, now);
         return tado_zone_block(s->doc, sizeof s->doc, &b);

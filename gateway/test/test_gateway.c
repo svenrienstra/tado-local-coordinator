@@ -1210,6 +1210,69 @@ static bool answered_get(const uint8_t *eui, const struct coap_msg *get, uint8_t
     return false;
 }
 
+/* The ETag of block 0 of the room's zone document, as a member gets it. */
+static bool zone_doc_etag(uint16_t mid, uint8_t seq, uint8_t tag[TADO_ETAG_LEN])
+{
+    struct coap_msg get = {.type = COAP_CON, .code = COAP_GET, .mid = mid}, a;
+    coap_add_path(&get, "h/4242/z/11/config");
+    if (!answered_get(device(), &get, seq, 0x2000u + mid, &a) || a.code != COAP_CODE(2, 5))
+        return false;
+    const struct coap_option *e = coap_find(&a, COAP_OPT_ETAG);
+    if (!e || e->len != TADO_ETAG_LEN)
+        return false;
+    memcpy(tag, e->value, TADO_ETAG_LEN);
+    return true;
+}
+
+/* A room's controller gains and open-window options: within our bounds,
+ * served in its zone document under a new ETag with no write to its
+ * devices (a written config homes a valve), kept in flash. */
+static void a_rooms_controller_options_reach_its_zone_document(void)
+{
+    struct gateway_identity id = identity_with_room(5000);
+    start(&id);
+    run(3);
+    device_takes_restate(0x50, 0x7000);
+    char out[1024];
+    CHECK(web("GET", "/api/rooms/11/options", "", out, sizeof out) == 200);
+    CHECK(strstr(out, "\"kp\":1000,\"ki\":500,\"kd\":1500,\"window\":true,\"window_minutes\":15,"
+                      "\"default_gains\":true"));
+    uint8_t before[TADO_ETAG_LEN], after[TADO_ETAG_LEN];
+    CHECK(zone_doc_etag(0x3c01, 0x51, before));
+
+    static const char *const bad[] = {"kp=0&ki=0&kd=0", "kp=99&ki=500&kd=1500", "kp=5001&ki=500&kd=1500",
+                                      "kp=1000&ki=2001&kd=0", "kp=1000&ki=500&kd=7501", "kp=1000&ki=500",
+                                      "kp=x&ki=1&kd=1", "window_minutes=4", "window_minutes=61",
+                                      "window_minutes=0", "window=2", "defaults=1&kp=1000&ki=500&kd=1500",
+                                      "defaults=0", ""};
+    for (size_t i = 0; i < sizeof bad / sizeof bad[0]; i++)
+        CHECK(web("POST", "/api/rooms/11/options", bad[i], out, sizeof out) == 400);
+    CHECK(web("POST", "/api/rooms/12/options", "window=0", out, sizeof out) == 404);
+    CHECK(memcmp(&gw.rooms[0].options, &(struct tado_zone_options){0}, sizeof gw.rooms[0].options) == 0);
+
+    int jobs_before = jobs;
+    CHECK(web("POST", "/api/rooms/11/options", "kp=1500&ki=250&kd=3000&window=0&window_minutes=20", out,
+              sizeof out) == 200);
+    run(3);
+    CHECK(jobs == jobs_before); /* nothing written to the device */
+    CHECK(logged("room Living: controller 1500/250/3000, window detection off for 20 min"));
+    CHECK(zone_doc_etag(0x3c02, 0x52, after) && memcmp(before, after, sizeof before) != 0);
+    struct tado_zone_options t;
+    gw.session.ops.zone_options(gw.session.ops.ctx, 11, &t);
+    CHECK(t.kp == 1500 && t.ki == 250 && t.kd == 3000 && t.window_off && t.window_s == 1200);
+
+    /* Kept in flash; the defaults given back are stored as the defaults. */
+    run_past_save();
+    restart_from_flash();
+    CHECK(gw.rooms[0].options.kp == 1500 && gw.rooms[0].options.window_s == 1200);
+    CHECK(web("POST", "/api/rooms/11/options", "kp=1000&ki=500&kd=1500&window_minutes=15", out, sizeof out) == 200);
+    CHECK(gw.rooms[0].options.kp == 0 && gw.rooms[0].options.window_s == 0 && gw.rooms[0].options.window_off);
+    CHECK(web("POST", "/api/rooms/11/options", "defaults=1", out, sizeof out) == 200);
+    CHECK(memcmp(&gw.rooms[0].options, &(struct tado_zone_options){0}, sizeof gw.rooms[0].options) == 0);
+    run(3);
+    CHECK(zone_doc_etag(0x3c03, 0x53, after) && memcmp(before, after, sizeof before) == 0);
+}
+
 static void a_moved_thermostat_keeps_its_id_and_gets_it_served(void)
 {
     struct gateway_identity id = identity_with_room(5000);
@@ -2174,6 +2237,7 @@ void run_gateway_tests(void)
     a_valve_joins_the_sensors_room();
     a_wall_thermostat_becomes_the_heat_source();
     a_moved_thermostat_keeps_its_id_and_gets_it_served();
+    a_rooms_controller_options_reach_its_zone_document();
     a_room_in_auto_waits_for_the_clock();
     a_room_in_auto_follows_its_schedule();
     a_schedule_comes_over_mqtt();

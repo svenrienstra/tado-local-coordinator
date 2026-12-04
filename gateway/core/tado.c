@@ -173,16 +173,27 @@ size_t tado_zone_document(uint8_t *out, size_t cap, const struct tado_zone_doc *
         if (circuit)
             tlv_u8(&o, 0x6060, z->circuit);
         ok &= endpoint(&o, 0x6040, owner, "p");
-        tlv_u16(&o, 0x6080, 1000); /* Kp */
-        tlv_u16(&o, 0x60a0, 500);  /* Ki */
-        tlv_u16(&o, 0x60c0, 1500); /* Kd */
-        tlv_u8(&o, 0x60e0, 1);     /* open-window detection */
-        tlv_u16(&o, 0x62c0, 900);  /* open-window time, s */
+        struct tado_zone_options t = tado_zone_options_served(&z->options);
+        tlv_u16(&o, 0x6080, t.kp);
+        tlv_u16(&o, 0x60a0, t.ki);
+        tlv_u16(&o, 0x60c0, t.kd);
+        tlv_u8(&o, 0x60e0, !t.window_off); /* open-window detection */
+        tlv_u16(&o, 0x62c0, t.window_s);
         tlv_u16(&o, 0x6380, 900);  /* refresh, s */
     }
     return ok ? done(&o) : 0;
 }
 
+
+struct tado_zone_options tado_zone_options_served(const struct tado_zone_options *o)
+{
+    bool gains = o->kp || o->ki;
+    return (struct tado_zone_options){.kp = gains ? o->kp : TADO_KP_DEFAULT,
+                                      .ki = gains ? o->ki : TADO_KI_DEFAULT,
+                                      .kd = gains ? o->kd : TADO_KD_DEFAULT,
+                                      .window_off = o->window_off,
+                                      .window_s = o->window_s ? o->window_s : TADO_WINDOW_S_DEFAULT};
+}
 
 size_t tado_zone_block(uint8_t *out, size_t cap, const struct tado_zone_block *b)
 {

@@ -475,6 +475,23 @@ static void test_tado_zone_documents_as_freedo_builds_them(void)
     CHECK_VEC(doc, n, "thermostat.zone_hotwater");
     CHECK(tado_zone_document(doc, 100, &heating) == 0);
     CHECK(tado_zone_document(doc, sizeof doc, &(struct tado_zone_doc){0}) == 0); /* no members */
+
+    /* A room's own gains and window options replace the defaults in place,
+     * the rest of the document unchanged. */
+    uint8_t tuned[320];
+    heating.options = (struct tado_zone_options){.kp = 1500, .ki = 0, .kd = 3000, .window_off = true, .window_s = 1200};
+    size_t tn = tado_zone_document(tuned, sizeof tuned, &heating);
+    n = tado_zone_document(doc, sizeof doc, &(struct tado_zone_doc){.members = &valve, .n_members = 1,
+                                                                    .heat_source = thermostat.eui, .circuit = 1});
+    static const uint8_t gains[] = {0x60, 0x80, 0x02, 0x05, 0xdc, 0x60, 0xa0, 0x02, 0x00, 0x00,
+                                    0x60, 0xc0, 0x02, 0x0b, 0xb8, 0x60, 0xe0, 0x01, 0x00,
+                                    0x62, 0xc0, 0x02, 0x04, 0xb0};
+    CHECK(tn == n && tn > sizeof gains + 5);
+    size_t at = 0;
+    while (at + sizeof gains <= tn && memcmp(&tuned[at], gains, sizeof gains) != 0)
+        at++;
+    CHECK(at + sizeof gains <= tn && memcmp(tuned, doc, at) == 0 &&
+          memcmp(&tuned[at + sizeof gains], &doc[at + sizeof gains], tn - at - sizeof gains) == 0);
 }
 
 /* Which interface module ids a wall thermostat may be given. */

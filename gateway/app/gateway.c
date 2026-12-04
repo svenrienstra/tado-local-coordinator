@@ -330,6 +330,7 @@ static void save_install(struct gateway *g)
         o->away_setpoint = r->away_setpoint;
         o->off = r->off;
         o->auto_mode = r->auto_mode;
+        o->options = r->options;
         memcpy(o->name, r->name, sizeof o->name);
     }
     for (size_t i = 0; i < INSTALL_MAX_DEVICES; i++) {
@@ -783,6 +784,12 @@ static void session_program(void *ctx, uint8_t zone, struct session_program *out
     *out = r ? program_of(r, g->away) : (struct session_program){.on = true, .setpoint = SESSION_DEFAULT_SETPOINT};
 }
 
+static void session_zone_options(void *ctx, uint8_t zone, struct tado_zone_options *out)
+{
+    const struct gateway_room *r = gateway_room(ctx, zone);
+    *out = r ? r->options : (struct tado_zone_options){0};
+}
+
 /* Learns the device's serial from its requests, and whether it waits for a
  * room: its config request goes unanswered until it has one. */
 static void session_request(void *ctx, const uint8_t device[8], uint8_t code, const char *path, bool answered)
@@ -947,7 +954,8 @@ void gateway_init(struct gateway *g, const struct gateway_identity *id, const st
                             .on_joined = session_joined,
                             .locked = session_locked,
                             .schedule = session_schedule,
-                            .module = session_module};
+                            .module = session_module,
+                            .zone_options = session_zone_options};
     session_init(&g->session, id->coordinator, id->network_key, &s, now(g));
     session_set_home(&g->session, id->home_id, SESSION_DEFAULT_OVERLAY_MS);
     for (size_t i = 0; i < in->n_rooms && i < INSTALL_MAX_ROOMS; i++) {
@@ -958,6 +966,7 @@ void gateway_init(struct gateway *g, const struct gateway_identity *id, const st
         r->away_setpoint = in->rooms[i].away_setpoint;
         r->off = in->rooms[i].off;
         r->auto_mode = in->rooms[i].auto_mode;
+        r->options = in->rooms[i].options;
         r->schedule = in->rooms[i].schedule;
         memcpy(r->name, in->rooms[i].name, sizeof r->name);
     }
@@ -1136,6 +1145,21 @@ bool gateway_set_away_setpoint(struct gateway *g, uint8_t zone, uint16_t centi)
     save_soon(g);
     if (target_moved(before, program_of(r, g->away)))
         restate_room(g, r, before);
+    return true;
+}
+
+bool gateway_set_room_options(struct gateway *g, uint8_t zone, const struct tado_zone_options *o)
+{
+    struct gateway_room *r = gateway_room(g, zone);
+    if (!r || !install_options_ok(o))
+        return false;
+    if (memcmp(&r->options, o, sizeof *o) == 0)
+        return true;
+    r->options = *o;
+    save_soon(g);
+    struct tado_zone_options t = tado_zone_options_served(o);
+    notice(g, "room %s: controller %u/%u/%u, window detection %s for %u min; its valves take it within the hour",
+           r->name, t.kp, t.ki, t.kd, t.window_off ? "off" : "on", t.window_s / 60u);
     return true;
 }
 

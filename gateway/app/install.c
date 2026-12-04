@@ -80,7 +80,12 @@ size_t install_encode(const struct install *in, uint8_t *out, size_t cap)
         w_u16(&w, room->away_setpoint);
         w_byte(&w, (uint8_t)len);
         w_bytes(&w, room->name, len);
-        w_byte(&w, (room->off ? INSTALL_ROOM_OFF : 0) | (room->auto_mode ? INSTALL_ROOM_AUTO : 0));
+        w_byte(&w, (room->off ? INSTALL_ROOM_OFF : 0) | (room->auto_mode ? INSTALL_ROOM_AUTO : 0) |
+                       (room->options.window_off ? INSTALL_ROOM_NO_WINDOW : 0));
+        w_u16(&w, room->options.kp);
+        w_u16(&w, room->options.ki);
+        w_u16(&w, room->options.kd);
+        w_u16(&w, room->options.window_s);
         record_end(&w, r);
     }
     for (size_t i = 0; i < in->n_devices; i++) {
@@ -179,6 +184,13 @@ static bool decode(const uint8_t *blob, size_t len, struct install *in, bool nee
                 return false;
             r->off = k < n && (v[k] & INSTALL_ROOM_OFF); /* other bits: a later version's */
             r->auto_mode = k < n && (v[k] & INSTALL_ROOM_AUTO);
+            r->options.window_off = k < n && (v[k] & INSTALL_ROOM_NO_WINDOW);
+            k++;
+            if (k + 8 <= n)
+                r->options = (struct tado_zone_options){get16(&v[k]), get16(&v[k + 2]), get16(&v[k + 4]),
+                                                        r->options.window_off, get16(&v[k + 6])};
+            if (!install_options_ok(&r->options))
+                r->options = (struct tado_zone_options){0};
             break;
         }
         case INSTALL_TAG_DAY: {
@@ -226,6 +238,15 @@ bool install_timezone_ok(const char *tz, size_t len)
         if (tz[i] <= ' ' || tz[i] > '~' || strchr("\"\\&=", tz[i]))
             return false;
     return true;
+}
+
+bool install_options_ok(const struct tado_zone_options *o)
+{
+    bool gains = o->kp || o->ki || o->kd;
+    if (gains && (o->kp < INSTALL_KP_MIN || o->kp > INSTALL_KP_MAX || o->ki > INSTALL_KI_MAX || o->kd > INSTALL_KD_MAX))
+        return false;
+    return o->window_s == 0 ||
+           (o->window_s >= INSTALL_WINDOW_S_MIN && o->window_s <= INSTALL_WINDOW_S_MAX && o->window_s % 60 == 0);
 }
 
 bool install_flow_limit_ok(uint8_t c)

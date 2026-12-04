@@ -200,6 +200,87 @@ static int range_error(struct out *o, const char *key)
     return answer(o, 400, error);
 }
 
+/* A form field of a whole number 0..max. */
+static enum web_field form_number(const char *body, size_t len, const char *key, unsigned long max, long *out)
+{
+    char v[12];
+    enum web_field f = web_form(body, len, key, v, sizeof v);
+    if (f == WEB_FIELD_OK && (*out = number(v, max)) < 0)
+        f = WEB_FIELD_BAD;
+    return f;
+}
+
+static int options_error(struct out *o)
+{
+    char error[96];
+    snprintf(error, sizeof error, "kp %u-%u, ki 0-%u, kd 0-%u, window_minutes %u-%u", INSTALL_KP_MIN, INSTALL_KP_MAX,
+             INSTALL_KI_MAX, INSTALL_KD_MAX, INSTALL_WINDOW_S_MIN / 60u, INSTALL_WINDOW_S_MAX / 60u);
+    return answer(o, 400, error);
+}
+
+/* GET: the room's controller and open-window options as served (the
+ * defaults filled in); POST kp, ki, kd (all three), window=1|0,
+ * window_minutes=<n>, or defaults=1 alone. */
+static int room_options(struct gateway *g, const struct gateway_room *r, bool get, const char *body, size_t len,
+                        struct out *o)
+{
+    struct tado_zone_options t = r->options;
+    if (get) {
+        struct tado_zone_options v = tado_zone_options_served(&t);
+        put(o, "{\"kp\":%u,\"ki\":%u,\"kd\":%u,\"window\":%s,\"window_minutes\":%u,\"default_gains\":%s,"
+               "\"limits\":{\"kp\":[%u,%u],\"ki\":[0,%u],\"kd\":[0,%u],\"window_minutes\":[%u,%u]}}",
+            v.kp, v.ki, v.kd, v.window_off ? "false" : "true", v.window_s / 60u, t.kp || t.ki ? "false" : "true",
+            INSTALL_KP_MIN, INSTALL_KP_MAX, INSTALL_KI_MAX, INSTALL_KD_MAX,
+            INSTALL_WINDOW_S_MIN / 60u, INSTALL_WINDOW_S_MAX / 60u);
+        return answer(o, 200, NULL);
+    }
+    bool defaults = false, window = false;
+    long kp = 0, ki = 0, kd = 0, minutes = 0;
+    enum web_field reset = form_flag(body, len, "defaults", &defaults);
+    enum web_field fp = form_number(body, len, "kp", 65535, &kp), fi = form_number(body, len, "ki", 65535, &ki),
+                   fd = form_number(body, len, "kd", 65535, &kd);
+    enum web_field fw = form_flag(body, len, "window", &window);
+    enum web_field fm = form_number(body, len, "window_minutes", 65535 / 60, &minutes);
+    if (reset == WEB_FIELD_OK && defaults) {
+        if (fp != WEB_FIELD_MISSING || fi != WEB_FIELD_MISSING || fd != WEB_FIELD_MISSING ||
+            fw != WEB_FIELD_MISSING || fm != WEB_FIELD_MISSING)
+            return answer(o, 400, "defaults=1 goes alone");
+        t = (struct tado_zone_options){0};
+    } else {
+        if (reset != WEB_FIELD_MISSING)
+            return answer(o, 400, "defaults: 1");
+        if (fp == WEB_FIELD_MISSING && fw == WEB_FIELD_MISSING && fm == WEB_FIELD_MISSING)
+            return answer(o, 400, "kp, ki and kd, window, window_minutes or defaults required");
+        if (fp == WEB_FIELD_BAD || fi == WEB_FIELD_BAD || fd == WEB_FIELD_BAD ||
+            (fp == WEB_FIELD_MISSING) != (fi == WEB_FIELD_MISSING) ||
+            (fp == WEB_FIELD_MISSING) != (fd == WEB_FIELD_MISSING))
+            return answer(o, 400, "kp, ki and kd: whole numbers, all three");
+        if (fw == WEB_FIELD_BAD)
+            return answer(o, 400, "window: 1 or 0");
+        if (fm == WEB_FIELD_BAD)
+            return answer(o, 400, "window_minutes: a whole number");
+        /* Our bounds, checked here: zeroed options mean the defaults, so a 0
+         * must not slip through as one. */
+        bool bad = (fp == WEB_FIELD_OK && (kp < INSTALL_KP_MIN || kp > INSTALL_KP_MAX || ki > INSTALL_KI_MAX ||
+                                           kd > INSTALL_KD_MAX)) ||
+                   (fm == WEB_FIELD_OK &&
+                    (minutes * 60 < INSTALL_WINDOW_S_MIN || minutes * 60 > INSTALL_WINDOW_S_MAX));
+        if (bad)
+            return options_error(o);
+        if (fp == WEB_FIELD_OK) {
+            bool given_default = kp == TADO_KP_DEFAULT && ki == TADO_KI_DEFAULT && kd == TADO_KD_DEFAULT;
+            t.kp = given_default ? 0 : (uint16_t)kp;
+            t.ki = given_default ? 0 : (uint16_t)ki;
+            t.kd = given_default ? 0 : (uint16_t)kd;
+        }
+        if (fw == WEB_FIELD_OK)
+            t.window_off = !window;
+        if (fm == WEB_FIELD_OK)
+            t.window_s = minutes * 60 == TADO_WINDOW_S_DEFAULT ? 0 : (uint16_t)(minutes * 60);
+    }
+    return gateway_set_room_options(g, r->zone, &t) ? ok(o) : options_error(o);
+}
+
 static int rooms(struct gateway *g, bool get, const char *rest, const char *body, size_t len, struct out *o)
 {
     char name[INSTALL_NAME_MAX + 2];
@@ -241,6 +322,8 @@ static int rooms(struct gateway *g, bool get, const char *rest, const char *body
         gateway_set_schedule(g, (uint8_t)zone, &sched);
         return ok(o);
     }
+    if (strcmp(rest, "/options") == 0)
+        return room_options(g, r, get, body, len, o);
     if (get)
         return answer(o, 404, "not found");
     if (strcmp(rest, "/delete") == 0) {

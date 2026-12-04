@@ -138,6 +138,10 @@
   .sched-foot { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 12px 16px; border-top: 1px solid var(--line); }
   .sched-foot .spacer { flex: 1; }
   .hint { color: var(--muted); font-size: 12.5px; padding: 2px 16px 0; }
+  .opts { display: grid; grid-template-columns: auto 110px 1fr; gap: 10px 12px; align-items: center; padding: 14px 16px 6px; }
+  .opts input[type=number] { width: 100px; }
+  .opts .why { color: var(--muted); font-size: 12.5px; }
+  .opts h3 { grid-column: 1 / -1; margin: 6px 0 0; font-size: 14px; }
   @media (max-width: 520px) { .day { grid-template-columns: 1fr; } .timeline, .blocks { grid-column: 1; } .day .name { padding-top: 0; } }
   .error { color: var(--warn); font-size: 13.5px; margin-top: 8px; }
   .error:empty { display: none; }
@@ -160,6 +164,7 @@
   <symbol id="i-power" viewBox="0 0 24 24"><path d="M12 3v9"/><path d="M6.3 6.3a8 8 0 1 0 11.4 0"/></symbol>
   <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></symbol>
   <symbol id="i-cal" viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="15" rx="2"/><path d="M4 10h16M9 3v4M15 3v4"/></symbol>
+  <symbol id="i-tune" viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/></symbol>
   <symbol id="i-out" viewBox="0 0 24 24"><path d="M9 21H5V3h4M16 17l5-5-5-5M21 12H9"/></symbol>
 </svg>
 <main>
@@ -236,6 +241,26 @@
     <span class="spacer"></span>
     <button id="sched-cancel">Cancel</button>
     <button class="primary" id="sched-save">Save</button>
+  </div>
+</dialog>
+<dialog id="opts">
+  <div class="sched-head"><svg><use href="#i-tune"/></svg><b id="opts-title">Tuning</b><button id="opts-close" title="Close">✕</button></div>
+  <div class="hint">The room's valves take a change at their next config read, within the hour, and restart their controller then. Nothing is written to them now.</div>
+  <div class="opts">
+    <h3>Controller</h3>
+    <label for="opt-kp">Kp</label><input id="opt-kp" type="number" step="1"><span class="why" id="why-kp">How hard it heats per degree below the target.</span>
+    <label for="opt-ki">Ki</label><input id="opt-ki" type="number" step="1"><span class="why" id="why-ki">How fast a lasting gap builds up more heat.</span>
+    <label for="opt-kd">Kd</label><input id="opt-kd" type="number" step="1"><span class="why" id="why-kd">How much it eases off while the room warms up.</span>
+    <h3>Open window</h3>
+    <label for="opt-window">Detection</label><input id="opt-window" type="checkbox"><span class="why">A valve that sees the air cool fast stops heating the room.</span>
+    <label for="opt-minutes">Minutes</label><input id="opt-minutes" type="number" step="1"><span class="why" id="why-minutes">How long the room stays off then.</span>
+  </div>
+  <div class="error" id="opts-error" style="padding: 0 16px"></div>
+  <div class="sched-foot">
+    <button id="opts-defaults">Defaults</button>
+    <span class="spacer"></span>
+    <button id="opts-cancel">Cancel</button>
+    <button class="primary" id="opts-save">Save</button>
   </div>
 </dialog>
 <script>
@@ -380,7 +405,9 @@ function roomTile(r) {
   };
   const sched = el("button", { title: "Schedule" }, icon("cal"));
   sched.onclick = () => openSchedule(r);
-  tile.append(el("div", { className: "tools" }, power, boost, awayTemp, sched, rename, del));
+  const tune = el("button", { title: "Tuning: controller and open window" }, icon("tune"));
+  tune.onclick = () => openOptions(r);
+  tile.append(el("div", { className: "tools" }, power, boost, awayTemp, sched, tune, rename, del));
 
   tile.append(bigTemp(d ? s.temperature : null));
   tile.append(el("div", { className: "room", textContent: r.name }));
@@ -570,6 +597,40 @@ $("sched-save").onclick = async () => {
   if (problem) { $("sched-error").textContent = problem; return; }
   if (await act(`/api/rooms/${editing.zone}/schedule`, { schedule: formatWeek(editing.days) }, $("sched-error")))
     $("sched").close();
+};
+
+/* The room's controller gains and open-window options. */
+let tuning = null;
+async function openOptions(r) {
+  $("error").textContent = "";
+  const res = await fetch(`/api/rooms/${r.zone}/options`).catch((e) => e);
+  if (res instanceof Error || !res.ok) { $("error").textContent = "Could not read the room's tuning"; return; }
+  const o = await res.json();
+  tuning = r.zone;
+  const lim = o.limits;
+  for (const k of ["kp", "ki", "kd"]) {
+    $(`opt-${k}`).min = lim[k][0];
+    $(`opt-${k}`).max = lim[k][1];
+    $(`opt-${k}`).value = o[k];
+  }
+  $("opt-minutes").min = lim.window_minutes[0];
+  $("opt-minutes").max = lim.window_minutes[1];
+  $("opt-minutes").value = o.window_minutes;
+  $("opt-window").checked = o.window;
+  $("opt-minutes").disabled = !o.window;
+  $("opts-title").textContent = `Tuning · ${r.name}${o.default_gains ? "" : " (own gains)"}`;
+  $("opts-error").textContent = "";
+  $("opts").showModal();
+}
+$("opt-window").onchange = () => { $("opt-minutes").disabled = !$("opt-window").checked; };
+$("opts-cancel").onclick = $("opts-close").onclick = () => $("opts").close();
+$("opts-defaults").onclick = async () => {
+  if (await act(`/api/rooms/${tuning}/options`, { defaults: "1" }, $("opts-error"))) $("opts").close();
+};
+$("opts-save").onclick = async () => {
+  if (await act(`/api/rooms/${tuning}/options`, { kp: $("opt-kp").value, ki: $("opt-ki").value, kd: $("opt-kd").value,
+    window: $("opt-window").checked ? "1" : "0", window_minutes: $("opt-minutes").value }, $("opts-error")))
+    $("opts").close();
 };
 
 function render() {

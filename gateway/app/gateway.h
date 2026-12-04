@@ -173,6 +173,7 @@ struct gateway {
         uint16_t setpoint;    /* centi-degrees C, at home */
         uint16_t away_setpoint; /* in away; 0: off */
         bool off;             /* switched off: no heating, home or away */
+        struct tado_zone_options options; /* controller and open window; zeroed: the defaults */
         char name[INSTALL_NAME_MAX + 1];
         struct tado_report r; /* its owner's reports */
         struct ha_target target; /* as last published */
@@ -254,6 +255,13 @@ void gateway_set_away(struct gateway *g, bool away);
 /* The room's away temperature (centi-degrees C, HA_SETPOINT_MIN..MAX), or 0
  * for off in away. False for no such room or a value out of range. */
 bool gateway_set_away_setpoint(struct gateway *g, uint8_t zone, uint16_t centi);
+
+/* The room's controller gains and open-window options (install_options_ok;
+ * zeroed: the defaults). They go in its zone document under a new ETag: its
+ * valves take them at their next config read, within the hour, with no
+ * write (a written config would home a valve's motor), and reset their
+ * controller then. False for no such room or values out of bounds. */
+bool gateway_set_room_options(struct gateway *g, uint8_t zone, const struct tado_zone_options *o);
 
 /* Starts the room's boost (GATEWAY_BOOST_SETPOINT for GATEWAY_BOOST_MS), or
  * ends it. */

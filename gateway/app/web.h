@@ -29,6 +29,10 @@
  *                                     boost=1|0: starts or ends its boost
  *   GET  /api/rooms/<zone>/schedule   {"schedule": its week, schedule.h's form}
  *   POST /api/rooms/<zone>/schedule   schedule=<week>: a new one
+ *   GET  /api/rooms/<zone>/options    its controller gains and open-window
+ *                                     detection, as served, with the bounds
+ *   POST /api/rooms/<zone>/options    kp=&ki=&kd= (all three), window=1|0,
+ *                                     window_minutes=<n>; or defaults=1
  *   POST /api/rooms/<zone>/delete     its devices go to no room
  *   POST /api/devices/<eui>           zone=<zone>: puts it in a room, 0: none;
  *                                     lock=1|0: a valve's child lock;

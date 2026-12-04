@@ -40,6 +40,26 @@ static void the_installation_survives_its_encoding(void)
     in.flow_limit_c = 55;
     n = install_encode(&in, blob, sizeof blob);
 
+    /* A room's controller and window options, after its flags; the
+     * defaults (zeroed) for a room that has none, and for values out of our
+     * bounds, the window flag with them. */
+    CHECK(memcmp(&out.rooms[0].options, &(struct tado_zone_options){0}, sizeof out.rooms[0].options) == 0);
+    in.rooms[0].options = (struct tado_zone_options){.kp = 1500, .ki = 200, .kd = 3000, .window_off = true,
+                                                     .window_s = 1200};
+    n = install_encode(&in, blob, sizeof blob);
+    CHECK(n > 0 && install_decode(blob, n, &out));
+    CHECK(out.rooms[0].options.kp == 1500 && out.rooms[0].options.ki == 200 && out.rooms[0].options.kd == 3000 &&
+          out.rooms[0].options.window_off && out.rooms[0].options.window_s == 1200);
+    CHECK(!out.rooms[1].options.window_off && out.rooms[1].options.kp == 0);
+    in.rooms[0].options.kp = INSTALL_KP_MAX + 1;
+    n = install_encode(&in, blob, sizeof blob);
+    CHECK(n > 0 && install_decode(blob, n, &out) && out.rooms[0].options.kp == 0 && !out.rooms[0].options.window_off);
+    in.rooms[0].options = (struct tado_zone_options){.window_s = 90}; /* not whole minutes, and too short */
+    n = install_encode(&in, blob, sizeof blob);
+    CHECK(n > 0 && install_decode(blob, n, &out) && out.rooms[0].options.window_s == 0);
+    in.rooms[0].options = (struct tado_zone_options){.kp = 1500, .ki = 200, .kd = 3000, .window_s = 1200};
+    n = install_encode(&in, blob, sizeof blob);
+
     /* A blob that is no install leaves the defaults. */
     struct install bad;
     CHECK(!install_decode(blob, 3, &bad) && bad.stale_minutes == INSTALL_STALE_MINUTES_DEFAULT);
@@ -58,7 +78,9 @@ static void the_installation_survives_its_encoding(void)
     memset(full.timezone, 'T', INSTALL_TIMEZONE_MAX); /* the longest time zone */
     for (size_t i = 0; i < INSTALL_MAX_ROOMS; i++) {
         full.rooms[i] = (struct install_room){.zone = (uint8_t)(i + 1), .name = "12345678901234567890123",
-                                              .setpoint = 2000, .auto_mode = true};
+                                              .setpoint = 2000, .auto_mode = true,
+                                              .options = {INSTALL_KP_MAX, INSTALL_KI_MAX, INSTALL_KD_MAX, true,
+                                                          INSTALL_WINDOW_S_MAX}};
         for (size_t d = 0; d < SCHEDULE_DAYS; d++) { /* every day full */
             full.rooms[i].schedule.day[d].n = SCHEDULE_DAY_BLOCKS;
             for (size_t b = 0; b < SCHEDULE_DAY_BLOCKS; b++)
@@ -79,7 +101,8 @@ static void the_installation_survives_its_encoding(void)
     CHECK(install_decode(blob, fn, &back) && back.n_rooms == INSTALL_MAX_ROOMS);
     CHECK(install_decode_schedules(sched, sn, &back));
     for (size_t i = 0; i < INSTALL_MAX_ROOMS; i++)
-        CHECK(back.rooms[i].auto_mode && !back.rooms[i].off &&
+        CHECK(back.rooms[i].auto_mode && !back.rooms[i].off && back.rooms[i].options.window_off &&
+              back.rooms[i].options.kd == INSTALL_KD_MAX &&
               memcmp(&back.rooms[i].schedule, &full.rooms[i].schedule, sizeof full.rooms[i].schedule) == 0);
 }
 

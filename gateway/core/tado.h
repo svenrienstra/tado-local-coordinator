@@ -94,12 +94,32 @@ struct tado_zone_member {
     bool valve;
 };
 
+/* A heating zone's controller and open-window options, as the zone document
+ * carries them (freedo PROTOCOL.md "Zone document"): the valve's gains
+ * (6080 Kp, 60a0 Ki, 60c0 Kd), which it takes unclamped and applies after a
+ * 2.05 of the document, resetting its integrator; the open-window detection
+ * (60e0) and how long a detected window holds the zone (62c0, s). Zeroed
+ * means the defaults: kp and ki both 0 serve 1000, 500, 1500, window_s 0
+ * serves 900. */
+#define TADO_KP_DEFAULT 1000
+#define TADO_KI_DEFAULT 500
+#define TADO_KD_DEFAULT 1500
+#define TADO_WINDOW_S_DEFAULT 900
+struct tado_zone_options {
+    uint16_t kp, ki, kd;
+    bool window_off;   /* open-window detection off */
+    uint16_t window_s;
+};
+/* The options as served: the defaults filled in. */
+struct tado_zone_options tado_zone_options_served(const struct tado_zone_options *o);
+
 struct tado_zone_doc {
     bool hot_water;
     const struct tado_zone_member *members;
     size_t n_members;
     const uint8_t *heat_source; /* the circuit's heat source (the wall thermostat), NULL: no circuit */
     uint8_t circuit;
+    struct tado_zone_options options;
 };
 
 size_t tado_zone_document(uint8_t *out, size_t cap, const struct tado_zone_doc *z);
