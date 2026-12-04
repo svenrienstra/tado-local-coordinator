@@ -500,6 +500,24 @@ ESP OTA update and an ESP reset while the valve stays joined, and the ESP
 resetting a hung CC1312. Settle remote CC1312 updates (wiring check in
 [`WIRING.md`](WIRING.md)) or document the manual route.
 
+- **Built (2026-12-04):** the gateway PINGs a CC1312 it has not heard for
+  30 s, or at once after a request it left unanswered, and pulses its reset
+  line after 5 s of silence, then after 10, 20 ... up to every 5 min (an
+  unpowered XDS110 on its JTAG header held it in reset that morning). A
+  task watchdog restarts the ESP when the gateway task is stuck for 60 s.
+  An ESP restart of its own (update, crash, watchdog) no longer resets the
+  CC1312: it takes CONFIG again while running.
+- **Firmware over WiFi (2026-12-04), on the plant:** POST `/api/firmware`
+  or the setup page, rollback in the bootloader (one USB flash for it). Two
+  updates (1.1 MB, 5 s each): the ESP restarted on its own, the CC1312 kept
+  running (configured 3 s after the restart), all three devices kept
+  reporting and the rooms stayed confirmed; each build was kept after 30 s;
+  an update while the new build was not kept yet got 409, a junk upload 400.
+- **Still to do:** see a reset of the CC1312 on the plant (hold the radio
+  board's RESET for 30 s: "radio not ready", then back on release); a
+  build that fails rolling back; WiFi and broker drops; remote CC1312
+  updates.
+
 ### M4 — Rooms, boiler, scale
 The wall thermostat (after its M-1 check). One room with the thermostat and two
 valves: the valves follow the thermostat's measure, and a zone's demand fires
