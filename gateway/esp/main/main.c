@@ -21,6 +21,7 @@
 #include "esp_netif_sntp.h"
 #include "esp_random.h"
 #include "esp_system.h"
+#include "esp_task_wdt.h"
 #include "esp_timer.h"
 #include "esp_wifi.h"
 #include "freertos/FreeRTOS.h"
@@ -472,11 +473,39 @@ static const char *reset_reason_name(esp_reset_reason_t r)
     }
 }
 
+/* The gateway task stuck this long restarts the ESP; the CC1312 keeps the
+ * devices joined meanwhile (PLAN.md 3.2). Its longest legitimate waits are a
+ * TX the CC1312 answers busy (8 s) and the MQTT client's lock during a write
+ * to a broker gone silent (its 10 s network timeout). */
+#define GATEWAY_TASK_WDT_MS 60000u
+#if CONFIG_ESP_TASK_WDT_CHECK_IDLE_TASK_CPU0 && CONFIG_ESP_TASK_WDT_CHECK_IDLE_TASK_CPU1
+#define IDLE_CORES 3u
+#elif CONFIG_ESP_TASK_WDT_CHECK_IDLE_TASK_CPU0
+#define IDLE_CORES 1u
+#elif CONFIG_ESP_TASK_WDT_CHECK_IDLE_TASK_CPU1
+#define IDLE_CORES 2u
+#else
+#define IDLE_CORES 0u
+#endif
+
+static void watch_gateway_task(void)
+{
+    const esp_task_wdt_config_t wdt = {
+        .timeout_ms = GATEWAY_TASK_WDT_MS,
+        .idle_core_mask = IDLE_CORES, /* still watched, as configured */
+        .trigger_panic = true, /* a restart, not only a log line */
+    };
+    ESP_ERROR_CHECK(esp_task_wdt_reconfigure(&wdt));
+    ESP_ERROR_CHECK(esp_task_wdt_add(NULL));
+}
+
 static void gateway_task(void *arg)
 {
     (void)arg;
     struct command c;
+    watch_gateway_task();
     for (;;) {
+        esp_task_wdt_reset();
         while (xQueueReceive(commands, &c, 0) == pdTRUE) {
             if (c.kind == COMMAND_ANNOUNCE) {
                 gateway_announce(&gw);
