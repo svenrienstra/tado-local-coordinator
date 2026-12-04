@@ -720,9 +720,10 @@ rooms that heat only while the boiler runs (3.8).
   The gateway stayed up that night and ran the 06:00 block itself (valve
   open, boiler asked). Unplugged on 2026-12-03 at 06:40 with the valve at
   21 C; at 20:48, still unplugged, the valve showed "Home" and off: it left
-  the gateway's last 21 C at its own 09:00 block. Still to see: the next
-  06:00 block turning it back to 21 C with the gateway still gone, which
-  rules out a device that merely goes off when alone.
+  the gateway's last 21 C at its own 09:00 block. On 2026-12-04, the
+  gateway still unplugged, it was at 21 C in the 06:00 block: the valve
+  runs the room's week on its own. Still to see: the sensor's read, and
+  the thermostat running its week (and the boiler) offline.
 - **Virtual devices** (asked 2026-12-02): any Home Assistant temperature
   sensor as a room's measure, in place of a tado sensor. The gateway owns
   such a room itself (freedo's "coordinator as zone owner": the zone
