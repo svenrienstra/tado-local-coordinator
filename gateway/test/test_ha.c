@@ -12,7 +12,7 @@ static void a_discovery_config_byte_for_byte(void)
     CHECK(strcmp(payload,
                  "{\"name\":\"Temperature\",\"unique_id\":\"tado_SU9876543210_temperature\","
                  "\"state_topic\":\"tado/device/SU9876543210/state\","
-                 "\"value_template\":\"{{ value_json.temperature }}\",\"device_class\":\"temperature\","
+                 "\"value_template\":\"{{ value_json.temperature | default('None') }}\",\"device_class\":\"temperature\","
                  "\"unit_of_measurement\":\"\xc2\xb0" "C\",\"state_class\":\"measurement\","
                  "\"availability_topic\":\"tado/gateway/status\",\"device\":{\"identifiers\":[\"tado_SU9876543210\"],"
                  "\"name\":\"tado SU9876543210\",\"manufacturer\":\"tado\",\"model\":\"Wireless Temperature Sensor\","

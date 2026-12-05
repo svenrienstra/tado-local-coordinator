@@ -607,7 +607,10 @@ static void put_sensor(struct out *o, const struct entity *e, const char *uid, c
                        const char *device)
 {
     put(o, "{\"name\":\"%s\",\"unique_id\":\"%s_%s\",\"state_topic\":\"%s\",", e->name, uid, e->key, state_topic);
-    put(o, "\"value_template\":\"{{ value_json.%s }}\"", e->key);
+    /* A key not in the state (not known yet; no next change while a room
+     * is off) is None, which Home Assistant shows as unknown: an empty
+     * string is no timestamp or number, and it logs each one. */
+    put(o, "\"value_template\":\"{{ value_json.%s | default('None') }}\"", e->key);
     if (e->device_class)
         put(o, ",\"device_class\":\"%s\"", e->device_class);
     if (e->unit)
