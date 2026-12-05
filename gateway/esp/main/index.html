@@ -33,6 +33,10 @@
   .presence { display: inline-flex; border: 1px solid var(--line); border-radius: 999px; padding: 2px; background: var(--panel); }
   .presence button { border: 0; border-radius: 999px; padding: 4px 12px; font-size: 13px; background: transparent; color: var(--muted); display: inline-flex; gap: 6px; align-items: center; }
   .presence button.on { background: var(--accent); color: #fff; font-weight: 600; }
+  h2 .presence { margin-left: 12px; vertical-align: middle; }
+  h2 .presence button { font-weight: 400; }
+  .tab { display: grid; gap: 10px; }
+  .tab[hidden] { display: none; }
   .tools button.on { background: rgba(0,0,0,.28); }
   .tools button:disabled { opacity: .35; cursor: default; }
   body.away .tile.idle, body.away .tile.heat { filter: saturate(.75); }
@@ -81,6 +85,7 @@
   .dev .who b { font-size: 13px; white-space: nowrap; }
   .dev .who span { opacity: .8; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .setting input { width: 84px; }
+  .setting input[type=file] { width: auto; max-width: 100%; }
   .tz-now { display: grid; text-align: right; }
   .tz-now span { color: var(--muted); font-size: 12.5px; }
   .tz-list { display: grid; max-height: min(320px, 45vh); overflow: auto; border: 1px solid var(--line); border-radius: 12px; }
@@ -214,15 +219,8 @@
   <h2>No room <small id="unassigned-count"></small></h2>
   <div class="devices" id="unassigned"></div>
 
-  <h2>Settings</h2>
-  <form class="device setting" id="settings">
-    <div class="who">
-      <b>Unavailable when unconfirmed</b>
-      <span>A room whose device has not confirmed a change for this many minutes shows as unavailable in Home Assistant. 0: never.</span>
-    </div>
-    <input id="stale-minutes" type="number" min="0" max="1440" step="1" required>
-    <button type="submit">Save</button>
-  </form>
+  <h2>Settings <span class="presence" id="tabs" role="tablist"><button type="button" role="tab" aria-controls="tab-general" data-tab="general">General</button><button type="button" role="tab" aria-controls="tab-advanced" data-tab="advanced">Advanced</button></span></h2>
+  <div class="tab" id="tab-general" role="tabpanel">
   <div class="device setting">
     <div class="who">
       <b>Time zone</b>
@@ -231,6 +229,16 @@
     <div class="tz-now"><b id="tz-name"></b><span id="tz-detail"></span></div>
     <button type="button" id="tz-change">Change</button>
   </div>
+  </div>
+  <div class="tab" id="tab-advanced" role="tabpanel">
+  <form class="device setting" id="settings">
+    <div class="who">
+      <b>Unavailable when unconfirmed</b>
+      <span>A room whose device has not confirmed a change for this many minutes shows as unavailable in Home Assistant. 0: never.</span>
+    </div>
+    <input id="stale-minutes" type="number" min="0" max="1440" step="1" required>
+    <button type="submit">Save</button>
+  </form>
   <form class="device setting" id="flow-limit-form">
     <div class="who">
       <b>Flow limit</b>
@@ -247,6 +255,7 @@
     <input id="firmware-file" type="file" accept=".bin" required>
     <button type="submit">Update</button>
   </form>
+  </div>
 </main>
 <dialog id="sched">
   <div class="sched-head"><svg><use href="#i-cal"/></svg><b id="sched-title">Schedule</b><button id="sched-close" title="Close">✕</button></div>
@@ -841,6 +850,21 @@ $("tz-change").onclick = () => {
     } });
   draw(true); /* once open: a closed dialog does not scroll */
 };
+
+/* Settings in two tabs; the one last opened is remembered here only. */
+function showTab(name) {
+  for (const b of $("tabs").children) {
+    b.className = b.dataset.tab === name ? "on" : "";
+    b.setAttribute("aria-selected", b.dataset.tab === name);
+  }
+  $("tab-general").hidden = name !== "general";
+  $("tab-advanced").hidden = name !== "advanced";
+  try { localStorage.setItem("tado-gateway.settings-tab", name); } catch { /* no storage: fine */ }
+}
+for (const b of $("tabs").children) b.onclick = () => showTab(b.dataset.tab);
+let savedTab = null;
+try { savedTab = localStorage.getItem("tado-gateway.settings-tab"); } catch { /* none */ }
+showTab(savedTab === "advanced" ? "advanced" : "general");
 
 function render() {
   document.body.classList.toggle("away", state.away);
