@@ -789,12 +789,47 @@ rooms that heat only while the boiler runs (3.8).
   gateway still unplugged, it was at 21 C in the 06:00 block: the valve
   runs the room's week on its own. Still to see: the sensor's read, and
   the thermostat running its week (and the boiler) offline.
-- **Virtual devices** (asked 2026-12-02): any Home Assistant temperature
-  sensor as a room's measure, in place of a tado sensor. The gateway owns
-  such a room itself (freedo's "coordinator as zone owner": the zone
-  document names the coordinator as owner and measuring endpoint, it serves
-  the measure on `z<N>` and pushes it to the members every minute; on one
-  freedo plant the valves and the wall thermostat followed it).
+- **Virtual devices** (asked 2026-12-02; plan 2026-12-05): any Home
+  Assistant temperature sensor as a room's measure, in place of a tado
+  sensor. The gateway owns such a room itself, as freedo's "coordinator as
+  zone owner" does (freedo `tado/zone_owner.go`, `internal/daemon/zone_owner.go`,
+  `docs/PROTOCOL.md` "z<N>"; run on one freedo plant, six rooms for three
+  days, a wall thermostat among the members).
+  - **Phase A, gateway only (nothing on air):**
+    - The valve's controller ported (freedo `tado/zone_pid.go`):
+      `Kp*(SP-T)/2000 + Ki*integ/30000 - Kd*(T-Tref)/2000` in centi-degrees,
+      clamped to 0-100 %, the integrator summing the error once a step
+      within 0..3000000/Ki, Tref the temperature 10 minutes back, stepped
+      once a minute (the step is part of the gain). It resets on a change of
+      gains, of its temperature's source, and with no target (off, an open
+      window, away off). It runs for every room, its demand shown beside the
+      device's own, so the port can be compared with the valve on the plant.
+    - The temperature in: `tado/zone/<n>/temperature/set` (degrees C, or
+      `none`), fresh for 30 minutes; the sender sends it again every few
+      minutes, as the gateway takes no retained command. A room measured by
+      the gateway uses it while fresh, else its device's temperature, else
+      none (demand 0).
+    - The room's choice, "measured by the gateway", kept in flash, off by
+      default; only zones 1-99 (the thermostat's path field holds `z<N>`
+      with two digits at most).
+  - **Phase B, on air, all at once for a room so measured:** the zone
+    document names the gateway as owner (`63a0` `<gw>/z/s`) and measuring
+    endpoint (`6040` `<gw>/z<N>`), no member elected (all `015e` 0x05); the
+    thermostat's `d/config` ETag moves with every zone's measuring endpoint,
+    and it gets the re-read trigger; the gateway serves `z<N>`, `z/p?lid=N`
+    and `z/s?lid=N` (Content-Format 42, Max-Age 1800) with Observe and
+    notifications (NON 2.05 under the observer's token, the sequence always
+    rising, on a change and at least every 10 minutes), keeps the
+    registrations across a restart, pushes `PUT z/p?lid=N` (`4060`, `40a0`,
+    `0135`, empty token) to every member once a minute, and writes zone
+    changes to every member. Partial is unsafe: the thermostat (the heat
+    source) observes the measure of any room the gateway owns; freedo saw it
+    hold 100 % for 25 minutes after an answer without Observe, and an
+    elected valve fire the boiler at 100 %. Before the plant: freedo's wire
+    details read first-hand, a log that does not reset the gateway, the way
+    back (owner to device) tested on the host, and a room chosen with the
+    user (a valve-only room first; a sensor in such a room is untried
+    anywhere).
 - **Air conditioning as a room's heat** (asked 2026-12-02): a room heated by
   a Home Assistant climate entity (heat pump / AC) instead of valves and the
   boiler. The gateway would run the room's demand itself and drive the AC

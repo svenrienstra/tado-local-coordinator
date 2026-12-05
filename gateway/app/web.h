@@ -19,6 +19,7 @@
  *                                     long shows as unavailable (0: never);
  *                                     flow_limit=<C>|0; timezone=<POSIX TZ>
  *                                     [&timezone_name=<zone>, as picked]
+ *   POST /api/rooms/<zone>/measure    by=gateway|device: who measures it
  *   POST /api/rooms/<zone>            name=<name>: renames it;
  *                                     setpoint=<C>: sets its setpoint (in
  *                                     Auto: until the schedule's next change);

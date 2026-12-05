@@ -1683,6 +1683,90 @@ static void a_schedule_comes_over_mqtt(void)
     memset(&inst.timezone, 0, sizeof inst.timezone);
 }
 
+/* The valve's controller run by the gateway (docs/PLAN.md "Virtual devices",
+ * phase A): on the device's temperature, and on one sent over MQTT once the
+ * room is measured by the gateway, fresh for 30 minutes; stepped once a
+ * minute, starting over on a new source; 0 with no target. Nothing goes on
+ * air for it yet. */
+static void the_gateway_runs_a_rooms_controller(void)
+{
+    struct gateway_identity id = identity_with_room(5000);
+    start(&id);
+    run(3);
+    static char out[8192];
+    /* The sensor, its owner, reports 18.66 C; the room holds 18.00. */
+    static const uint8_t sen[] = {0x01, 0x2d, 0x02, 0x07, 0x4a};
+    struct coap_msg put = {.type = COAP_CON, .code = COAP_PUT, .mid = 0x2301, .payload = sen, .payload_len = sizeof sen};
+    coap_add_path(&put, "d/SU9876543210/sen");
+    device_sends_coap(&put, 0x31, 0x910);
+    run(1);
+    clock_ms += ZONECTL_STEP_MS;
+    run(1);
+    struct gateway_room *r = gateway_room(&gw, 11);
+    CHECK(r->ctl_source == GATEWAY_MEASURE_DEVICE && r->ctl_demand == 0); /* warm enough */
+    CHECK(web("GET", "/api/state", "", out, sizeof out) == 200 && strstr(out, "\"controller\":{\"demand\":0,\"on\":\"device\"}") &&
+          !strstr(out, "measured_by"));
+
+    /* A temperature sent for it waits until the room is measured by the gateway. */
+    gateway_command(&gw, "tado/zone/11/temperature/set", "17.5", 4, false);
+    CHECK(r->has_sent_temp && r->sent_temp == 1750);
+    gateway_command(&gw, "tado/zone/11/temperature/set", "abc", 3, false);
+    gateway_command(&gw, "tado/zone/11/temperature/set", "51", 2, false);
+    CHECK(r->sent_temp == 1750);
+    clock_ms += ZONECTL_STEP_MS;
+    run(1);
+    CHECK(r->ctl_source == GATEWAY_MEASURE_DEVICE);
+    CHECK(web("POST", "/api/rooms/11/measure", "by=sideways", out, sizeof out) == 400 &&
+          web("POST", "/api/rooms/11/measure", "", out, sizeof out) == 400 &&
+          web("POST", "/api/rooms/11/measure", "by=device%ZZ", out, sizeof out) == 400 && !r->gateway_measures);
+    CHECK(web("POST", "/api/rooms/11/measure", "by=gateway", out, sizeof out) == 200 && r->gateway_measures &&
+          logged("room Living: measured by the gateway"));
+    gateway_command(&gw, "tado/zone/11/temperature/set", "17.5", 4, false); /* sent again, as a sender does */
+    clock_ms += ZONECTL_STEP_MS;
+    run(1);
+    /* 18.00 against 17.50: Kp 1000*50/2000 = 25, Ki 500*50/30000 = 0.83: 26 %. */
+    CHECK(r->ctl_source == GATEWAY_MEASURE_SENT && r->ctl_demand == 26);
+    clock_ms += ZONECTL_STEP_MS;
+    run(1);
+    CHECK(r->ctl_demand == 27); /* the integrator grows: 25 + 1.67 */
+    CHECK(web("GET", "/api/state", "", out, sizeof out) == 200 && strstr(out, "\"measured_by\":\"gateway\"") &&
+          strstr(out, "\"sent_temperature\":17.50,\"sent_age_s\":120") && strstr(out, "\"controller\":{\"demand\":27,\"on\":\"sent\"}"));
+
+    /* An open window: no target, no heat, and it starts over. */
+    gateway_command(&gw, "tado/zone/11/window/set", "open", 4, false);
+    clock_ms += ZONECTL_STEP_MS;
+    run(1);
+    CHECK(r->ctl_demand == 0 && r->ctl.n == 0);
+    gateway_command(&gw, "tado/zone/11/window/set", "reset", 5, false);
+
+    /* Not sent again for 30 minutes: the device's temperature again. */
+    clock_ms += GATEWAY_SENT_TEMP_MAX_MS;
+    run(1);
+    CHECK(r->ctl_source == GATEWAY_MEASURE_DEVICE && r->ctl_demand == 0 && !r->has_sent_temp); /* forgotten */
+    gateway_command(&gw, "tado/zone/11/temperature/set", "18", 2, false);
+    gateway_command(&gw, "tado/zone/11/temperature/set", "none", 4, false);
+    CHECK(!r->has_sent_temp);
+    /* The device silent for over an hour: no temperature, no heat. */
+    clock_ms += GATEWAY_DEVICE_TEMP_MAX_MS;
+    run(1);
+    CHECK(r->ctl_source == GATEWAY_MEASURE_NONE && r->ctl_demand == 0);
+
+    /* Kept in flash; the temperature itself is not. */
+    run_past_save();
+    restart_from_flash();
+    r = gateway_room(&gw, 11);
+    CHECK(r->gateway_measures && !r->has_sent_temp);
+    CHECK(web("POST", "/api/rooms/11/measure", "by=device", out, sizeof out) == 200 && !r->gateway_measures);
+
+    /* A zone above 99 is never measured by the gateway, not even from flash. */
+    struct install big = {.n_rooms = 1, .rooms = {{.zone = 120, .name = "Big", .gateway_measures = true}}};
+    static uint8_t blob[INSTALL_MAX_BLOB];
+    size_t n = install_encode(&big, blob, sizeof blob);
+    struct install back;
+    CHECK(n && install_decode(blob, n, &back) && back.n_rooms == 1 && !back.rooms[0].gateway_measures);
+    memset(&inst.timezone, 0, sizeof inst.timezone);
+}
+
 /* A room whose week comes from elsewhere: its source named over MQTT, kept in
  * flash and shown on the page, which may not edit the week then; "none" from
  * either side ends it. */
@@ -2391,6 +2475,7 @@ void run_gateway_tests(void)
     sends_nothing_past_a_floor_it_could_not_save();
     keeps_the_carrier_the_cc1312_retunes_to();
     publishes_a_report_for_home_assistant();
+    the_gateway_runs_a_rooms_controller();
     a_paired_device_waits_for_a_room_then_takes_it();
     rooms_and_devices_on_the_setup_page();
     room_numbers_come_round_after_255();

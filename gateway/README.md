@@ -265,6 +265,19 @@ their next config read, within the hour, resetting their controller then. A
 valve that has not read a new window time yet still runs its old one; the
 gateway's hold ends at the new one.
 
+**Measured by the gateway** (docs/PLAN.md "Virtual devices", phase A of
+two). A room can take its temperature from Home Assistant: send it to
+`tado/zone/<n>/temperature/set` (degrees C, 0-50, or `none`) every few
+minutes, as the gateway takes no retained command; it is used while 30
+minutes fresh. `POST /api/rooms/<n>/measure` `by=gateway` (zones 1-99) or
+`by=device` chooses, kept in flash. The gateway runs the valve's own
+controller for every room once a minute, on the sent temperature in a room
+so measured, else on its device's (an hour at most since it reported; with
+neither the demand is 0), and shows its demand in `/api/state`
+(`controller`) beside the device's. Nothing of it goes on air yet: the
+devices still measure and regulate the room themselves until phase B makes
+the gateway the room's owner.
+
 **Battery.** Each device has **Battery level** (%) and **Battery low**, as
 freedo rates them: the level is the highest reading of the last 1.5-3 hours
 (a cell sags while the motor or radio runs), low below 1.10 V a cell and back

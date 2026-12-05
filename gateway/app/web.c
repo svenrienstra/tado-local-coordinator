@@ -106,6 +106,14 @@ static void put_state(struct gateway *g, struct out *o)
             put_next(g, o, r);
         if (r->source[0])
             put(o, ",\"source\":\"%s\"", r->source);
+        if (r->gateway_measures)
+            put(o, ",\"measured_by\":\"gateway\"");
+        if (r->has_sent_temp)
+            put(o, ",\"sent_temperature\":%d.%02d,\"sent_age_s\":%lu", r->sent_temp / 100, r->sent_temp % 100,
+                (unsigned long)((gateway_now_ms(g) - r->sent_temp_ms) / 1000u));
+        if (r->ctl_source != GATEWAY_MEASURE_NONE)
+            put(o, ",\"controller\":{\"demand\":%u,\"on\":\"%s\"}", r->ctl_demand,
+                r->ctl_source == GATEWAY_MEASURE_SENT ? "sent" : "device");
         put(o, "}");
         first = false;
     }
@@ -327,6 +335,15 @@ static int rooms(struct gateway *g, bool get, const char *rest, const char *body
         if (web_form(body, len, "source", v, sizeof v) != WEB_FIELD_OK ||
             !gateway_set_room_source(g, r->zone, v, strlen(v)))
             return answer(o, 400, "source: none, or a name of up to " STR(INSTALL_SOURCE_MAX) " bytes without quotes or backslashes");
+        return ok(o);
+    }
+    if (strcmp(rest, "/measure") == 0 && !get) {
+        /* by=gateway: the temperature sent for it (zones 1-99); by=device. */
+        char v[8];
+        bool parsed = web_form(body, len, "by", v, sizeof v) == WEB_FIELD_OK;
+        bool by_gateway = parsed && strcmp(v, "gateway") == 0;
+        if (!parsed || (!by_gateway && strcmp(v, "device") != 0) || !gateway_set_room_measured(g, r->zone, by_gateway))
+            return answer(o, 400, "by: gateway (zones 1-" STR(INSTALL_MEASURED_ZONE_MAX) ") or device");
         return ok(o);
     }
     if (strcmp(rest, "/window") == 0 && !get) {

@@ -27,7 +27,8 @@
  * device's (bit 0: child lock on), after its serial, and after them a wall
  * thermostat's interface module id (0: not known). The settings' flow limit
  * (circuit 1, whole degrees C, 0: none) came after stale_minutes later. A
- * room's flag bit 1 is Auto (it follows its schedule); a room without all
+ * room's flag bit 1 is Auto (it follows its schedule), bit 3 that the gateway
+ * measures it (INSTALL_MEASURED_ZONE_MAX); a room without all
  * seven valid days of schedule gets one block all week at its setpoint.
  * After a room's flags came its controller and open-window options: kp, ki,
  * kd, window_s u16 (tado_zone_options; all 0: the defaults), with flag bit 2
@@ -52,6 +53,11 @@
 #define INSTALL_ROOM_OFF     0x01
 #define INSTALL_ROOM_AUTO    0x02
 #define INSTALL_ROOM_NO_WINDOW 0x04
+#define INSTALL_ROOM_GATEWAY_MEASURES 0x08
+/* A room the gateway measures is served its measure on z<N>, which the wall
+ * thermostat's path field holds with two digits at most (freedo
+ * tado/zone_owner.go ownerZoneResource). */
+#define INSTALL_MEASURED_ZONE_MAX 99
 #define INSTALL_DEVICE_LOCKED 0x01
 /* After how long unconfirmed a room shows as unavailable (gateway.h). */
 #define INSTALL_STALE_MINUTES_DEFAULT 30
@@ -67,6 +73,7 @@ struct install_room {
     char name[INSTALL_NAME_MAX + 1];
     bool off;               /* switched off: no heating, home or away */
     bool auto_mode;         /* follows its schedule */
+    bool gateway_measures;  /* measured by the gateway (a temperature sent over MQTT): zones 1-99 */
     struct tado_zone_options options; /* zeroed: the defaults */
     char source[INSTALL_SOURCE_MAX + 1]; /* who edits its week: "" here, else what sends it over MQTT */
     struct schedule schedule;

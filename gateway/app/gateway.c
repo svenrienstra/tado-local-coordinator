@@ -23,6 +23,7 @@ static bool on_schedule(const struct gateway *g, const struct gateway_room *r);
 /* --- small helpers ---------------------------------------------------------- */
 
 static uint32_t now(struct gateway *g) { return g->link.ops.now_ms(g->link.ops.ctx); }
+uint32_t gateway_now_ms(struct gateway *g) { return now(g); }
 
 static void vsay(struct gateway *g, bool publish, const char *fmt, va_list ap)
 {
@@ -333,6 +334,7 @@ static void save_install(struct gateway *g)
         o->away_setpoint = r->away_setpoint;
         o->off = r->off;
         o->auto_mode = r->auto_mode;
+        o->gateway_measures = r->gateway_measures;
         o->options = r->options;
         memcpy(o->name, r->name, sizeof o->name);
         memcpy(o->source, r->source, sizeof o->source);
@@ -518,6 +520,13 @@ static void schedule_target(const struct gateway_room *r, struct ha_target *t)
 /* What the room heats to now, by the gateway's word, and whether its device
  * confirmed it: no write is waiting for its ACK and it reported that setpoint
  * (an overlay's, else its own). */
+/* What a served zone heats to now: its overlay's, else its program's. */
+static bool block_on(const struct tado_zone_block *b, uint16_t *setpoint)
+{
+    *setpoint = b->overlay ? b->overlay_setpoint : b->setpoint;
+    return b->overlay ? b->overlay_on : b->on;
+}
+
 static struct ha_target target_of(struct gateway *g, struct gateway_room *r)
 {
     struct tado_zone_block b;
@@ -530,8 +539,7 @@ static struct ha_target target_of(struct gateway *g, struct gateway_room *r)
         return t;
     }
     struct ha_target t = {.known = true, .served = true};
-    t.on = b.overlay ? b.overlay_on : b.on;
-    t.setpoint = b.overlay ? b.overlay_setpoint : b.setpoint;
+    t.on = block_on(&b, &t.setpoint);
     uint16_t reported;
     const struct session_zone *z = session_zone(&g->session, r->zone);
     /* Off is confirmed by a report that says off: an overlay turned off on
@@ -555,6 +563,58 @@ static struct ha_target target_of(struct gateway *g, struct gateway_room *r)
         t.setpoint = r->setpoint;
     schedule_target(r, &t);
     return t;
+}
+
+/* The temperature the room's controller works on: the one sent for it while
+ * fresh, in a room the gateway measures; else its device's, while it reports
+ * (an hour at most: a valve reports about every 10 minutes). */
+static enum gateway_measure room_measure(struct gateway *g, const struct gateway_room *r, int16_t *centi)
+{
+    if (r->gateway_measures && r->has_sent_temp) { /* forgotten once stale (step_controllers) */
+        *centi = r->sent_temp;
+        return GATEWAY_MEASURE_SENT;
+    }
+    if ((r->r.fields & TADO_TEMPERATURE) && now(g) - r->temp_ms <= GATEWAY_DEVICE_TEMP_MAX_MS) {
+        *centi = r->r.temperature;
+        return GATEWAY_MEASURE_DEVICE;
+    }
+    return GATEWAY_MEASURE_NONE;
+}
+
+/* Steps every room's controller once a minute (zonectl.h) on what the zone
+ * follows now: its overlay, else its program, nothing with an open window.
+ * With no target or no temperature the demand is 0 and it starts over, as it
+ * does when its gains or its temperature's source change. */
+static void step_controllers(struct gateway *g)
+{
+    if ((int32_t)(now(g) - g->ctl_due_ms) < 0)
+        return;
+    g->ctl_due_ms = now(g) + ZONECTL_STEP_MS;
+    for (size_t i = 0; i < INSTALL_MAX_ROOMS; i++) {
+        struct gateway_room *r = &g->rooms[i];
+        if (!r->used)
+            continue;
+        if (r->has_sent_temp && now(g) - r->sent_temp_ms > GATEWAY_SENT_TEMP_MAX_MS)
+            r->has_sent_temp = false; /* forgotten once stale: the clock wraps in 49 days */
+        struct tado_zone_block b;
+        bool on;
+        uint16_t setpoint;
+        if (session_zone_block(&g->session, r->zone, now(g), &b)) {
+            on = block_on(&b, &setpoint) && !b.window_open;
+        } else {
+            struct session_program p = program_of(r, g->away);
+            on = p.on, setpoint = p.setpoint;
+        }
+        int16_t temp = 0;
+        enum gateway_measure source = room_measure(g, r, &temp);
+        struct tado_zone_options gains = tado_zone_options_served(&r->options);
+        if (!on || source == GATEWAY_MEASURE_NONE || source != r->ctl_source)
+            zonectl_reset(&r->ctl); /* new gains reset it where they are set */
+        r->ctl_source = source;
+        r->ctl_demand = on && source != GATEWAY_MEASURE_NONE
+                            ? zonectl_step(&r->ctl, gains.kp, gains.ki, gains.kd, (int16_t)setpoint, temp)
+                            : 0;
+    }
 }
 
 static void publish_room(struct gateway *g, struct gateway_room *room)
@@ -902,6 +962,8 @@ static void session_report(void *ctx, const uint8_t device[8], const char *path,
         struct tado_report before = room->r;
         ha_merge(&room->r, r);
         room->dirty |= memcmp(&before, &room->r, sizeof before) != 0;
+        if (r->fields & TADO_TEMPERATURE)
+            room->temp_ms = now(g);
     }
 }
 
@@ -975,6 +1037,7 @@ void gateway_init(struct gateway *g, const struct gateway_identity *id, const st
         r->away_setpoint = in->rooms[i].away_setpoint;
         r->off = in->rooms[i].off;
         r->auto_mode = in->rooms[i].auto_mode;
+        r->gateway_measures = in->rooms[i].gateway_measures;
         r->options = in->rooms[i].options;
         r->schedule = in->rooms[i].schedule;
         memcpy(r->name, in->rooms[i].name, sizeof r->name);
@@ -1164,6 +1227,16 @@ static bool payload_is(const char *payload, size_t len, const char *text)
     return len == strlen(text) && memcmp(payload, text, len) == 0;
 }
 
+/* "none" in any case, spaces around it dropped: the word that clears. */
+static bool payload_is_none(const char *payload, size_t len)
+{
+    while (len && payload[0] == ' ')
+        payload++, len--;
+    while (len && payload[len - 1] == ' ')
+        len--;
+    return len == 4 && strncasecmp(payload, "none", 4) == 0;
+}
+
 static const char *const WINDOW_WORDS[] = {[SESSION_WINDOW_OPEN] = "open", [SESSION_WINDOW_CLOSED] = "closed",
                                             [SESSION_WINDOW_RESET] = "reset"};
 
@@ -1194,6 +1267,7 @@ bool gateway_set_room_options(struct gateway *g, uint8_t zone, const struct tado
     if (tado_zone_options_same(&r->options, o))
         return true;
     r->options = *o;
+    zonectl_reset(&r->ctl); /* as the valves do with the new zone document */
     save_soon(g);
     struct tado_zone_options t = tado_zone_options_served(o);
     notice(g, "room %s: controller %u/%u/%u, window detection %s for %u min; its valves take it within the hour",
@@ -1208,7 +1282,7 @@ bool gateway_set_room_source(struct gateway *g, uint8_t zone, const char *source
         source++, len--;
     while (len && source[len - 1] == ' ')
         len--;
-    bool none = len == 4 && strncasecmp(source, "none", 4) == 0;
+    bool none = payload_is_none(source, len);
     if (!r || (!none && !install_source_ok(source, len)))
         return false;
     if (none)
@@ -1222,6 +1296,37 @@ bool gateway_set_room_source(struct gateway *g, uint8_t zone, const char *source
         notice(g, "room %s: its week comes from %s", r->name, r->source);
     else
         notice(g, "room %s: its week is edited here again", r->name);
+    return true;
+}
+
+bool gateway_set_room_measured(struct gateway *g, uint8_t zone, bool by_gateway)
+{
+    struct gateway_room *r = gateway_room(g, zone);
+    if (!r || (by_gateway && zone > INSTALL_MEASURED_ZONE_MAX))
+        return false;
+    if (r->gateway_measures == by_gateway)
+        return true;
+    r->gateway_measures = by_gateway;
+    save_soon(g);
+    notice(g, "room %s: measured by %s", r->name, by_gateway ? "the gateway, with the temperature sent for it" : "its device");
+    return true;
+}
+
+bool gateway_room_temperature(struct gateway *g, uint8_t zone, const char *payload, size_t len)
+{
+    struct gateway_room *r = gateway_room(g, zone);
+    if (!r)
+        return false;
+    if (payload_is_none(payload, len)) {
+        r->has_sent_temp = false;
+        return true;
+    }
+    int32_t centi = ha_parse_centi(payload, len);
+    if (centi < 0 || centi > 5000)
+        return false;
+    r->has_sent_temp = true;
+    r->sent_temp = (int16_t)centi;
+    r->sent_temp_ms = now(g);
     return true;
 }
 
@@ -1741,6 +1846,7 @@ void gateway_run(struct gateway *g, uint32_t timeout_ms)
     pump_configs(g);
     watch_modules(g);
     run_schedules(g, false);
+    step_controllers(g);
     watch_weeks(g);
     session_tick(&g->session, now(g));
     watch_pairing(g);
@@ -1799,11 +1905,14 @@ void gateway_command(struct gateway *g, const char *topic, const char *payload, 
         }
         case HA_ZONE_PRESET_SET: {
             bool boost = payload_is(payload, len, "boost");
-            ok = (boost || payload_is(payload, len, "none")) && gateway_boost(g, (uint8_t)zone, boost) == GATEWAY_BOOST_OK;
+            ok = (boost || payload_is_none(payload, len)) && gateway_boost(g, (uint8_t)zone, boost) == GATEWAY_BOOST_OK;
             break;
         }
         case HA_ZONE_SOURCE_SET:
             ok = gateway_set_room_source(g, (uint8_t)zone, payload, len);
+            break;
+        case HA_ZONE_TEMPERATURE_SET:
+            ok = gateway_room_temperature(g, (uint8_t)zone, payload, len);
             break;
         case HA_ZONE_WINDOW_SET: {
             enum session_window w;

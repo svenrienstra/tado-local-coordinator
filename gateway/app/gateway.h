@@ -9,6 +9,7 @@
 #include "ha.h"
 #include "install.h"
 #include "schedule.h"
+#include "zonectl.h"
 #include "session.h"
 
 /* The gateway application around the session (docs/PLAN.md 4.2), still
@@ -177,6 +178,7 @@ struct gateway {
         char name[INSTALL_NAME_MAX + 1];
         char source[INSTALL_SOURCE_MAX + 1]; /* "": its week is edited here; else the name of what sends it over MQTT */
         struct tado_report r; /* its owner's reports */
+        uint32_t temp_ms;     /* when its owner last reported a temperature */
         struct ha_target target; /* as last published */
         bool unconfirmed;     /* since unconfirmed_ms its device has not confirmed its target */
         uint32_t unconfirmed_ms;
@@ -194,7 +196,19 @@ struct gateway {
         /* The ETag of the week its devices hold for their offline program. */
         bool week_known;
         uint8_t week_etag[TADO_ETAG_LEN];
+        /* Measured by the gateway (docs/PLAN.md "Virtual devices"): the
+         * temperature sent for it, while GATEWAY_SENT_TEMP_MAX_MS fresh. */
+        bool gateway_measures;
+        bool has_sent_temp;
+        int16_t sent_temp;     /* centi-degrees C */
+        uint32_t sent_temp_ms;
+        /* The valve's controller run here (zonectl.h): for a room the gateway
+         * measures its demand; for the others beside its device's, to compare. */
+        struct zonectl ctl;
+        enum gateway_measure { GATEWAY_MEASURE_NONE, GATEWAY_MEASURE_SENT, GATEWAY_MEASURE_DEVICE } ctl_source;
+        uint8_t ctl_demand;    /* percent, at its last step */
     } rooms[INSTALL_MAX_ROOMS];
+    uint32_t ctl_due_ms;
     uint32_t weeks_checked_ms;
     uint32_t sched_minute;    /* the Unix minute the schedules were last looked at */
     char timezone[INSTALL_TIMEZONE_MAX + 1]; /* POSIX TZ of the home, which schedules run in; "" for UTC */
@@ -278,6 +292,24 @@ bool gateway_set_room_options(struct gateway *g, uint8_t zone, const struct tado
  * flash; the page then shows the week read-only. False for no such room or
  * a bad source. */
 bool gateway_set_room_source(struct gateway *g, uint8_t zone, const char *source, size_t len);
+
+/* Whether the gateway measures the room, with a temperature sent for it
+ * (gateway_room_temperature); kept in flash. False for no such room, or a
+ * zone above INSTALL_MEASURED_ZONE_MAX. */
+bool gateway_set_room_measured(struct gateway *g, uint8_t zone, bool by_gateway);
+
+/* The gateway's millisecond clock (link_ops.now_ms). */
+uint32_t gateway_now_ms(struct gateway *g);
+
+/* How long a temperature sent for a room, and its device's last one, serve
+ * its controller. */
+#define GATEWAY_SENT_TEMP_MAX_MS   (30u * 60000u)
+#define GATEWAY_DEVICE_TEMP_MAX_MS (60u * 60000u)
+/* A temperature for the room in degrees C, 0-50 ("21.5"), as Home Assistant
+ * sends it; "none" forgets it. It is used while GATEWAY_SENT_TEMP_MAX_MS old,
+ * so the sender sends it again every few minutes. False for no such room or
+ * a value that does not parse. */
+bool gateway_room_temperature(struct gateway *g, uint8_t zone, const char *payload, size_t len);
 
 /* Starts the room's boost (GATEWAY_BOOST_SETPOINT for GATEWAY_BOOST_MS), or
  * ends it. */
