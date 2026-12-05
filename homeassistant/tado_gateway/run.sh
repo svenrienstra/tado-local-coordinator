@@ -18,7 +18,7 @@ auth=$(jq -j '.username + ":" + .password' "$options" | base64 | tr -d '\n')
 # most 1 KB of them, less than a browser sends with Home Assistant's cookies.
 # X-Tado marks a change (the gateway refuses one without it) and is passed only
 # when the page sent it.
-cat > /tmp/nginx.conf <<EOF
+(umask 077; cat > /tmp/nginx.conf) <<EOF # it holds that login
 worker_processes 1;
 pid /tmp/nginx.pid;
 error_log stderr warn;
@@ -30,6 +30,7 @@ http {
         allow 172.30.32.2;
         deny all;
         client_max_body_size 4m;
+        client_body_buffer_size 4m; # a firmware upload in memory, not a temp file
         proxy_pass_request_headers off;
         proxy_set_header Authorization "Basic $auth";
         proxy_set_header X-Tado \$http_x_tado;
@@ -55,5 +56,10 @@ http {
 }
 EOF
 
+# An octet past 255 or a port past 65535 passes the pattern above, not nginx.
+if ! nginx -t -q -c /tmp/nginx.conf; then
+    echo "Set host to the gateway's IP address, like 192.168.1.30 or 192.168.1.30:80, in the app's configuration." >&2
+    exit 1
+fi
 echo "Proxying the gateway at $host"
 exec nginx -c /tmp/nginx.conf -g 'daemon off;'

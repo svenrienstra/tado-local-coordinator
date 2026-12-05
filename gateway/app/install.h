@@ -41,7 +41,7 @@
 #define INSTALL_NAME_MAX    23 /* bytes of UTF-8 */
 #define INSTALL_SERIAL_MAX  15
 #define INSTALL_TIMEZONE_MAX 47
-#define INSTALL_SOURCE_MAX  63 /* "schedule." and a Home Assistant object id (the blueprint refuses a longer one) */
+#define INSTALL_SOURCE_MAX  63 /* bytes of UTF-8 */
 #define INSTALL_VERSION     3 /* 1 and 2 never ran on a gateway: nothing to read them from */
 #define INSTALL_TAG_END      0
 #define INSTALL_TAG_SETTINGS 1
@@ -68,7 +68,7 @@ struct install_room {
     bool off;               /* switched off: no heating, home or away */
     bool auto_mode;         /* follows its schedule */
     struct tado_zone_options options; /* zeroed: the defaults */
-    char source[INSTALL_SOURCE_MAX + 1]; /* who edits its week: "" here, else a Home Assistant schedule */
+    char source[INSTALL_SOURCE_MAX + 1]; /* who edits its week: "" here, else what sends it over MQTT */
     struct schedule schedule;
 };
 
@@ -92,12 +92,12 @@ struct install {
     struct install_device devices[INSTALL_MAX_DEVICES];
 };
 
-/* A room name: 1-23 bytes, no control characters, quotes or backslashes, so
- * it goes into JSON and MQTT payloads as it is. */
+/* A room name: 1-23 bytes of valid UTF-8, no control characters, quotes or
+ * backslashes, so it goes into JSON and MQTT payloads as it is. */
 bool install_name_ok(const char *name, size_t len);
 
-/* A room's week source: "schedule." and an object id of a-z, 0-9 and '_',
- * up to INSTALL_SOURCE_MAX in all. */
+/* A room's week source, the name of what sends its week over MQTT: as a room
+ * name (install_name_ok), up to INSTALL_SOURCE_MAX bytes. */
 bool install_source_ok(const char *source, size_t len);
 
 /* A time zone: up to INSTALL_TIMEZONE_MAX printable characters, none that

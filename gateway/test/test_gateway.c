@@ -1661,19 +1661,20 @@ static void a_schedule_comes_over_mqtt(void)
     memset(&inst.timezone, 0, sizeof inst.timezone);
 }
 
-/* A room whose week comes from Home Assistant: the source over MQTT, kept in
+/* A room whose week comes from elsewhere: its source named over MQTT, kept in
  * flash and shown on the page, which may not edit the week then; "none" from
  * either side ends it. */
-static void a_week_from_home_assistant_locks_the_page_editor(void)
+static void a_week_from_mqtt_locks_the_page_editor(void)
 {
     struct gateway_identity id = identity_in_auto();
     start(&id);
     run(3);
     static char out[8192];
-    static const char *const bad[] = {"schedule.", "schedule.Living", "input_text.week", "schedule.a-b", ""};
+    static const char *const bad[] = {"",   "   ",          "Node \"RED\"", "C:\\week", "Home\nAssistant",
+                                      "Kl\xe9\x61" /* Latin-1 */, "Caf\xc3" /* cut off */, "\xed\xa0\x80" /* a surrogate */,
+                                      "\xc0\xaf" /* overlong */};
     char too_long[INSTALL_SOURCE_MAX + 2];
     memset(too_long, 'a', sizeof too_long - 1);
-    memcpy(too_long, "schedule.", 9);
     too_long[sizeof too_long - 1] = '\0';
     for (size_t i = 0; i <= sizeof bad / sizeof bad[0]; i++) {
         const char *b = i < sizeof bad / sizeof bad[0] ? bad[i] : too_long;
@@ -1683,18 +1684,21 @@ static void a_week_from_home_assistant_locks_the_page_editor(void)
     too_long[INSTALL_SOURCE_MAX] = '\0'; /* the longest there may be */
     gateway_command(&gw, "tado/zone/11/source/set", too_long, strlen(too_long), false);
     CHECK(strcmp(gateway_room(&gw, 11)->source, too_long) == 0);
-    CHECK(gateway_set_room_source(&gw, 11, "none", 4));
-    const char *src = "schedule.living_room_heating";
+    CHECK(gateway_set_room_source(&gw, 11, " None ", 6) && gateway_room(&gw, 11)->source[0] == '\0');
+    const char *spaced = "  Woonkamer \xc3\xa9\xf0\x9f\x94\xa5 ";
+    CHECK(gateway_set_room_source(&gw, 11, spaced, strlen(spaced)) &&
+          strcmp(gateway_room(&gw, 11)->source, "Woonkamer \xc3\xa9\xf0\x9f\x94\xa5") == 0); /* UTF-8, spaces dropped */
+    CHECK(gateway_set_room_source(&gw, 11, "NONE", 4) && gateway_room(&gw, 11)->source[0] == '\0');
+    const char *src = "Home Assistant";
     gateway_command(&gw, "tado/zone/11/source/set", src, strlen(src), false);
-    CHECK(strcmp(gateway_room(&gw, 11)->source, src) == 0 &&
-          logged("room Living: its week comes from Home Assistant (schedule.living_room_heating)"));
-    CHECK(web("GET", "/api/state", "", out, sizeof out) == 200 && strstr(out, "\"source\":\"schedule.living_room_heating\""));
+    CHECK(strcmp(gateway_room(&gw, 11)->source, src) == 0 && logged("room Living: its week comes from Home Assistant"));
+    CHECK(web("GET", "/api/state", "", out, sizeof out) == 200 && strstr(out, "\"source\":\"Home Assistant\""));
     const char *week = "schedule=00%3A00%3D20%3B00%3A00%3D20%3B00%3A00%3D20%3B00%3A00%3D20%3B00%3A00%3D20%3B00%3A00%3D20%3B"
                        "00%3A00%3D20";
     struct schedule held = gateway_room(&gw, 11)->schedule;
     CHECK(web("POST", "/api/rooms/11/schedule", week, out, sizeof out) == 409 &&
           memcmp(&gateway_room(&gw, 11)->schedule, &held, sizeof held) == 0);
-    /* Home Assistant's own week still comes in. */
+    /* The source's own week still comes in. */
     static const char WEEK[] = "00:00=19;00:00=19;00:00=19;00:00=19;00:00=19;00:00=19;00:00=19";
     gateway_command(&gw, "tado/zone/11/schedule/set", WEEK, strlen(WEEK), false);
     CHECK(gateway_room(&gw, 11)->schedule.day[0].b[0].setpoint == 1900);
@@ -1702,7 +1706,7 @@ static void a_week_from_home_assistant_locks_the_page_editor(void)
     run_past_save();
     restart_from_flash();
     CHECK(strcmp(gateway_room(&gw, 11)->source, src) == 0);
-    CHECK(web("POST", "/api/rooms/11/source", "source=nothing", out, sizeof out) == 400);
+    CHECK(web("POST", "/api/rooms/11/source", "source=a%22b", out, sizeof out) == 400);
     CHECK(web("POST", "/api/rooms/11/source", "source=none", out, sizeof out) == 200 &&
           gateway_room(&gw, 11)->source[0] == '\0' && logged("room Living: its week is edited here again"));
     CHECK(web("GET", "/api/state", "", out, sizeof out) == 200 && !strstr(out, "\"source\""));
@@ -2391,7 +2395,7 @@ void run_gateway_tests(void)
     the_devices_hold_the_rooms_week();
     the_largest_week_reaches_the_devices();
     a_schedule_and_mode_over_the_page_api();
-    a_week_from_home_assistant_locks_the_page_editor();
+    a_week_from_mqtt_locks_the_page_editor();
     a_valves_config_written_when_it_gets_a_room();
     a_boost_from_home_assistant();
     a_room_whose_device_does_not_confirm_goes_unavailable();

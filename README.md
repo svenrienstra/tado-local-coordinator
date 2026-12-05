@@ -89,6 +89,7 @@ chip built for it.
 |---------------|---------------------|----------|-------|
 | `firmware/`   | CC1312 MAC engine   | C        | PHY/MAC/CSL/CCM*, real-time, autonomous |
 | `gateway/`    | ESP32-S3 gateway    | C        | tado protocol, rooms, MQTT, setup page; ESP-IDF build in `gateway/esp` |
+| `homeassistant/` | Home Assistant app | -     | the setup page as a sidebar panel (ingress); `repository.yaml` at the root |
 | `host/`       | Java bench tool     | Java     | ran M-1 on a Mac; reference for the gateway |
 | `tools/`      | test vectors, sniffing, traces | Go, Python | `tools/golden` builds the vectors from freedo; `tools/trace` turns host-link captures into redacted text traces |
 | `probe/`      | join probe          | C        | a throwaway device-role build to read a coordinator's `d/pair`; `docs/PROBE.md` |

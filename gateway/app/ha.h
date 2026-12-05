@@ -78,7 +78,7 @@ enum ha_zone_command {
     HA_ZONE_PRESET_SET,
     HA_ZONE_SCHEDULE_SET, /* tado/zone/<n>/schedule/set: the week in schedule.h's text form */
     HA_ZONE_WINDOW_SET,   /* tado/zone/<n>/window/set: "open", "closed" (a window sensor) or "reset" (a person) */
-    HA_ZONE_SOURCE_SET,   /* tado/zone/<n>/source/set: "schedule.<id>" (Home Assistant edits its week) or "none" */
+    HA_ZONE_SOURCE_SET,   /* tado/zone/<n>/source/set: the name of what sends its week (install_source_ok), or "none" */
 };
 enum ha_zone_command ha_zone_command(const char *topic, unsigned *zone);
 /* What Home Assistant sends a valve: tado/device/<serial>/lock/set, "ON" or

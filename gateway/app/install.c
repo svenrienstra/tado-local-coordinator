@@ -5,30 +5,50 @@
 #include "bytes.h"
 #include "ha.h"
 
-bool install_name_ok(const char *name, size_t len)
+/* The length of the UTF-8 character at s (n bytes left), 0 for none valid:
+ * no overlong forms, surrogates, or code points past U+10FFFF. */
+static size_t utf8_char(const unsigned char *s, size_t n)
 {
-    if (len < 1 || len > INSTALL_NAME_MAX)
+    if (s[0] < 0x80)
+        return 1;
+    size_t k = s[0] >= 0xc2 && s[0] <= 0xdf ? 2 : s[0] >= 0xe0 && s[0] <= 0xef ? 3 : s[0] >= 0xf0 && s[0] <= 0xf4 ? 4 : 0;
+    if (k == 0 || k > n)
+        return 0;
+    unsigned char lo = s[0] == 0xe0 ? 0xa0 : s[0] == 0xf0 ? 0x90 : 0x80;
+    unsigned char hi = s[0] == 0xed ? 0x9f : s[0] == 0xf4 ? 0x8f : 0xbf;
+    if (s[1] < lo || s[1] > hi)
+        return 0;
+    for (size_t i = 2; i < k; i++)
+        if (s[i] < 0x80 || s[i] > 0xbf)
+            return 0;
+    return k;
+}
+
+/* 1 to max bytes of UTF-8 that go into JSON and MQTT payloads as they are. */
+static bool text_ok(const char *text, size_t len, size_t max)
+{
+    if (len < 1 || len > max)
         return false;
-    for (size_t i = 0; i < len; i++) {
-        unsigned char c = (unsigned char)name[i];
-        if (c < 0x20 || c == 0x7f || c == '"' || c == '\\')
+    const unsigned char *s = (const unsigned char *)text;
+    for (size_t i = 0; i < len;) {
+        if (s[i] < 0x20 || s[i] == 0x7f || s[i] == '"' || s[i] == '\\')
             return false;
+        size_t k = utf8_char(s + i, len - i);
+        if (k == 0)
+            return false;
+        i += k;
     }
     return true;
 }
 
+bool install_name_ok(const char *name, size_t len)
+{
+    return text_ok(name, len, INSTALL_NAME_MAX);
+}
+
 bool install_source_ok(const char *source, size_t len)
 {
-    static const char prefix[] = "schedule.";
-    size_t p = sizeof prefix - 1;
-    if (len <= p || len > INSTALL_SOURCE_MAX || memcmp(source, prefix, p) != 0)
-        return false;
-    for (size_t i = p; i < len; i++) {
-        char c = source[i];
-        if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_'))
-            return false;
-    }
-    return true;
+    return text_ok(source, len, INSTALL_SOURCE_MAX);
 }
 
 /* A record: tag, length, value. */

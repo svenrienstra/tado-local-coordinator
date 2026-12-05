@@ -232,7 +232,7 @@
 </main>
 <dialog id="sched">
   <div class="sched-head"><svg><use href="#i-cal"/></svg><b id="sched-title">Schedule</b><button id="sched-close" title="Close">✕</button></div>
-  <div class="hint" id="sched-source" hidden><span id="sched-source-text"></span> <button id="sched-unlink">Stop managing from HA</button></div>
+  <div class="hint" id="sched-source" hidden><span id="sched-source-text"></span> <button id="sched-unlink">Edit it here instead</button></div>
   <div class="hint">Each day starts at 00:00; up to <span id="sched-blocks"></span> blocks a day, each heats to its temperature until the next one. Empty temperature: off. In Auto the room follows this week; a change on the device or here holds until the next block.</div>
   <div class="sched-body" id="sched-days"></div>
   <div class="error" id="sched-error" style="padding: 0 16px"></div>
@@ -412,7 +412,7 @@ function roomTile(r) {
     const v = prompt("Temperature while away, in °C (empty: off)", r.away_setpoint ? String(r.away_setpoint / 100) : "");
     if (v !== null) act(`api/rooms/${r.zone}`, { away_setpoint: v.trim() === "" ? "off" : v.trim().replace(",", ".") });
   };
-  const sched = el("button", { title: r.source ? `Schedule, from Home Assistant (${r.source})` : "Schedule" }, icon("cal"));
+  const sched = el("button", { title: r.source ? `Schedule, from ${r.source}` : "Schedule" }, icon("cal"));
   sched.onclick = () => openSchedule(r);
   const tune = el("button", { title: "Tuning: controller and open window" }, icon("tune"));
   tune.onclick = () => openOptions(r);
@@ -502,7 +502,7 @@ function deviceCard(d) {
 /* --- the week editor ---------------------------------------------------- */
 /* The week in the gateway's text form: "00:00=17,06:30=21;..." Monday first. */
 const DAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
-let editing = null; /* {zone, locked, days: [[{t: "HH:MM", v: "21" | ""}]]}; locked: its week comes from Home Assistant */
+let editing = null; /* {zone, locked, days: [[{t: "HH:MM", v: "21" | ""}]]}; locked: its week comes from its source over MQTT */
 
 function parseWeek(text) {
   return text.split(";").map((day) => day.split(",").map((b) => {
@@ -591,8 +591,8 @@ async function openSchedule(r) {
   $("sched-error").textContent = "";
   $("sched-blocks").textContent = state.day_blocks;
   $("sched-source").hidden = !editing.locked;
-  $("sched-source-text").textContent = `🔒 This week comes from Home Assistant (${r.source}): edit it there. ` +
-    "To edit it here, stop managing it from Home Assistant, and turn off its sync automation there too, or it takes the week back at its next run.";
+  $("sched-source-text").textContent = `🔒 This week comes from ${r.source}: edit it there. ` +
+    "To edit it here instead, also stop it sending the week, or it takes the week back the next time it does.";
   $("sched-copy").hidden = $("sched-save").hidden = editing.locked;
   drawDays();
   $("sched").showModal();

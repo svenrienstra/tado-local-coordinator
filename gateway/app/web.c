@@ -310,7 +310,7 @@ static int rooms(struct gateway *g, bool get, const char *rest, const char *body
             return answer(o, 200, NULL);
         }
         if (r->source[0])
-            return answer(o, 409, "its week comes from Home Assistant: stop that first");
+            return answer(o, 409, "its week comes from elsewhere (source): set source=none first");
         struct schedule sched;
         if (web_form(body, len, "schedule", text, sizeof text) != WEB_FIELD_OK ||
             !schedule_parse(text, strlen(text), &sched))
@@ -322,11 +322,11 @@ static int rooms(struct gateway *g, bool get, const char *rest, const char *body
     if (strcmp(rest, "/options") == 0)
         return room_options(g, r, get, body, len, o);
     if (strcmp(rest, "/source") == 0 && !get) {
-        /* source=none: its week is edited here again (or a schedule.<id>). */
+        /* source=none: its week is edited here again (or the name of its sender). */
         char v[INSTALL_SOURCE_MAX + 1];
         if (web_form(body, len, "source", v, sizeof v) != WEB_FIELD_OK ||
             !gateway_set_room_source(g, r->zone, v, strlen(v)))
-            return answer(o, 400, "source: none or schedule.<id>");
+            return answer(o, 400, "source: none, or a name of up to " STR(INSTALL_SOURCE_MAX) " bytes without quotes or backslashes");
         return ok(o);
     }
     if (strcmp(rest, "/window") == 0 && !get) {

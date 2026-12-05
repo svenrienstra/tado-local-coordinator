@@ -724,63 +724,35 @@ rooms that heat only while the boiler runs (3.8).
     room has a Window binary sensor and a Close window button. To see on the
     plant: cold air on the valve head (a drop of 0.3 C within a few
     reports), its `PUT ow`, the write, and the valve closing.
-- **The week from Home Assistant (plan, 2026-12-04).** Edit a room's week
-  in Home Assistant's own Schedule helper; the gateway stays the one that
-  runs it (offline, and in the devices' copy), so Home Assistant only
-  replaces the week, as the page's editor does.
-  - **Source:** one Schedule helper per room. Each block carries its
-    temperature as Additional data (`temperature: 21`). `schedule.get_schedule`
-    (in our HA 2026.11) returns each day's ranges with their `data`.
-  - **Gaps:** a time with no block heats to the room's "between blocks"
-    temperature, set once in the sync (default off). So `06:30-08:30 21,
-    17:00-22:30 21` with 17 between becomes `00:00=17,06:30=21,08:30=17,
-    17:00=21,22:30=17`. A block without a temperature is refused, as is
-    one that overlaps another.
-  - **Sync:** a blueprint, one automation per room. It is triggered by Home
-    Assistant starting, by the helper changing, and once an hour as a
-    catch-up, since editing a helper may fire no event an automation sees.
-    That last point is to be checked. It renders the text form and always
-    publishes it to `tado/zone/<n>/schedule/set`; an unchanged week costs
-    nothing (`gateway_set_schedule` returns early on an equal one: no flash
-    write, no `POST d/sched`). It confirms with a `wait_for_trigger` on the
-    gateway's `tado/zone/<n>/schedule` (an automation cannot read a retained
-    topic on demand, and a week is longer than an entity state's 255
-    characters). A refusal (too many blocks, a missing temperature) sends
-    nothing and raises a persistent notification. No custom component is
-    needed: this is all MQTT and templates.
-  - **Who owns the week:** Home Assistant, while a room is linked. The
-    blueprint says so with a plain command, `tado/zone/<n>/source/set`
-    (`schedule.<id>` or empty; the gateway takes no retained command and
-    subscribes to `tado/zone/+/+/set`), which the gateway keeps in flash and
-    publishes retained in the room's state. The setup page then shows the
-    week read-only, with "Stop managing from HA". Without that, an edit on
-    the page would be overwritten silently at the next sync.
-  - **Limit:** the gateway held 6 blocks a day. With gaps, that is two
-    ranges a day (three when one touches midnight). The devices take up to
-    255 bytes a day program (freedo PROTOCOL.md), about 20 blocks, so raise
-    `SCHEDULE_DAY_BLOCKS` to 12. That costs flash and the text form's
-    length (`SCHEDULE_TEXT_MAX`, `WEB_MAX_BODY`), both still small.
-  - **Steps:**
-    1. Raise the day blocks to 12. Built (2026-12-04).
-    2. Add the source topic and the page's read-only week. Built
-       (2026-12-04): `source/set` takes `schedule.<id>` or `none` (an empty
-       command is dropped), kept in flash with the room, shown in
-       `/api/state`; the gateway publishes no source topic, nothing needs
-       it. A page `POST .../schedule` answers 409 while it is set. The
-       echo now also comes for an unchanged week, else the hourly run
-       would never be confirmed.
-    3. Write the blueprint (built, `homeassistant/blueprints/`; its week
-       template checked in Home Assistant's template engine) and a test
-       helper on the plant (to do, with the user's go-ahead).
-    4. Check what event a helper edit fires.
-    5. Document it (gateway/README.md).
-    6. Still to see on the plant: a device reading a week of several Block2
-       blocks to the end (12 blocks on seven different days is about 870
-       bytes; so far only a 128-byte week was seen).
-  - **Not chosen:**
-    - A custom Lovelace card that edits the gateway's week. That means a JS
-      resource to ship, and HA's own helper editor exists already.
-    - Two-way sync. It loops, and needs an owner anyway.
+- **The week from Home Assistant: tried, then dropped (2026-12-04/05).** A
+  blueprint turned a Schedule helper (temperatures as each block's
+  Additional data) into the gateway's text form and sent it per room. It
+  worked on the plant (Bedroom): the gateway took a 12-block week and echoed
+  it 2 s after the send. Two things learned:
+  - A helper edit fires `state_changed` only when it moves the helper's next
+    event; another day's edit only reports the same state
+    (`state_reported`), which an event trigger may not listen to. So such an
+    edit waited for an hourly catch-up.
+  - A device is given a room's week only in Auto; a room that is off or
+    away gets one block all week, so its devices re-read nothing when the
+    week changes.
+  The helper's editor was not liked, so the setup page shows in Home
+  Assistant instead (an app with ingress, below). Kept from it: 12 blocks a
+  day, the echo of every `schedule/set` (also an unchanged week), and the
+  week's source (`source/set`, now any name), which makes the page's editor
+  read-only for whatever sends the week over MQTT.
+  - Still to see on the plant: a device reading a week of several Block2
+    blocks to the end (12 blocks on seven different days is about 870
+    bytes; so far only a 128-byte week was seen). It needs a room in Auto.
+- **The setup page in Home Assistant (2026-12-05).** `homeassistant/
+  tado_gateway` is an app (`repository.yaml` makes this repository its
+  store): nginx on the ingress port, so the page shows as a sidebar panel
+  behind Home Assistant's login and remote access, the gateway itself not
+  exposed. It adds the gateway's login, passes on only the headers the
+  gateway reads (its server takes 1 KB of them), and the page calls its API
+  by relative paths so it works under the ingress prefix. freedo moved to
+  `.reference/`, since the app store lists every app in a repository's
+  submodules but skips dot folders.
 - **Schedules in the gateway: built (2026-12-02), run on hardware.** The
   gateway is the scheduler (Auto mode on the room's climate entity), so a
   room keeps its program without Home Assistant; the week editor is on the

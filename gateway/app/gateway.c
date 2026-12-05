@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <time.h>
 
 #include "bytes.h"
@@ -1201,7 +1202,11 @@ bool gateway_set_room_options(struct gateway *g, uint8_t zone, const struct tado
 bool gateway_set_room_source(struct gateway *g, uint8_t zone, const char *source, size_t len)
 {
     struct gateway_room *r = gateway_room(g, zone);
-    bool none = payload_is(source, len, "none");
+    while (len && source[0] == ' ')
+        source++, len--;
+    while (len && source[len - 1] == ' ')
+        len--;
+    bool none = len == 4 && strncasecmp(source, "none", 4) == 0;
     if (!r || (!none && !install_source_ok(source, len)))
         return false;
     if (none)
@@ -1212,7 +1217,7 @@ bool gateway_set_room_source(struct gateway *g, uint8_t zone, const char *source
     r->source[len] = '\0';
     save_soon(g);
     if (len)
-        notice(g, "room %s: its week comes from Home Assistant (%s)", r->name, r->source);
+        notice(g, "room %s: its week comes from %s", r->name, r->source);
     else
         notice(g, "room %s: its week is edited here again", r->name);
     return true;

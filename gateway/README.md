@@ -136,6 +136,12 @@ instead), as erasing it would lose the key.
 `CONFIG_TADO_WEB_PASSWORD`; with no password set the page refuses everyone.
 No TLS (`../docs/PLAN.md` 3.3).
 
+**In Home Assistant.** The app in `../homeassistant/tado_gateway` shows the
+page as a sidebar panel, behind Home Assistant's login and remote access, so
+the gateway itself need not be exposed. Add this repository in Settings →
+Apps → App store → ⋮ → Repositories, install "tado gateway", and set the
+gateway's IP address and login in its configuration (`DOCS.md` there).
+
 As in the tado app, a device is paired first and then put in a room:
 
 1. **Add device** opens a 120 s pair window: long-press the device's button
@@ -193,21 +199,15 @@ the rest, written only when one changes. Firmware older than 12 blocks a day
 reads a saved week with more blocks as none, and gives that room one block
 all week.
 
-**The week from Home Assistant.** A room's week can be edited in a Home
-Assistant Schedule helper instead, with
-[`homeassistant/blueprints/automation/tado_week_from_schedule.yaml`](../homeassistant/blueprints/automation/tado_week_from_schedule.yaml):
-one automation per room, with the helper, the room's climate entity and a
-between-blocks temperature (5-25 C, or 0: off). Each helper block needs
-`temperature: 21` (or `off`) as its Additional data. The automation runs
-when Home Assistant starts, when the helper changes, and hourly; it turns the
-helper into the text form, sends `tado/zone/<n>/source/set` with the
-helper's id and then the week, and waits for the echo. A block without a
-temperature, one outside 5-25 C, or a day of more than 12 changes sends
-nothing and raises a notification, as does a week the gateway does not echo
-within 30 s. While a room has a source, the page's week editor is read-only
-(and `POST .../schedule` answers 409); "Stop managing from HA" there, or
-`source/set none`, ends it. Turn the automation off too, or it takes the
-room back at its next run.
+**A week from elsewhere.** Something else can own a room's week, say a
+script or an automation that sends it over MQTT. It names itself with
+`tado/zone/<n>/source/set` (any name up to 63 bytes, like `Home Assistant`,
+without quotes or backslashes; `none` ends it), which the gateway keeps in
+flash and shows in `/api/state`. While a room has a source, the page's week
+editor is read-only and says where the week comes from (`POST .../schedule`
+answers 409); "Edit it here instead" there sets `none`. The source's own
+`schedule/set` still comes in, so stop it sending too, or it takes the week
+back the next time it does.
 
 The devices hold a copy for when the gateway is down: after 25 minutes
 without it they run the week on their own, on the home's offset from UTC,
