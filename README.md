@@ -109,13 +109,60 @@ reset the device and pair it again in the tado app.
 
 ## Hardware
 
-- A **CC1312R1** board (a third-party "CC1310 DK V1.3" board carries one; any
-  CC1312R1 with UART0 on DIO2/DIO3 will do) and an antenna for 868 MHz.
-- An **ESP32-S3** board with 16 MB flash and PSRAM (ESP32-S3-DevKitC-1,
-  WROOM-1 N16R8).
-- Five wires between them: the UART's two, the CC1312's reset, its bootloader
-  pin and ground; each board on its own USB power. See
+### What it runs on
+
+- **The radio: a TI CC1312R.** Lokado's radio firmware runs on the chip
+  itself (an Arm Cortex-M4F next to the sub-GHz radio), built against TI's
+  CC13x2 driver library. Tested on a CC1312R1F3 on a third-party "CC1310 DK
+  V1.3" board (the silkscreen is wrong; the chip is a CC1312). The easiest
+  board to buy is TI's own **LAUNCHXL-CC1312R1** LaunchPad, made for
+  868/915 MHz, with a debugger on board, so no separate probe is needed to
+  flash it. It is sold by the usual distributors; check their stock, as
+  lead times vary. On a LaunchPad the UART pins (DIO2/DIO3) also run to the
+  debugger's serial port through jumpers: take those off when the ESP32 is
+  wired to them.
+- **The gateway: an ESP32-S3** with 16 MB flash and PSRAM (ESP32-S3-DevKitC-1,
+  WROOM-1 N16R8). Another ESP32-S3 board with room for two app slots should
+  do, with its pins set in `gateway/esp/main/Kconfig.projbuild`.
+- **An 868 MHz antenna** on the radio board.
+- **Five wires** between the two: the UART's two, the CC1312's reset, its
+  bootloader pin and ground; each board on its own USB power. See
   [`docs/WIRING.md`](docs/WIRING.md).
+
+### Other chips that should work
+
+These are close relatives of the CC1312R, with the same radio core and the
+same TI software family. None has been tried with Lokado yet; the work is
+mostly in the build and the board's pins, not in the protocol.
+
+| Chip (example board) | What would change |
+|---|---|
+| **CC1312R7** (LP-CC1312R7), or the **CC1312PSIP** module (LP-EM-CC1312PSIP) | the "x7" generation: more memory, pin-compatible with the CC1312R; built against the CC13x2x7 driver library and radio patches |
+| **CC1352R** (LAUNCHXL-CC1352R1) | sub-GHz and 2.4 GHz in one chip; the same driver library. Its package differs, so the UART, reset and bootloader pins move: check its ROM bootloader pins in TI's SWRA466 |
+| **CC1352P / CC1352P7** (LAUNCHXL-CC1352P1 or -P-2, LP-CC1352P7-1; the "-4" boards are for 433 MHz) | as the CC1352R, plus a +20 dBm amplifier with its own output table. At 868 MHz most of Europe allows 25 mW (14 dBm), so it would stay on the normal output |
+| **CC1310** | the generation before: the same idea, but an older radio interface and far less RAM, so more porting |
+
+Modules carrying a CC1312R for 868 MHz exist too (for example Radiocontrolli's
+RC-CC1312R-868-H), for those who want to build their own board.
+
+### Why not a CC1101
+
+freedo runs these devices with a **CC1101**, so it can certainly talk to them.
+It just does not fit how Lokado is built:
+
+- **A CC1101 is a radio and nothing more.** It has no processor of its own, so
+  it cannot run Lokado's radio firmware. Everything that firmware does (timing
+  each wake-up train to a device's listening moment, answering within
+  milliseconds, sealing and opening every frame with AES-CCM*, keeping the
+  devices served on its own) would have to move to the ESP32, as freedo does.
+- **It has no hardware for the timing or the encryption.** The CC1312 stamps
+  each received frame with its radio timer and starts each transmission at
+  an exact radio-timer moment, and it has an AES engine. With a CC1101 the
+  host has to keep that timing over SPI, and do the encryption in software.
+- **Lokado's point is that split.** All real-time work sits on a chip built for
+  it, so the ESP32 can restart, update or crash while the devices stay
+  served. With a CC1101 that guarantee is gone, and what is left is freedo's
+  design, which freedo already does well.
 
 ## Getting started
 
