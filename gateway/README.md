@@ -252,10 +252,14 @@ it: also ends what a valve detected), and the same words as `state=` on
 `POST /api/rooms/<n>/window`. Each room has a **Window** binary sensor and a
 **Close window** button; the tile shows "Window open", click it to close.
 
-**Tuning** (the sliders button) sets a room's controller gains, Kp, Ki and
-Kd (1000/500/1500 by default; Kp 100-5000, Ki 0-2000, Kd 0-7500, our own
-bounds since the valve takes any value), and its open-window detection and
-time (5-60 minutes), also `GET`/`POST /api/rooms/<n>/options`. Nothing is
+**Room settings** (the sliders button) set a room's heating response and its
+open-window detection and time (5-60 minutes), also `GET`/`POST
+/api/rooms/<n>/options`. The response is a preset of the controller gains Kp,
+Ki and Kd: Standard is tado's 1000/500/1500, Gentle 600/300/900 and Strong
+1500/750/2250 (steps from tado's, not yet tried on the plant). With
+**Controller tuning** shown (Settings, Advanced; kept in the browser) the
+gains can be typed as well (Kp 100-5000, Ki 0-2000, Kd 0-7500, our own bounds
+since the valve takes any value); a room with gains of its own shows Custom. Nothing is
 written to the valves: the room's zone document changes, and they take it at
 their next config read, within the hour, resetting their controller then. A
 valve that has not read a new window time yet still runs its old one; the

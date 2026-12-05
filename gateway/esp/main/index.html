@@ -158,6 +158,9 @@
   dialog input[type=number] { width: 100px; }
   .opts .why { color: var(--muted); font-size: 12.5px; }
   .opts h3 { grid-column: 1 / -1; margin: 6px 0 0; font-size: 14px; }
+  .opts .presence, .opts #why-preset { grid-column: 1 / -1; justify-self: start; }
+  .opts [hidden], .presence button[hidden] { display: none; }
+  .setting input[type=checkbox] { width: auto; }
   @media (max-width: 520px) { .day { grid-template-columns: 1fr; } .timeline, .blocks { grid-column: 1; } .day .name { padding-top: 0; } }
   #ask { width: min(420px, calc(100vw - 24px)); }
   .ask-body { display: grid; gap: 12px; padding: 14px 16px 4px; }
@@ -248,6 +251,13 @@
     <input id="flow-limit" type="number" min="0" max="75" step="1" required>
     <button type="submit">Save</button>
   </form>
+  <div class="device setting">
+    <div class="who">
+      <b>Controller tuning</b>
+      <span>Shows a room's controller gains (Kp, Ki, Kd) in its settings, next to the Gentle, Standard and Strong presets. Remembered in this browser.</span>
+    </div>
+    <label><input id="show-gains" type="checkbox"> Show</label>
+  </div>
   <form class="device setting" id="firmware-form">
     <div class="who">
       <b>Firmware</b>
@@ -274,13 +284,15 @@
   </div>
 </dialog>
 <dialog id="opts">
-  <div class="sched-head"><svg><use href="#i-tune"/></svg><b id="opts-title">Tuning</b><button id="opts-close" title="Close">✕</button></div>
+  <div class="sched-head"><svg><use href="#i-tune"/></svg><b id="opts-title">Room settings</b><button id="opts-close" title="Close">✕</button></div>
   <div class="hint">The room's valves take a change at their next config read, within the hour, and restart their controller then. Nothing is written to them now.</div>
   <div class="opts">
-    <h3>Controller</h3>
-    <label for="opt-kp">Kp</label><input id="opt-kp" type="number" step="1"><span class="why" id="why-kp">How hard it heats per degree below the target.</span>
-    <label for="opt-ki">Ki</label><input id="opt-ki" type="number" step="1"><span class="why" id="why-ki">How fast a lasting gap builds up more heat.</span>
-    <label for="opt-kd">Kd</label><input id="opt-kd" type="number" step="1"><span class="why" id="why-kd">How much it eases off while the room warms up.</span>
+    <h3>Heating response</h3>
+    <div class="presence" id="opt-presets"><button type="button" data-preset="gentle">Gentle</button><button type="button" data-preset="standard">Standard</button><button type="button" data-preset="strong">Strong</button><button type="button" data-preset="custom">Custom</button></div>
+    <span class="why" id="why-preset"></span>
+    <label class="gain" for="opt-kp">Kp</label><input class="gain" id="opt-kp" type="number" step="1"><span class="why gain" id="why-kp">How hard it heats per degree below the target.</span>
+    <label class="gain" for="opt-ki">Ki</label><input class="gain" id="opt-ki" type="number" step="1"><span class="why gain" id="why-ki">How fast a lasting gap builds up more heat.</span>
+    <label class="gain" for="opt-kd">Kd</label><input class="gain" id="opt-kd" type="number" step="1"><span class="why gain" id="why-kd">How much it eases off while the room warms up.</span>
     <h3>Open window</h3>
     <label for="opt-window">Detection</label><input id="opt-window" type="checkbox"><span class="why">A valve that sees the air cool fast stops heating the room.</span>
     <label for="opt-minutes">Minutes</label><input id="opt-minutes" type="number" step="1"><span class="why" id="why-minutes">How long the room stays off then.</span>
@@ -492,7 +504,7 @@ function roomTile(r) {
   };
   const sched = el("button", { title: r.source ? `Schedule, from ${r.source}` : "Schedule" }, icon("cal"));
   sched.onclick = () => openSchedule(r);
-  const tune = el("button", { title: "Tuning: controller and open window" }, icon("tune"));
+  const tune = el("button", { title: "Room settings: heating response and open window" }, icon("tune"));
   tune.onclick = () => openOptions(r);
   tile.append(el("div", { className: "tools" }, power, boost, awayTemp, sched, tune, rename, del));
 
@@ -697,12 +709,50 @@ $("sched-save").onclick = async () => {
     $("sched").close();
 };
 
-/* The room's controller gains and open-window options. */
+/* The room's controller gains and open-window options. The gains come as
+ * presets, steps from tado's own (Standard); untried on a plant, so Gentle
+ * and Strong are a guess at less overshoot or a faster warm-up. The fields
+ * show only with tuning on in Advanced; Custom shows then, or for a room
+ * whose gains are its own. */
+const PRESETS = { gentle: [600, 300, 900], standard: [1000, 500, 1500], strong: [1500, 750, 2250] };
+const PRESET_WHY = {
+  gentle: "Heats more calmly: less overshoot, slower to warm up.",
+  standard: "tado's own setting.",
+  strong: "Heats harder: warms up faster, may overshoot.",
+  custom: "Gains of its own.",
+};
+const gainFields = () => ["kp", "ki", "kd"].map((k) => $(`opt-${k}`));
+const presetOf = (v) => Object.keys(PRESETS).find((k) => PRESETS[k].every((x, i) => x === v[i])) || "custom";
+let showingGains = false, loadedGains = null; /* the room's own, to go back to */
+try { showingGains = localStorage.getItem("tado-gateway.show-gains") === "1"; } catch { /* no storage: off */ }
+function showPreset() {
+  const v = gainFields().map((f) => Number(f.value)), name = presetOf(v);
+  const ownGains = presetOf(loadedGains) === "custom";
+  for (const b of $("opt-presets").children) {
+    b.className = b.dataset.preset === name ? "on" : "";
+    b.setAttribute("aria-pressed", b.dataset.preset === name);
+    b.hidden = b.dataset.preset === "custom" && !showingGains && !ownGains;
+  }
+  $("why-preset").textContent = name === "custom" && !showingGains ? `${PRESET_WHY.custom} Kp ${v[0]}, Ki ${v[1]}, Kd ${v[2]}.` : PRESET_WHY[name];
+}
+for (const b of $("opt-presets").children) b.onclick = () => {
+  const values = PRESETS[b.dataset.preset] || (presetOf(loadedGains) === "custom" ? loadedGains : null);
+  if (values) gainFields().forEach((f, i) => { f.value = values[i]; });
+  else if (showingGains) $("opt-kp").focus(); /* Custom: type them */
+  showPreset();
+};
+for (const f of gainFields()) f.oninput = showPreset;
+$("show-gains").checked = showingGains;
+$("show-gains").onchange = () => {
+  showingGains = $("show-gains").checked;
+  try { localStorage.setItem("tado-gateway.show-gains", showingGains ? "1" : "0"); } catch { /* this page only */ }
+};
+
 let tuning = null;
 async function openOptions(r) {
   $("error").textContent = "";
   const res = await fetch(`api/rooms/${r.zone}/options`).catch((e) => e);
-  if (res instanceof Error || !res.ok) { $("error").textContent = "Could not read the room's tuning"; return; }
+  if (res instanceof Error || !res.ok) { $("error").textContent = "Could not read the room's settings"; return; }
   const o = await res.json();
   tuning = r.zone;
   const lim = o.limits;
@@ -716,7 +766,10 @@ async function openOptions(r) {
   $("opt-minutes").value = o.window_minutes;
   $("opt-window").checked = o.window;
   $("opt-minutes").disabled = !o.window;
-  $("opts-title").textContent = `Tuning · ${r.name}${o.default_gains ? "" : " (own gains)"}`;
+  loadedGains = [o.kp, o.ki, o.kd];
+  for (const e of document.querySelectorAll("#opts .gain")) e.hidden = !showingGains;
+  showPreset();
+  $("opts-title").textContent = `Room settings · ${r.name}`;
   $("opts-error").textContent = "";
   $("opts").showModal();
 }
