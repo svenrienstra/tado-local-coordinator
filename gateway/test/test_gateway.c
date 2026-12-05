@@ -1812,6 +1812,14 @@ static void a_rooms_temperature_from_a_zigbee2mqtt_topic(void)
     gateway_command(&gw, "zigbee2mqtt/Living sensor/availability", "offline", 7, false);
     CHECK(r->has_sent_temp && r->sent_temp == 2000);
 
+    /* Zigbee2MQTT's sensors, from a scan of its device list, offered as topics. */
+    struct z2m_scan scan;
+    z2m_scan_start(&scan);
+    static const char LIST[] = "[{\"friendly_name\":\"Badkamer\",\"definition\":{\"exposes\":[{\"property\":\"temperature\"}]}}]";
+    z2m_scan_feed(&scan, LIST, sizeof LIST - 1);
+    gateway_set_sensors(&gw, &scan);
+    CHECK(web("GET", "/api/sensors", "", out, sizeof out) == 200 && strcmp(out, "{\"topics\":[\"zigbee2mqtt/Badkamer\"],\"more\":false}") == 0);
+
     /* The topic kept in flash, its reading not; clearing it forgets both. */
     run_past_save();
     restart_from_flash();

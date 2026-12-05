@@ -495,6 +495,14 @@ int web_handle(struct gateway *g, const char *method, const char *path, const ch
         put_state(g, &o);
         return answer(&o, 200, NULL);
     }
+    if (get && strcmp(path, "/api/sensors") == 0) {
+        /* Zigbee2MQTT's temperature sensors, as topics to offer for a room. */
+        put(&o, "{\"topics\":[");
+        for (size_t i = 0; i < g->n_sensor_topics; i++)
+            put(&o, "%s\"%s\"", i ? "," : "", g->sensor_topics[i]);
+        put(&o, "],\"more\":%s}", g->more_sensors ? "true" : "false");
+        return answer(&o, 200, NULL);
+    }
     if (strncmp(path, "/api/rooms", 10) == 0 && (get || post))
         return rooms(g, get, path + 10, body, body_len, &o);
     if (!post)

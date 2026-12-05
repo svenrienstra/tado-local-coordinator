@@ -11,6 +11,8 @@
  * ESP32 build hands each request to web_handle on the gateway's task.
  *
  *   GET  /api/state                   pair window, rooms, devices
+ *   GET  /api/sensors                 Zigbee2MQTT's temperature sensors as
+ *                                     topics: {"topics":["zigbee2mqtt/..."]}
  *   POST /api/pair                    opens a pair window
  *   POST /api/pair/close
  *   POST /api/rooms                   name=<name>: a new room

@@ -159,7 +159,12 @@
   .opts .why { color: var(--muted); font-size: 12.5px; }
   .opts h3 { grid-column: 1 / -1; margin: 6px 0 0; font-size: 14px; }
   .opts .presence, .opts #why-preset, .opts #why-measure { grid-column: 1 / -1; justify-self: start; }
-  .opts #opt-topic { width: 100%; }
+  .opts #opt-topic { grid-column: 2 / -1; width: 100%; }
+  .opts #why-topic { grid-column: 2 / -1; margin-top: -6px; }
+  .opts .topic-picks { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+  .opts .topic-picks:empty { display: none; }
+  .topic-picks button { padding: 3px 10px; border-radius: 999px; font-size: 12.5px; }
+  .topic-picks span { color: var(--muted); font-size: 12.5px; }
   .opts [hidden], .presence button[hidden] { display: none; }
   .setting input[type=checkbox] { width: auto; }
   @media (max-width: 520px) { .day { grid-template-columns: 1fr; } .timeline, .blocks { grid-column: 1; } .day .name { padding-top: 0; } }
@@ -300,7 +305,9 @@
     <h3>Temperature</h3>
     <div class="presence" id="opt-measure"><button type="button" data-by="device">Its device</button><button type="button" data-by="gateway">A sensor topic</button></div>
     <span class="why" id="why-measure"></span>
-    <label class="measure" for="opt-topic">Topic</label><input class="measure" id="opt-topic" type="text" maxlength="63" spellcheck="false" placeholder="zigbee2mqtt/Living room sensor"><span class="why measure" id="why-topic">Its JSON "temperature" is read, or a plain number.</span>
+    <label class="measure" for="opt-topic">Topic</label><input class="measure" id="opt-topic" type="text" maxlength="63" spellcheck="false" placeholder="zigbee2mqtt/Living room sensor" list="topic-list"><span class="why measure" id="why-topic">Its JSON "temperature" is read, or a plain number.</span>
+    <datalist id="topic-list"></datalist>
+    <div class="measure topic-picks" id="topic-picks"></div>
   </div>
   <div class="error" id="opts-error" style="padding: 0 16px"></div>
   <div class="sched-foot">
@@ -762,6 +769,7 @@ async function openOptions(r) {
   tuning = r.zone;
   measuring = { by: r.measured_by === "gateway" ? "gateway" : "device", topic: r.measure_topic || "" };
   $("opt-topic").value = measuring.topic;
+  showSensorTopics();
   $("opt-measure").hidden = r.zone > 99; /* the thermostat cannot reach z100 and up */
   showMeasure(measuring.by);
   const lim = o.limits;
@@ -805,6 +813,26 @@ function showMeasure(by) {
     : "Its own device's temperature, as tado measures it.";
 }
 for (const b of $("opt-measure").children) b.onclick = () => showMeasure(b.dataset.by);
+
+/* Zigbee2MQTT's temperature sensors, from its device list on the default
+ * base topic, as topics to pick; none when the broker has no Zigbee2MQTT. */
+async function showSensorTopics() {
+  $("topic-list").replaceChildren();
+  $("topic-picks").replaceChildren();
+  let list = { topics: [] };
+  try {
+    const res = await fetch("api/sensors");
+    if (res.ok) list = await res.json();
+  } catch { /* none to offer */ }
+  const topics = Array.isArray(list.topics) ? list.topics : [];
+  $("topic-list").replaceChildren(...topics.map((t) => el("option", { value: t })));
+  $("topic-picks").replaceChildren(...(topics.length ? [el("span", { textContent: "In Zigbee2MQTT:" })] : []),
+    ...topics.map((t) => {
+      const b = el("button", { type: "button", textContent: t.slice(t.indexOf("/") + 1) });
+      b.onclick = () => { $("opt-topic").value = t; };
+      return b;
+    }), ...(list.more ? [el("span", { textContent: "and more: type its topic" })] : []));
+}
 function measureChoice() { return $("opt-measure").querySelector(".on").dataset.by; }
 
 $("opts-save").onclick = async () => {

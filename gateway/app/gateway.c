@@ -1361,6 +1361,15 @@ bool gateway_set_room_measure_topic(struct gateway *g, uint8_t zone, const char 
     return true;
 }
 
+void gateway_set_sensors(struct gateway *g, const struct z2m_scan *s)
+{
+    _Static_assert(sizeof Z2M_BASE "/" - 1 + Z2M_NAME_MAX == INSTALL_TOPIC_MAX, "a sensor's name fills a room's topic");
+    g->n_sensor_topics = 0;
+    g->more_sensors = s->more;
+    for (size_t i = 0; i < s->n_sensors; i++)
+        snprintf(g->sensor_topics[g->n_sensor_topics++], sizeof g->sensor_topics[0], Z2M_BASE "/%s", s->sensors[i]);
+}
+
 /* A message on a room's temperature topic, or its Zigbee2MQTT availability:
  * true when it was one. A retained reading is left out, its age unknown; a
  * retained "offline" is still true. */

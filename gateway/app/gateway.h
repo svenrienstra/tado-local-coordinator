@@ -9,6 +9,7 @@
 #include "ha.h"
 #include "install.h"
 #include "schedule.h"
+#include "z2m.h"
 #include "zonectl.h"
 #include "session.h"
 
@@ -212,6 +213,11 @@ struct gateway {
     } rooms[INSTALL_MAX_ROOMS];
     uint32_t ctl_due_ms;
     uint32_t measure_topics_gen; /* moves when a room's measure topic does: the MQTT side subscribes again */
+    /* Zigbee2MQTT's temperature sensors, as topics to offer for a room (the
+     * MQTT side scans its device list, z2m.h). */
+    char sensor_topics[Z2M_SENSORS][INSTALL_TOPIC_MAX + 1];
+    size_t n_sensor_topics;
+    bool more_sensors;
     uint32_t weeks_checked_ms;
     uint32_t sched_minute;    /* the Unix minute the schedules were last looked at */
     char timezone[INSTALL_TIMEZONE_MAX + 1]; /* POSIX TZ of the home, which schedules run in; "" for UTC */
@@ -322,6 +328,10 @@ bool gateway_room_temperature(struct gateway *g, uint8_t zone, const char *paylo
  * The MQTT side subscribes to it and its "/availability" (measure_topics_gen
  * moves). False for no such room or a bad topic. */
 bool gateway_set_room_measure_topic(struct gateway *g, uint8_t zone, const char *topic);
+
+/* The temperature sensors a scan of Zigbee2MQTT's device list found, kept
+ * as their topics ("zigbee2mqtt/<name>") for the page to offer. */
+void gateway_set_sensors(struct gateway *g, const struct z2m_scan *s);
 
 /* Starts the room's boost (GATEWAY_BOOST_SETPOINT for GATEWAY_BOOST_MS), or
  * ends it. */

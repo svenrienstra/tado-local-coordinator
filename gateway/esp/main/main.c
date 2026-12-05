@@ -299,6 +299,31 @@ struct command {
 
 static QueueHandle_t commands;
 
+/* Zigbee2MQTT's device list, scanned as it comes in pieces on the MQTT task
+ * (z2m.h); a whole one is handed to the gateway task under the lock. */
+static struct z2m_scan z2m_scanning, z2m_found;
+static bool z2m_in_list;
+static atomic_bool z2m_ready;
+static SemaphoreHandle_t z2m_lock;
+
+static void on_z2m_piece(esp_mqtt_event_handle_t ev)
+{
+    if (ev->current_data_offset == 0) /* a new message: its topic says whether it is the list */
+        z2m_in_list = ev->topic_len == (int)strlen(Z2M_DEVICES) && memcmp(ev->topic, Z2M_DEVICES, (size_t)ev->topic_len) == 0;
+    if (!z2m_in_list)
+        return;
+    if (ev->current_data_offset == 0)
+        z2m_scan_start(&z2m_scanning);
+    z2m_scan_feed(&z2m_scanning, ev->data, (size_t)ev->data_len);
+    if (ev->current_data_offset + ev->data_len >= ev->total_data_len) {
+        z2m_in_list = false;
+        xSemaphoreTake(z2m_lock, portMAX_DELAY);
+        z2m_found = z2m_scanning;
+        xSemaphoreGive(z2m_lock);
+        atomic_store(&z2m_ready, true);
+    }
+}
+
 static void on_mqtt(void *arg, esp_event_base_t base, int32_t id, void *data)
 {
     (void)arg, (void)base;
@@ -313,6 +338,7 @@ static void on_mqtt(void *arg, esp_event_base_t base, int32_t id, void *data)
         esp_mqtt_client_subscribe(mqtt, HA_ZONE_COMMANDS, 1);
         esp_mqtt_client_subscribe(mqtt, HA_DEVICE_COMMANDS, 1);
         esp_mqtt_client_subscribe(mqtt, HA_HOME_SET_TOPIC, 1);
+        esp_mqtt_client_subscribe(mqtt, Z2M_DEVICES, 0); /* retained: it comes at once */
         c.kind = COMMAND_ANNOUNCE;
         xQueueSend(commands, &c, 0);
         break;
@@ -321,6 +347,10 @@ static void on_mqtt(void *arg, esp_event_base_t base, int32_t id, void *data)
         atomic_store(&mqtt_up, false);
         break;
     case MQTT_EVENT_DATA:
+        on_z2m_piece(ev);
+        if (z2m_in_list || (ev->topic_len > 0 && (size_t)ev->topic_len == strlen(Z2M_DEVICES) &&
+                            memcmp(ev->topic, Z2M_DEVICES, (size_t)ev->topic_len) == 0))
+            break; /* the list, or a later piece of it: not a command */
         /* Whole messages only, never the first part of a longer one. */
         if (ev->topic_len <= 0 || (size_t)ev->topic_len >= sizeof c.topic || ev->data_len != ev->total_data_len ||
             ev->current_data_offset != 0 || (size_t)ev->data_len > sizeof c.payload)
@@ -715,6 +745,11 @@ static void gateway_task(void *arg)
         }
         firmware_settled();
         subscribe_measure_topics();
+        if (atomic_exchange(&z2m_ready, false)) {
+            xSemaphoreTake(z2m_lock, portMAX_DELAY);
+            gateway_set_sensors(&gw, &z2m_found);
+            xSemaphoreGive(z2m_lock);
+        }
         gateway_run(&gw, 50);
     }
 }
@@ -736,6 +771,7 @@ void app_main(void)
     }
     ESP_ERROR_CHECK(nvs_open(NVS_NAMESPACE, NVS_READWRITE, &nvs));
     commands = xQueueCreate(8, sizeof(struct command));
+    z2m_lock = xSemaphoreCreateMutex();
 
     struct gateway_identity id = {0};
     static struct install install; /* off the main task's small stack */

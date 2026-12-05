@@ -274,7 +274,10 @@ Temperature; `POST /api/rooms/<n>/measure` `topic=`), such as Zigbee2MQTT's
 `zigbee2mqtt/<sensor>`: the gateway subscribes to it and its `/availability`
 and reads the JSON's `temperature` (or a plain number), fresh for 2 hours
 (such a sensor reports when its value changes), dropped when it goes
-offline; a retained reading is left out, its age unknown. `by=gateway`
+offline; a retained reading is left out, its age unknown. The page offers
+Zigbee2MQTT's temperature sensors as topics to pick (`GET /api/sensors`):
+the gateway reads Zigbee2MQTT's device list (`zigbee2mqtt/bridge/devices`,
+on the default base topic), scanning it as it comes, since it can be 100 KB. `by=gateway`
 (zones 1-99) or `by=device` chooses who measures, kept in flash with the
 topic. The gateway runs the valve's own
 controller for every room once a minute, on the sent temperature in a room
