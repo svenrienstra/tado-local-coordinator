@@ -1,6 +1,7 @@
-# tado-coordinator
+# Lokado
 
-A clean-room, local coordinator for tado V3+ 868 MHz heating devices (radiator
+Lokado (the repository is tado-coordinator) is a clean-room, local
+coordinator for tado V3+ 868 MHz heating devices (radiator
 valves, wall thermostats, the wireless temperature sensor), built from scratch
 around a **TI CC1312R1** radio and an **ESP32-S3** gateway that speaks MQTT to
 Home Assistant. No tado cloud, no HomeKit, no key extraction.

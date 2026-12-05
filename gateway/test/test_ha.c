@@ -116,7 +116,7 @@ static void a_room_is_a_climate_entity(void)
                  "\"availability\":[{\"topic\":\"tado/gateway/status\"},{\"topic\":\"tado/zone/11/state\","
                  "\"value_template\":\"{{ 'offline' if value_json.stale | default(false) else 'online' }}\"}],"
                  "\"availability_mode\":\"all\","
-                 "\"device\":{\"identifiers\":[\"tado_zone_11\"],\"name\":\"Living\",\"manufacturer\":\"tado\"}}") == 0);
+                 "\"device\":{\"identifiers\":[\"tado_zone_11\"],\"name\":\"Living\",\"manufacturer\":\"Lokado\"}}") == 0);
     struct tado_report none = {0};
     CHECK(ha_zone_entities(&none, &(struct ha_target){0}) == 1ull << HA_ZONE_CLIMATE); /* from the start */
 

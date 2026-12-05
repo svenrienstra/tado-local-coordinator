@@ -1,6 +1,6 @@
-# Tado Gateway
+# Lokado
 
-Shows the tado local gateway's setup page in Home Assistant's sidebar, so it
+Shows the setup page of Lokado, the local gateway for tado devices, in Home Assistant's sidebar, so it
 can be used through Home Assistant's own login and remote access (and the
 companion app) without exposing the gateway itself.
 

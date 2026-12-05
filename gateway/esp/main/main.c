@@ -378,7 +378,7 @@ static void mqtt_start(void)
         .broker.address.uri = CONFIG_TADO_MQTT_URI,
         .credentials.username = CONFIG_TADO_MQTT_USERNAME,
         .credentials.authentication.password = CONFIG_TADO_MQTT_PASSWORD,
-        .credentials.client_id = "tado-gateway",
+        .credentials.client_id = "lokado",
         .buffer.size = 2048, /* a room's climate config is about 1 KB; the default is 1024 */
         .session.last_will = {.topic = HA_STATUS_TOPIC, .msg = HA_OFFLINE, .qos = 1, .retain = 1},
     };
@@ -411,7 +411,7 @@ static bool authorized(httpd_req_t *req)
         web_auth_ok(header, CONFIG_TADO_WEB_USERNAME, CONFIG_TADO_WEB_PASSWORD))
         return true;
     httpd_resp_set_status(req, "401 Unauthorized");
-    httpd_resp_set_hdr(req, "WWW-Authenticate", "Basic realm=\"tado gateway\"");
+    httpd_resp_set_hdr(req, "WWW-Authenticate", "Basic realm=\"Lokado\"");
     httpd_resp_sendstr(req, "");
     return false;
 }

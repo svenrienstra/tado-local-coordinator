@@ -1,4 +1,4 @@
-menu "tado gateway"
+menu "Lokado gateway"
 
     config TADO_WIFI_SSID
         string "WiFi SSID"

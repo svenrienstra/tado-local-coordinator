@@ -597,8 +597,8 @@ bool ha_away_discovery(char *topic, size_t tcap, char *payload, size_t pcap)
             "\"state_topic\":\"" HA_HOME_STATE_TOPIC "\",\"command_topic\":\"" HA_HOME_SET_TOPIC "\","
             "\"payload_on\":\"" HA_AWAY "\",\"payload_off\":\"" HA_HOME "\",\"state_on\":\"" HA_AWAY "\","
             "\"state_off\":\"" HA_HOME "\",\"availability_topic\":\"" HA_STATUS_TOPIC "\","
-            "\"device\":{\"identifiers\":[\"tado_gateway\"],\"name\":\"tado gateway\","
-            "\"manufacturer\":\"tado-coordinator\"}}");
+            "\"device\":{\"identifiers\":[\"tado_gateway\"],\"name\":\"Lokado\","
+            "\"manufacturer\":\"Lokado\"}}");
     return done(&t) && done(&p);
 }
 
@@ -696,7 +696,7 @@ bool ha_zone_discovery(char *topic, size_t tcap, char *payload, size_t pcap, uns
     char uid[24], state[32], device[160];
     snprintf(uid, sizeof uid, "tado_zone_%u", zone);
     ha_zone_state_topic(state, sizeof state, zone);
-    int n = snprintf(device, sizeof device, "{\"identifiers\":[\"%s\"],\"name\":\"%s\",\"manufacturer\":\"tado\"}",
+    int n = snprintf(device, sizeof device, "{\"identifiers\":[\"%s\"],\"name\":\"%s\",\"manufacturer\":\"Lokado\"}", /* a room: ours, not a tado product */
                      uid, name);
     if (n < 0 || (size_t)n >= sizeof device)
         return false;

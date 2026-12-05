@@ -1,5 +1,5 @@
 # Home Assistant app repository: homeassistant/tado_gateway (Settings → Apps →
 # App store → ⋮ → Repositories, then this repository's URL). freedo, a git
 # submodule with apps of its own, sits in .reference/ so the store skips it.
-name: tado local coordinator
+name: Lokado
 url: https://github.com/svenrienstra/tado-local-coordinator

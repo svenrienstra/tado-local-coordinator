@@ -1,7 +1,7 @@
-name: Tado Gateway
-version: "0.1.1"
+name: Lokado
+version: "0.2.0"
 slug: tado_gateway
-description: The tado local gateway's setup page in Home Assistant's sidebar, without exposing the gateway.
+description: Lokado's setup page in Home Assistant's sidebar, without exposing the gateway.
 url: https://github.com/svenrienstra/tado-local-coordinator
 arch:
   - aarch64
