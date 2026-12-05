@@ -139,10 +139,19 @@
   .sched-foot .spacer { flex: 1; }
   .hint { color: var(--muted); font-size: 12.5px; padding: 2px 16px 0; }
   .opts { display: grid; grid-template-columns: auto 110px 1fr; gap: 10px 12px; align-items: center; padding: 14px 16px 6px; }
-  .opts input[type=number] { width: 100px; }
+  dialog input[type=number] { width: 100px; }
   .opts .why { color: var(--muted); font-size: 12.5px; }
   .opts h3 { grid-column: 1 / -1; margin: 6px 0 0; font-size: 14px; }
   @media (max-width: 520px) { .day { grid-template-columns: 1fr; } .timeline, .blocks { grid-column: 1; } .day .name { padding-top: 0; } }
+  #ask { width: min(420px, calc(100vw - 24px)); }
+  .ask-body { display: grid; gap: 12px; padding: 14px 16px 4px; }
+  .ask-body p { margin: 0; color: var(--muted); font-size: 13.5px; }
+  .ask-body p:empty { display: none; }
+  #ask-fields { display: grid; gap: 10px; }
+  .ask-body label { display: flex; align-items: center; gap: 10px; }
+  .ask-body input[type=text] { flex: 1; }
+  .ask-body .error { margin-top: 0; }
+  button.danger { background: var(--warn); border-color: var(--warn); color: #fff; font-weight: 600; }
   .error { color: var(--warn); font-size: 13.5px; margin-top: 8px; }
   .error:empty { display: none; }
 </style>
@@ -160,7 +169,6 @@
   <symbol id="i-chip" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"/></symbol>
   <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
   <symbol id="i-bolt" viewBox="0 0 24 24"><path d="M13 2L4 14h7l-1 8 9-12h-7z"/></symbol>
-  <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z"/></symbol>
   <symbol id="i-power" viewBox="0 0 24 24"><path d="M12 3v9"/><path d="M6.3 6.3a8 8 0 1 0 11.4 0"/></symbol>
   <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></symbol>
   <symbol id="i-cal" viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="15" rx="2"/><path d="M4 10h16M9 3v4M15 3v4"/></symbol>
@@ -265,6 +273,13 @@
     <button class="primary" id="opts-save">Save</button>
   </div>
 </dialog>
+<dialog id="ask">
+  <form id="ask-form">
+    <div class="sched-head"><svg><use id="ask-icon" href="#i-edit"/></svg><b id="ask-title"></b><button type="button" id="ask-close" title="Close">✕</button></div>
+    <div class="ask-body"><p id="ask-text"></p><div id="ask-fields"></div><div class="error" id="ask-error"></div></div>
+    <div class="sched-foot"><span class="spacer"></span><button type="button" id="ask-cancel">Cancel</button><button class="primary" id="ask-ok">Save</button></div>
+  </form>
+</dialog>
 <script>
 "use strict";
 const $ = (id) => document.getElementById(id);
@@ -307,6 +322,33 @@ async function act(path, fields, error = $("error")) {
   return !(r instanceof Error) && r.ok;
 }
 
+/* The page's own dialog instead of prompt() and confirm(): a title, a line of
+ * text and the fields; submit(error) does the change (act() into error) and
+ * closes it when that worked. */
+function ask({ icon: name, title, text = "", fields = [], ok = "Save", danger = false, submit }) {
+  $("ask-icon").setAttribute("href", `#i-${name}`);
+  $("ask-title").textContent = title;
+  $("ask-text").textContent = text;
+  $("ask-fields").replaceChildren(...fields);
+  const error = el("div", { className: "error", id: "ask-error" }); /* this dialog's own: a late answer finds it detached */
+  $("ask-error").replaceWith(error);
+  $("ask-ok").textContent = ok;
+  $("ask-ok").className = danger ? "danger" : "primary";
+  $("ask-ok").disabled = false;
+  $("ask-form").onsubmit = async (e) => {
+    e.preventDefault();
+    $("ask-ok").disabled = true; /* one change at a time */
+    const done = await submit(error);
+    if (!error.isConnected) return; /* closed, maybe another dialog open now */
+    $("ask-ok").disabled = false;
+    if (done) $("ask").close();
+  };
+  $("ask").showModal();
+  const first = $("ask-fields").querySelector("input");
+  if (first) first.focus();
+}
+$("ask-cancel").onclick = $("ask-close").onclick = () => $("ask").close();
+
 function ago(iso) {
   if (!iso) return null;
   const s = Math.max(0, Math.round((Date.now() - Date.parse(iso)) / 1000));
@@ -340,17 +382,19 @@ function lockButton(d) {
 
 /* A wall thermostat's boiler interface module id (d.module is there for
  * thermostats only, 0 when none is held). A wrong id stops the boiler, so
- * it is asked for twice and sent with the id held. */
+ * the dialog wants it ticked as meant, and it is sent with the id held. */
 function moduleButton(d) {
   if (d.module == null) return null;
   const label = d.module ? `Boiler id ${d.module}` : "Set boiler id";
   const title = d.module ? `Boiler interface module ${d.module} (${d.module_family}): change` : "No boiler interface module id: set it";
   const b = el("button", { className: "module", title, textContent: label });
   b.onclick = () => {
-    const v = (prompt(`Boiler interface module id of ${d.serial} (80: Vaillant on eBUS). A wrong id stops the boiler.`,
-      d.module ? String(d.module) : "") || "").trim();
-    if (!v || !confirm(`Set the boiler interface module id of ${d.serial} to ${v}?`)) return;
-    act(`api/devices/${d.eui}`, { module: v, current: String(d.module) });
+    const id = el("input", { type: "text", inputMode: "numeric", required: true, value: d.module || "" });
+    const sure = el("input", { type: "checkbox", required: true });
+    ask({ icon: "chip", title: `Boiler id · ${d.serial}`, ok: "Set",
+      text: "The boiler interface module id the wall thermostat talks to (80: Vaillant on eBUS).",
+      fields: [el("label", {}, id), el("label", {}, sure, "A wrong id stops the boiler: set it anyway")],
+      submit: (error) => act(`api/devices/${d.eui}`, { module: id.value, current: String(d.module) }, error) });
   };
   return b;
 }
@@ -391,26 +435,40 @@ function roomTile(r) {
   if (r.boost_left > 0) chips.append(chip("bolt", `boost ${Math.ceil(r.boost_left / 60)} min`));
   if (d && s.stale) chips.append(chip("clock", `unconfirmed ${state.stale_minutes}+ min`));
   else if (d && s.confirmed === false) chips.append(chip("clock", "device not confirmed yet"));
-  if (state.away && !r.off) chips.append(chip("moon", r.away_setpoint ? `away ${deg(r.away_setpoint / 100)}` : "off while away"));
+  if (state.away && !r.off) chips.append(chip("out", r.away_setpoint ? `away ${deg(r.away_setpoint / 100)}` : "off while away"));
   else if (!r.off && r.next_at) chips.append(chip("cal", `${r.next_at} → ${r.next_setpoint ? deg(r.next_setpoint / 100) : "off"}`));
 
   const rename = el("button", { title: "Rename" }, icon("edit"));
   rename.onclick = () => {
-    const name = prompt("Room name", r.name);
-    if (name && name !== r.name) act(`api/rooms/${r.zone}`, { name });
+    const name = el("input", { type: "text", value: r.name, maxLength: 23, required: true });
+    ask({ icon: "edit", title: `Rename ${r.name}`, fields: [el("label", {}, name)],
+      submit: async (error) => {
+        const v = name.value.trim();
+        if (v === r.name) return true;
+        const why = !v ? "The name is empty." : new TextEncoder().encode(v).length > 23 ? "The name is too long: 23 bytes at most (an accent takes two)." : "";
+        error.textContent = why;
+        return !why && act(`api/rooms/${r.zone}`, { name: v }, error);
+      } });
   };
   const del = el("button", { title: "Delete" }, icon("trash"));
-  del.onclick = () => { if (confirm(`Delete ${r.name}?${d ? " Its device goes to No room." : ""}`)) act(`api/rooms/${r.zone}/delete`); };
+  del.onclick = () => ask({ icon: "trash", title: `Delete ${r.name}?`, ok: "Delete", danger: true,
+    text: d ? "Its device goes to No room." : "",
+    submit: (error) => act(`api/rooms/${r.zone}/delete`, {}, error) });
   const boosting = r.boost_left > 0;
   const boost = el("button", { title: boosting ? "End boost" : `Boost: ${deg(state.boost_setpoint / 100)} for ${state.boost_minutes} min`, className: boosting ? "on" : "" }, icon("bolt"));
   boost.disabled = !d || r.off;
   boost.onclick = () => act(`api/rooms/${r.zone}`, { boost: boosting ? "0" : "1" });
   const power = el("button", { title: r.off ? "Switch on" : "Switch off", className: r.off ? "on" : "" }, icon("power"));
   power.onclick = () => act(`api/rooms/${r.zone}`, { off: r.off ? "0" : "1" });
-  const awayTemp = el("button", { title: `While away: ${r.away_setpoint ? deg(r.away_setpoint / 100) : "off"}` }, icon("moon"));
+  const awayTemp = el("button", { title: `While away: ${r.away_setpoint ? deg(r.away_setpoint / 100) : "off"}` }, icon("out"));
   awayTemp.onclick = () => {
-    const v = prompt("Temperature while away, in °C (empty: off)", r.away_setpoint ? String(r.away_setpoint / 100) : "");
-    if (v !== null) act(`api/rooms/${r.zone}`, { away_setpoint: v.trim() === "" ? "off" : v.trim().replace(",", ".") });
+    const off = el("input", { type: "checkbox", checked: !r.away_setpoint });
+    const temp = el("input", { type: "number", min: state.setpoint_min / 100, max: state.setpoint_max / 100, step: "any",
+      required: true, value: (r.away_setpoint || 1600) / 100, disabled: !r.away_setpoint });
+    off.onchange = () => { temp.disabled = off.checked; };
+    ask({ icon: "out", title: `While away · ${r.name}`, text: "What this room heats to while the home is set to Away.",
+      fields: [el("label", {}, off, "Off while away"), el("label", {}, temp, "°C")],
+      submit: (error) => act(`api/rooms/${r.zone}`, { away_setpoint: off.checked ? "off" : temp.value }, error) });
   };
   const sched = el("button", { title: r.source ? `Schedule, from ${r.source}` : "Schedule" }, icon("cal"));
   sched.onclick = () => openSchedule(r);
