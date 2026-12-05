@@ -57,9 +57,12 @@ HomeKit, no keys taken from a device.
 ### Home Assistant
 - **MQTT discovery,** through any broker: a climate entity per room, sensors
   and switches per device, an Away switch, window sensors and buttons.
-- **A sidebar panel:** the Lokado app (in this repository) shows the setup page
-  in Home Assistant, behind its own login and remote access, so the gateway is
-  never exposed to the internet.
+- **A sidebar panel:** the Lokado app (in this repository, `homeassistant/`)
+  is a small nginx reverse proxy that Home Assistant runs through its Ingress.
+  It shows the setup page as a sidebar panel, behind Home Assistant's own
+  login, remote access and companion app, and adds the gateway's login
+  itself, so the gateway is never exposed to the internet and you never type
+  its password.
 - **Room temperature from any sensor (preview):** a room can take its
   temperature from a Zigbee2MQTT sensor, whose topic the page offers, or from
   any MQTT topic. For now the gateway runs the valve's controller beside the
