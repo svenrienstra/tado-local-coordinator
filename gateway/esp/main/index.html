@@ -158,7 +158,8 @@
   dialog input[type=number] { width: 100px; }
   .opts .why { color: var(--muted); font-size: 12.5px; }
   .opts h3 { grid-column: 1 / -1; margin: 6px 0 0; font-size: 14px; }
-  .opts .presence, .opts #why-preset { grid-column: 1 / -1; justify-self: start; }
+  .opts .presence, .opts #why-preset, .opts #why-measure { grid-column: 1 / -1; justify-self: start; }
+  .opts #opt-topic { width: 100%; }
   .opts [hidden], .presence button[hidden] { display: none; }
   .setting input[type=checkbox] { width: auto; }
   @media (max-width: 520px) { .day { grid-template-columns: 1fr; } .timeline, .blocks { grid-column: 1; } .day .name { padding-top: 0; } }
@@ -296,6 +297,10 @@
     <h3>Open window</h3>
     <label for="opt-window">Detection</label><input id="opt-window" type="checkbox"><span class="why">A valve that sees the air cool fast stops heating the room.</span>
     <label for="opt-minutes">Minutes</label><input id="opt-minutes" type="number" step="1"><span class="why" id="why-minutes">How long the room stays off then.</span>
+    <h3>Temperature</h3>
+    <div class="presence" id="opt-measure"><button type="button" data-by="device">Its device</button><button type="button" data-by="gateway">A sensor topic</button></div>
+    <span class="why" id="why-measure"></span>
+    <label class="measure" for="opt-topic">Topic</label><input class="measure" id="opt-topic" type="text" maxlength="63" spellcheck="false" placeholder="zigbee2mqtt/Living room sensor"><span class="why measure" id="why-topic">Its JSON "temperature" is read, or a plain number.</span>
   </div>
   <div class="error" id="opts-error" style="padding: 0 16px"></div>
   <div class="sched-foot">
@@ -755,6 +760,10 @@ async function openOptions(r) {
   if (res instanceof Error || !res.ok) { $("error").textContent = "Could not read the room's settings"; return; }
   const o = await res.json();
   tuning = r.zone;
+  measuring = { by: r.measured_by === "gateway" ? "gateway" : "device", topic: r.measure_topic || "" };
+  $("opt-topic").value = measuring.topic;
+  $("opt-measure").hidden = r.zone > 99; /* the thermostat cannot reach z100 and up */
+  showMeasure(measuring.by);
   const lim = o.limits;
   for (const k of ["kp", "ki", "kd"]) {
     $(`opt-${k}`).min = lim[k][0];
@@ -778,11 +787,35 @@ $("opts-cancel").onclick = $("opts-close").onclick = () => $("opts").close();
 $("opts-defaults").onclick = async () => {
   if (await act(`api/rooms/${tuning}/options`, { defaults: "1" }, $("opts-error"))) $("opts").close();
 };
+/* Who measures the room: its device, or the gateway with a sensor's topic.
+ * Until the gateway owns such a room (docs/PLAN.md, phase B), the room's
+ * devices still regulate on their own; the gateway's controller runs beside
+ * them to compare. */
+let measuring = null; /* {by, topic} as the room has them */
+function showMeasure(by) {
+  for (const b of $("opt-measure").children) b.className = b.dataset.by === by ? "on" : "";
+  for (const e of document.querySelectorAll("#opts .measure")) e.hidden = by !== "gateway";
+  const r = state.rooms.find((x) => x.zone === tuning);
+  const reading = r && r.sent_temperature != null
+    ? ` Now ${r.sent_temperature.toFixed(2)} °C, ${ago(new Date(Date.now() - r.sent_age_s * 1000).toISOString())}` +
+      `${r.sent_max_s > 1800 ? " from the topic" : " from tado/zone/" + r.zone + "/temperature/set"}.`
+    : " No reading yet.";
+  $("why-measure").textContent = by === "gateway"
+    ? `Read from the topic below (2 hours since it last reported), or from tado/zone/${tuning}/temperature/set (30 minutes).${reading} For now its devices still regulate the room; the gateway's controller runs beside them.`
+    : "Its own device's temperature, as tado measures it.";
+}
+for (const b of $("opt-measure").children) b.onclick = () => showMeasure(b.dataset.by);
+function measureChoice() { return $("opt-measure").querySelector(".on").dataset.by; }
+
 $("opts-save").onclick = async () => {
   const on = $("opt-window").checked;
   const fields = { kp: $("opt-kp").value, ki: $("opt-ki").value, kd: $("opt-kd").value, window: on ? "1" : "0" };
   if (on) fields.window_minutes = $("opt-minutes").value; /* off, its time is kept as it is */
-  if (await act(`api/rooms/${tuning}/options`, fields, $("opts-error"))) $("opts").close();
+  if (!(await act(`api/rooms/${tuning}/options`, fields, $("opts-error")))) return;
+  const by = measureChoice(), topic = by === "gateway" ? $("opt-topic").value.trim() : ""; /* its device: no topic either */
+  if ((by !== measuring.by || topic !== measuring.topic) &&
+      !(await act(`api/rooms/${tuning}/measure`, { by, topic }, $("opts-error")))) return;
+  $("opts").close();
 };
 
 /* Time zones. The gateway runs a POSIX TZ rule (its C library has no zone

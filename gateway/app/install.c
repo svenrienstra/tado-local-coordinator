@@ -51,6 +51,12 @@ bool install_source_ok(const char *source, size_t len)
     return text_ok(source, len, INSTALL_SOURCE_MAX);
 }
 
+bool install_topic_ok(const char *topic, size_t len)
+{
+    return text_ok(topic, len, INSTALL_TOPIC_MAX) && !memchr(topic, '+', len) && !memchr(topic, '#', len) &&
+           !(len >= 5 && memcmp(topic, "tado/", 5) == 0); /* the gateway's own commands and states */
+}
+
 /* A record: tag, length, value. */
 struct w {
     uint8_t *out;
@@ -127,6 +133,9 @@ size_t install_encode(const struct install *in, uint8_t *out, size_t cap)
         size_t src = strlen(room->source);
         w_byte(&w, (uint8_t)src);
         w_bytes(&w, room->source, src);
+        size_t topic = strlen(room->measure_topic);
+        w_byte(&w, (uint8_t)topic);
+        w_bytes(&w, room->measure_topic, topic);
         record_end(&w, r);
     }
     for (size_t i = 0; i < in->n_devices; i++) {
@@ -240,6 +249,9 @@ static bool decode(const uint8_t *blob, size_t len, struct install *in, bool nee
             k += 8;
             if (!take_string(v, n, &k, r->source, INSTALL_SOURCE_MAX) || !install_source_ok(r->source, strlen(r->source)))
                 r->source[0] = '\0'; /* none saved, or a bad one: edited here */
+            if (!take_string(v, n, &k, r->measure_topic, INSTALL_TOPIC_MAX) ||
+                !install_topic_ok(r->measure_topic, strlen(r->measure_topic)))
+                r->measure_topic[0] = '\0';
             break;
         }
         case INSTALL_TAG_DAY: {

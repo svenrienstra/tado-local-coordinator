@@ -1767,6 +1767,85 @@ static void the_gateway_runs_a_rooms_controller(void)
     memset(&inst.timezone, 0, sizeof inst.timezone);
 }
 
+/* A room's temperature read from a sensor's own topic, as Zigbee2MQTT
+ * publishes it: JSON with "temperature", fresh for two hours, gone when its
+ * availability says offline; a retained reading is too old to trust. */
+static void a_rooms_temperature_from_a_zigbee2mqtt_topic(void)
+{
+    struct gateway_identity id = identity_with_room(5000);
+    start(&id);
+    run(3);
+    static char out[8192];
+    struct gateway_room *r = gateway_room(&gw, 11);
+    uint32_t gen = gw.measure_topics_gen;
+    CHECK(web("POST", "/api/rooms/11/measure", "topic=zigbee2mqtt%2Fliving%2B", out, sizeof out) == 400 &&
+          !r->measure_topic[0] && gw.measure_topics_gen == gen); /* a wildcard */
+    CHECK(web("POST", "/api/rooms/11/measure", "topic=tado%2Fzone%2F11%2Ftemperature%2Fset", out, sizeof out) == 400 &&
+          !r->measure_topic[0]); /* the gateway's own */
+    CHECK(web("POST", "/api/rooms/11/measure", "by=gateway&topic=zigbee2mqtt%2FLiving%20sensor", out, sizeof out) == 200 &&
+          r->gateway_measures && strcmp(r->measure_topic, "zigbee2mqtt/Living sensor") == 0 && gw.measure_topics_gen == gen + 1 &&
+          logged("room Living: its temperature from zigbee2mqtt/Living sensor"));
+    CHECK(web("GET", "/api/state", "", out, sizeof out) == 200 && strstr(out, "\"measure_topic\":\"zigbee2mqtt/Living sensor\""));
+
+    static const char RETAINED[] = "{\"temperature\":15.5}", LIVE[] = "{\"battery\":90,\"humidity\":51.2,\"temperature\":19.25}";
+    gateway_command(&gw, "zigbee2mqtt/Living sensor", RETAINED, sizeof RETAINED - 1, true);
+    CHECK(!r->has_sent_temp);
+    gateway_command(&gw, "zigbee2mqtt/Living sensor", LIVE, sizeof LIVE - 1, false);
+    CHECK(r->has_sent_temp && r->sent_temp == 1925 && r->sent_max_ms == GATEWAY_TOPIC_TEMP_MAX_MS);
+    clock_ms += ZONECTL_STEP_MS;
+    run(1);
+    CHECK(r->ctl_source == GATEWAY_MEASURE_SENT); /* 18.00 against 19.25: no heat */
+    clock_ms += GATEWAY_SENT_TEMP_MAX_MS + ZONECTL_STEP_MS; /* past what a sent one gets, not a topic's */
+    run(1);
+    CHECK(r->has_sent_temp && r->ctl_source == GATEWAY_MEASURE_SENT);
+
+    /* Offline, also retained, ends it; online does not bring it back. */
+    gateway_command(&gw, "zigbee2mqtt/Living sensor/availability", "{\"state\":\"offline\"}", 19, true);
+    CHECK(!r->has_sent_temp);
+    gateway_command(&gw, "zigbee2mqtt/Living sensor", LIVE, sizeof LIVE - 1, false);
+    gateway_command(&gw, "zigbee2mqtt/Living sensor/availability", "online", 6, false);
+    CHECK(r->has_sent_temp);
+    gateway_command(&gw, "zigbee2mqtt/Other sensor", "{\"temperature\":30}", 18, false);
+    CHECK(r->sent_temp == 1925); /* another topic is not the room's */
+    /* Offline is the topic's: a reading sent to temperature/set stays. */
+    gateway_command(&gw, "tado/zone/11/temperature/set", "20", 2, false);
+    gateway_command(&gw, "zigbee2mqtt/Living sensor/availability", "offline", 7, false);
+    CHECK(r->has_sent_temp && r->sent_temp == 2000);
+
+    /* The topic kept in flash, its reading not; clearing it forgets both. */
+    run_past_save();
+    restart_from_flash();
+    r = gateway_room(&gw, 11);
+    CHECK(strcmp(r->measure_topic, "zigbee2mqtt/Living sensor") == 0 && !r->has_sent_temp);
+    CHECK(web("POST", "/api/rooms/11/measure", "topic=", out, sizeof out) == 200 && !r->measure_topic[0] && r->gateway_measures);
+
+    /* A sensor that reports the zone's own temperature (4060) is the room's measure too. */
+    gateway_set_room_measured(&gw, 11, false);
+    static const uint8_t zone_t[] = {0x40, 0x60, 0x02, 0x06, 0xd6}; /* 17.50 */
+    struct coap_msg put = {.type = COAP_CON, .code = COAP_PUT, .mid = 0x2401, .payload = zone_t, .payload_len = sizeof zone_t};
+    coap_add_path(&put, "h/4242/z/11/act");
+    device_sends_coap(&put, 0x32, 0x920);
+    run(1);
+    clock_ms += ZONECTL_STEP_MS;
+    run(1);
+    CHECK(r->ctl_source == GATEWAY_MEASURE_DEVICE && r->ctl_demand == 26); /* as from a sent 17.50 */
+    /* Each by its own age: the zone's gone stale while its own still comes, its own serves. */
+    static const uint8_t own_t[] = {0x01, 0x2d, 0x02, 0x07, 0x08}; /* 18.00 */
+    for (int i = 0; i < 7; i++) {
+        clock_ms += 10 * ZONECTL_STEP_MS;
+        struct coap_msg sen = {.type = COAP_CON, .code = COAP_PUT, .mid = (uint16_t)(0x2410 + i), .payload = own_t, .payload_len = sizeof own_t};
+        coap_add_path(&sen, "d/SU9876543210/sen");
+        device_sends_coap(&sen, (uint8_t)(0x33 + i), 0x930u + (uint32_t)i);
+        run(1);
+    }
+    CHECK(r->ctl_source == GATEWAY_MEASURE_DEVICE && r->ctl.hist[r->ctl.n - 1] == 1800); /* its own, not the old 17.50 */
+    /* A deleted room's topic is not heard any more. */
+    gateway_set_room_measure_topic(&gw, 11, "zigbee2mqtt/Living sensor");
+    uint32_t before = gw.measure_topics_gen;
+    CHECK(gateway_delete_room(&gw, 11) && gw.measure_topics_gen == before + 1);
+    memset(&inst.timezone, 0, sizeof inst.timezone);
+}
+
 /* A room whose week comes from elsewhere: its source named over MQTT, kept in
  * flash and shown on the page, which may not edit the week then; "none" from
  * either side ends it. */
@@ -2476,6 +2555,7 @@ void run_gateway_tests(void)
     keeps_the_carrier_the_cc1312_retunes_to();
     publishes_a_report_for_home_assistant();
     the_gateway_runs_a_rooms_controller();
+    a_rooms_temperature_from_a_zigbee2mqtt_topic();
     a_paired_device_waits_for_a_room_then_takes_it();
     rooms_and_devices_on_the_setup_page();
     room_numbers_come_round_after_255();

@@ -289,7 +289,7 @@ enum command_kind { COMMAND_ANNOUNCE, COMMAND_MESSAGE, COMMAND_WEB, COMMAND_REST
 
 struct command {
     enum command_kind kind;
-    char topic[48];
+    char topic[INSTALL_TOPIC_MAX + sizeof "/availability"]; /* a room's sensor topic is the longest */
     /* The longest is a room's week (schedule/set); a setpoint is short but
      * may come as Python prints floats, "20.200000000000003". */
     char payload[SCHEDULE_TEXT_MAX];
@@ -324,6 +324,11 @@ static void on_mqtt(void *arg, esp_event_base_t base, int32_t id, void *data)
         /* Whole messages only, never the first part of a longer one. */
         if (ev->topic_len <= 0 || (size_t)ev->topic_len >= sizeof c.topic || ev->data_len != ev->total_data_len ||
             ev->current_data_offset != 0 || (size_t)ev->data_len > sizeof c.payload)
+            break;
+        /* A sensor's reading (a room's temperature topic, not under tado/)
+         * gives way to the gateway's commands when the queue fills: another
+         * comes within the hour, a lost setpoint does not. */
+        if (!((size_t)ev->topic_len >= 5 && memcmp(ev->topic, "tado/", 5) == 0) && uxQueueSpacesAvailable(commands) < 3)
             break;
         c.kind = COMMAND_MESSAGE;
         memcpy(c.topic, ev->topic, (size_t)ev->topic_len);
@@ -642,6 +647,36 @@ static void watch_gateway_task(void)
     ESP_ERROR_CHECK(esp_task_wdt_add(NULL));
 }
 
+/* The rooms' temperature topics and their "/availability", subscribed while
+ * MQTT is up: again after each connect (a clean session keeps none) and when
+ * a room's topic moves (measure_topics_gen). Gateway task only. */
+static char subscribed[INSTALL_MAX_ROOMS][INSTALL_TOPIC_MAX + 1];
+static bool topics_current;
+static uint32_t topics_gen;
+
+static void subscribe_measure_topics(void)
+{
+    if (!atomic_load(&mqtt_up) || (topics_current && topics_gen == gw.measure_topics_gen))
+        return;
+    char t[INSTALL_TOPIC_MAX + sizeof "/availability"];
+    bool all = true;
+    for (size_t i = 0; i < INSTALL_MAX_ROOMS; i++) {
+        if (topics_current && subscribed[i][0]) { /* the old ones, still subscribed in this session */
+            esp_mqtt_client_unsubscribe(mqtt, subscribed[i]);
+            snprintf(t, sizeof t, "%s/availability", subscribed[i]);
+            esp_mqtt_client_unsubscribe(mqtt, t);
+        }
+        const struct gateway_room *r = &gw.rooms[i];
+        memcpy(subscribed[i], r->used ? r->measure_topic : "", r->used ? sizeof subscribed[i] : 1);
+        if (subscribed[i][0]) {
+            snprintf(t, sizeof t, "%s/availability", subscribed[i]);
+            all &= esp_mqtt_client_subscribe(mqtt, subscribed[i], 0) >= 0 && esp_mqtt_client_subscribe(mqtt, t, 0) >= 0;
+        }
+    }
+    topics_current = all; /* a failed one: all again at the next run */
+    topics_gen = gw.measure_topics_gen;
+}
+
 static void gateway_task(void *arg)
 {
     (void)arg;
@@ -653,6 +688,7 @@ static void gateway_task(void *arg)
             esp_task_wdt_reset();
             if (c.kind == COMMAND_ANNOUNCE) {
                 gateway_announce(&gw);
+                topics_current = false; /* a new session: subscribe them again */
             } else if (c.kind == COMMAND_WEB) {
                 /* Taken here, when a request may show them: the largest-block
                  * walk holds the heap lock, not something for every run. */
@@ -678,6 +714,7 @@ static void gateway_task(void *arg)
             }
         }
         firmware_settled();
+        subscribe_measure_topics();
         gateway_run(&gw, 50);
     }
 }

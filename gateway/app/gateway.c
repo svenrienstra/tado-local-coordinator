@@ -335,6 +335,7 @@ static void save_install(struct gateway *g)
         o->off = r->off;
         o->auto_mode = r->auto_mode;
         o->gateway_measures = r->gateway_measures;
+        memcpy(o->measure_topic, r->measure_topic, sizeof o->measure_topic);
         o->options = r->options;
         memcpy(o->name, r->name, sizeof o->name);
         memcpy(o->source, r->source, sizeof o->source);
@@ -574,6 +575,11 @@ static enum gateway_measure room_measure(struct gateway *g, const struct gateway
         *centi = r->sent_temp;
         return GATEWAY_MEASURE_SENT;
     }
+    /* The zone's (4060) first, as the room shows it, then its own; each by its own age. */
+    if ((r->r.fields & TADO_ZONE_TEMPERATURE) && now(g) - r->zone_temp_ms <= GATEWAY_DEVICE_TEMP_MAX_MS) {
+        *centi = r->r.zone_temperature;
+        return GATEWAY_MEASURE_DEVICE;
+    }
     if ((r->r.fields & TADO_TEMPERATURE) && now(g) - r->temp_ms <= GATEWAY_DEVICE_TEMP_MAX_MS) {
         *centi = r->r.temperature;
         return GATEWAY_MEASURE_DEVICE;
@@ -594,7 +600,7 @@ static void step_controllers(struct gateway *g)
         struct gateway_room *r = &g->rooms[i];
         if (!r->used)
             continue;
-        if (r->has_sent_temp && now(g) - r->sent_temp_ms > GATEWAY_SENT_TEMP_MAX_MS)
+        if (r->has_sent_temp && now(g) - r->sent_temp_ms > r->sent_max_ms)
             r->has_sent_temp = false; /* forgotten once stale: the clock wraps in 49 days */
         struct tado_zone_block b;
         bool on;
@@ -964,6 +970,8 @@ static void session_report(void *ctx, const uint8_t device[8], const char *path,
         room->dirty |= memcmp(&before, &room->r, sizeof before) != 0;
         if (r->fields & TADO_TEMPERATURE)
             room->temp_ms = now(g);
+        if (r->fields & TADO_ZONE_TEMPERATURE)
+            room->zone_temp_ms = now(g);
     }
 }
 
@@ -1038,6 +1046,7 @@ void gateway_init(struct gateway *g, const struct gateway_identity *id, const st
         r->off = in->rooms[i].off;
         r->auto_mode = in->rooms[i].auto_mode;
         r->gateway_measures = in->rooms[i].gateway_measures;
+        memcpy(r->measure_topic, in->rooms[i].measure_topic, sizeof r->measure_topic);
         r->options = in->rooms[i].options;
         r->schedule = in->rooms[i].schedule;
         memcpy(r->name, in->rooms[i].name, sizeof r->name);
@@ -1118,6 +1127,8 @@ bool gateway_delete_room(struct gateway *g, uint8_t zone)
             g->devices[i].zone = 0;
     unpublish_room(g, r);
     notice(g, "room %s (zone %u) deleted", r->name, zone);
+    if (r->measure_topic[0])
+        g->measure_topics_gen++; /* its topic is not to be heard any more */
     r->used = false;
     configs_due(g, sync_session(g), 0, 0); /* the thermostat: a zone less */
     save_install(g);
@@ -1327,7 +1338,62 @@ bool gateway_room_temperature(struct gateway *g, uint8_t zone, const char *paylo
     r->has_sent_temp = true;
     r->sent_temp = (int16_t)centi;
     r->sent_temp_ms = now(g);
+    r->sent_max_ms = GATEWAY_SENT_TEMP_MAX_MS;
     return true;
+}
+
+bool gateway_set_room_measure_topic(struct gateway *g, uint8_t zone, const char *topic)
+{
+    struct gateway_room *r = gateway_room(g, zone);
+    size_t len = strlen(topic);
+    if (!r || (len && !install_topic_ok(topic, len)))
+        return false;
+    if (strcmp(r->measure_topic, topic) == 0)
+        return true;
+    memcpy(r->measure_topic, topic, len + 1);
+    r->has_sent_temp = false; /* the old topic's reading is not this one's */
+    g->measure_topics_gen++;
+    save_soon(g);
+    if (len)
+        notice(g, "room %s: its temperature from %s", r->name, topic);
+    else
+        notice(g, "room %s: no temperature topic", r->name);
+    return true;
+}
+
+/* A message on a room's temperature topic, or its Zigbee2MQTT availability:
+ * true when it was one. A retained reading is left out, its age unknown; a
+ * retained "offline" is still true. */
+static bool measure_message(struct gateway *g, const char *topic, const char *payload, size_t len, bool retained)
+{
+    static const char avail[] = "/availability";
+    size_t tl = strlen(topic), al = sizeof avail - 1;
+    bool availability = tl > al && strcmp(topic + tl - al, avail) == 0;
+    bool any = false;
+    for (size_t i = 0; i < INSTALL_MAX_ROOMS; i++) {
+        struct gateway_room *r = &g->rooms[i];
+        if (!r->used || !r->measure_topic[0])
+            continue;
+        size_t rl = strlen(r->measure_topic);
+        if (availability ? tl - al != rl || memcmp(topic, r->measure_topic, rl) != 0 : strcmp(topic, r->measure_topic) != 0)
+            continue;
+        any = true;
+        if (availability) {
+            /* "offline", or {"state":"offline"} as Zigbee2MQTT sends it */
+            for (size_t k = 0; k + 7 <= len; k++)
+                if (memcmp(payload + k, "offline", 7) == 0 && r->sent_max_ms == GATEWAY_TOPIC_TEMP_MAX_MS)
+                    r->has_sent_temp = false; /* the topic's reading, not one sent to temperature/set */
+            continue;
+        }
+        int32_t centi = ha_sensor_centi(payload, len);
+        if (retained || centi < 0 || centi > 5000)
+            continue;
+        r->has_sent_temp = true;
+        r->sent_temp = (int16_t)centi;
+        r->sent_temp_ms = now(g);
+        r->sent_max_ms = GATEWAY_TOPIC_TEMP_MAX_MS;
+    }
+    return any;
 }
 
 bool gateway_set_off(struct gateway *g, uint8_t zone, bool off)
@@ -1863,6 +1929,8 @@ void gateway_flush(struct gateway *g)
 
 void gateway_command(struct gateway *g, const char *topic, const char *payload, size_t len, bool retained)
 {
+    if (measure_message(g, topic, payload, len, retained))
+        return;
     /* A retained message is an old command again on every reconnect, and an
      * empty one is how a retained one is cleared: neither is a command. */
     if (len == 0 || retained)

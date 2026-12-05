@@ -139,6 +139,11 @@ struct ha_device {
  * -1 for anything else. */
 int32_t ha_parse_centi(const char *s, size_t len);
 
+/* A temperature as a sensor publishes it: Zigbee2MQTT's JSON object with
+ * "temperature" ({"battery":90,"temperature":21.73}), or a plain number.
+ * Centi-C as ha_parse_centi, or -1 (none in it, or not a number >= 0). */
+int32_t ha_sensor_centi(const char *s, size_t len);
+
 /* A serial as it may go into a topic: 4-15 letters and digits. */
 bool ha_serial_ok(const char *serial, size_t len);
 

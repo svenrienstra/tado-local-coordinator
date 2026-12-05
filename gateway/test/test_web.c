@@ -83,6 +83,7 @@ static void the_installation_survives_its_encoding(void)
                                               .options = {INSTALL_KP_MAX, INSTALL_KI_MAX, INSTALL_KD_MAX, true,
                                                           INSTALL_WINDOW_S_MAX},};
         memset(full.rooms[i].source, 'a', INSTALL_SOURCE_MAX); /* the longest source */
+        memset(full.rooms[i].measure_topic, 't', INSTALL_TOPIC_MAX); /* and topic */
         for (size_t d = 0; d < SCHEDULE_DAYS; d++) { /* every day full */
             full.rooms[i].schedule.day[d].n = SCHEDULE_DAY_BLOCKS;
             for (size_t b = 0; b < SCHEDULE_DAY_BLOCKS; b++)
@@ -105,6 +106,7 @@ static void the_installation_survives_its_encoding(void)
     for (size_t i = 0; i < INSTALL_MAX_ROOMS; i++)
         CHECK(back.rooms[i].auto_mode && !back.rooms[i].off && back.rooms[i].options.window_off &&
               back.rooms[i].options.kd == INSTALL_KD_MAX && strcmp(back.rooms[i].source, full.rooms[i].source) == 0 &&
+              strcmp(back.rooms[i].measure_topic, full.rooms[i].measure_topic) == 0 &&
               memcmp(&back.rooms[i].schedule, &full.rooms[i].schedule, sizeof full.rooms[i].schedule) == 0);
 }
 

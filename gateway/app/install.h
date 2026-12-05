@@ -35,7 +35,8 @@
  * for open-window detection off; a room without them, or with values out of
  * install_options_ok, gets the defaults. After them came the room's week
  * source: source_len, source (install_source_ok; empty: the week is edited
- * here). */
+ * here). After it came the topic its temperature is read from: topic_len,
+ * topic (install_topic_ok; empty: none). */
 
 #define INSTALL_MAX_ROOMS   SESSION_MAX_ZONES
 #define INSTALL_MAX_DEVICES 16
@@ -43,6 +44,7 @@
 #define INSTALL_SERIAL_MAX  15
 #define INSTALL_TIMEZONE_MAX 47
 #define INSTALL_SOURCE_MAX  63 /* bytes of UTF-8 */
+#define INSTALL_TOPIC_MAX   63 /* a room's temperature topic, without its "/availability" */
 #define INSTALL_VERSION     3 /* 1 and 2 never ran on a gateway: nothing to read them from */
 #define INSTALL_TAG_END      0
 #define INSTALL_TAG_SETTINGS 1
@@ -63,7 +65,7 @@
 #define INSTALL_STALE_MINUTES_DEFAULT 30
 #define INSTALL_STALE_MINUTES_MAX     1440
 #define INSTALL_MAX_BLOB \
-    (1 + 9 + 2 * INSTALL_TIMEZONE_MAX + INSTALL_MAX_ROOMS * (18 + INSTALL_NAME_MAX + INSTALL_SOURCE_MAX) + INSTALL_MAX_DEVICES * (15 + INSTALL_SERIAL_MAX) + 2)
+    (1 + 9 + 2 * INSTALL_TIMEZONE_MAX + INSTALL_MAX_ROOMS * (19 + INSTALL_NAME_MAX + INSTALL_SOURCE_MAX + INSTALL_TOPIC_MAX) + INSTALL_MAX_DEVICES * (15 + INSTALL_SERIAL_MAX) + 2)
 #define INSTALL_MAX_SCHEDULES_BLOB (1 + INSTALL_MAX_ROOMS * SCHEDULE_DAYS * (5 + 4 * SCHEDULE_DAY_BLOCKS) + 2)
 
 struct install_room {
@@ -76,6 +78,7 @@ struct install_room {
     bool gateway_measures;  /* measured by the gateway (a temperature sent over MQTT): zones 1-99 */
     struct tado_zone_options options; /* zeroed: the defaults */
     char source[INSTALL_SOURCE_MAX + 1]; /* who edits its week: "" here, else what sends it over MQTT */
+    char measure_topic[INSTALL_TOPIC_MAX + 1]; /* its temperature's topic (install_topic_ok), "" none */
     struct schedule schedule;
 };
 
@@ -107,6 +110,12 @@ bool install_name_ok(const char *name, size_t len);
 /* A room's week source, the name of what sends its week over MQTT: as a room
  * name (install_name_ok), up to INSTALL_SOURCE_MAX bytes. */
 bool install_source_ok(const char *source, size_t len);
+
+/* A topic to read a room's temperature from, such as Zigbee2MQTT's
+ * "zigbee2mqtt/Living room sensor": as a source, up to INSTALL_TOPIC_MAX
+ * bytes, no MQTT wildcards ('+', '#'), and not under the gateway's own
+ * "tado/". */
+bool install_topic_ok(const char *topic, size_t len);
 
 /* A time zone: up to INSTALL_TIMEZONE_MAX printable characters, none that
  * JSON or a form would need escaped (quotes, backslash, '&', '='). */

@@ -143,6 +143,22 @@ static void reads_a_setpoint(void)
     CHECK(ha_parse_centi("", 0) == -1);
 }
 
+/* What a sensor publishes: Zigbee2MQTT's JSON, or a plain number. */
+static void reads_a_sensors_temperature(void)
+{
+#define Z(s) ha_sensor_centi(s, sizeof s - 1)
+    CHECK(Z("{\"battery\":90,\"humidity\":51.2,\"linkquality\":120,\"temperature\":21.73,\"voltage\":2900}") == 2173);
+    CHECK(Z("{\"temperature\": 19}") == 1900);
+    CHECK(Z("{\"device_temperature\":30,\"temperature\":18.5}") == 1850); /* the key whole, with its quotes */
+    CHECK(Z("21.86") == 2186);
+    CHECK(Z("{\"temperature\":-3.5}") == -1); /* below 0: none for a room */
+    CHECK(Z("{\"temperature\":null}") == -1);
+    CHECK(Z("{\"humidity\":51}") == -1);
+    CHECK(Z("{\"temperature\"") == -1);
+    CHECK(Z("{\"mode\":\"temperature\",\"temperature\":20.5}") == 2050); /* the word as a value first */
+#undef Z
+}
+
 /* What Home Assistant sends a room, back to the room and the command. */
 static void reads_a_zone_command_topic(void)
 {
@@ -408,6 +424,7 @@ void run_ha_tests(void)
     a_valves_status_and_calibration();
     the_boiler_on_the_thermostats_device();
     reads_a_setpoint();
+    reads_a_sensors_temperature();
     a_discovery_config_byte_for_byte();
     only_letters_and_digits_go_into_a_topic();
     temperatures_below_zero_and_whole_ones();

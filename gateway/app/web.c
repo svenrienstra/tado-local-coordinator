@@ -108,9 +108,12 @@ static void put_state(struct gateway *g, struct out *o)
             put(o, ",\"source\":\"%s\"", r->source);
         if (r->gateway_measures)
             put(o, ",\"measured_by\":\"gateway\"");
+        if (r->measure_topic[0])
+            put(o, ",\"measure_topic\":\"%s\"", r->measure_topic);
         if (r->has_sent_temp)
-            put(o, ",\"sent_temperature\":%d.%02d,\"sent_age_s\":%lu", r->sent_temp / 100, r->sent_temp % 100,
-                (unsigned long)((gateway_now_ms(g) - r->sent_temp_ms) / 1000u));
+            put(o, ",\"sent_temperature\":%d.%02d,\"sent_age_s\":%lu,\"sent_max_s\":%lu", r->sent_temp / 100,
+                r->sent_temp % 100, (unsigned long)((gateway_now_ms(g) - r->sent_temp_ms) / 1000u),
+                (unsigned long)(r->sent_max_ms / 1000u));
         if (r->ctl_source != GATEWAY_MEASURE_NONE)
             put(o, ",\"controller\":{\"demand\":%u,\"on\":\"%s\"}", r->ctl_demand,
                 r->ctl_source == GATEWAY_MEASURE_SENT ? "sent" : "device");
@@ -338,11 +341,19 @@ static int rooms(struct gateway *g, bool get, const char *rest, const char *body
         return ok(o);
     }
     if (strcmp(rest, "/measure") == 0 && !get) {
-        /* by=gateway: the temperature sent for it (zones 1-99); by=device. */
-        char v[8];
-        bool parsed = web_form(body, len, "by", v, sizeof v) == WEB_FIELD_OK;
-        bool by_gateway = parsed && strcmp(v, "gateway") == 0;
-        if (!parsed || (!by_gateway && strcmp(v, "device") != 0) || !gateway_set_room_measured(g, r->zone, by_gateway))
+        /* by=gateway: the temperature sent for it (zones 1-99); by=device;
+         * topic=<topic>: also read from there ("" none). Either or both. */
+        char v[8], topic[INSTALL_TOPIC_MAX + 2];
+        enum web_field fb = web_form(body, len, "by", v, sizeof v), ft = web_form(body, len, "topic", topic, sizeof topic);
+        bool by_gateway = fb == WEB_FIELD_OK && strcmp(v, "gateway") == 0;
+        if ((fb == WEB_FIELD_MISSING && ft == WEB_FIELD_MISSING) ||
+            (fb != WEB_FIELD_MISSING && (fb != WEB_FIELD_OK || (!by_gateway && strcmp(v, "device") != 0))))
+            return answer(o, 400, "by: gateway (zones 1-" STR(INSTALL_MEASURED_ZONE_MAX) ") or device; or topic");
+        if (by_gateway && r->zone > INSTALL_MEASURED_ZONE_MAX) /* before anything changes */
+            return answer(o, 400, "by: gateway (zones 1-" STR(INSTALL_MEASURED_ZONE_MAX) ") or device");
+        if (ft != WEB_FIELD_MISSING && (ft != WEB_FIELD_OK || !gateway_set_room_measure_topic(g, r->zone, topic)))
+            return answer(o, 400, "topic: up to " STR(INSTALL_TOPIC_MAX) " bytes, no + or #, quotes or backslashes");
+        if (fb == WEB_FIELD_OK && !gateway_set_room_measured(g, r->zone, by_gateway))
             return answer(o, 400, "by: gateway (zones 1-" STR(INSTALL_MEASURED_ZONE_MAX) ") or device");
         return ok(o);
     }

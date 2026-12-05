@@ -376,6 +376,29 @@ int32_t ha_parse_centi(const char *s, size_t len)
     return whole * 100 + (decimals == 1 ? frac * 10 : frac) + round_up;
 }
 
+int32_t ha_sensor_centi(const char *s, size_t len)
+{
+    static const char key[] = "\"temperature\"";
+    size_t k = sizeof key - 1;
+    for (size_t i = 0; i + k <= len; i++) {
+        if (memcmp(s + i, key, k) != 0)
+            continue;
+        size_t at = i + k;
+        while (at < len && s[at] == ' ')
+            at++;
+        if (at >= len || s[at] != ':')
+            continue; /* the word as a value ("mode":"temperature"): the key may come later */
+        at++;
+        while (at < len && s[at] == ' ')
+            at++;
+        size_t end = at;
+        while (end < len && ((s[end] >= '0' && s[end] <= '9') || s[end] == '.'))
+            end++;
+        return ha_parse_centi(s + at, end - at);
+    }
+    return ha_parse_centi(s, len); /* no key: a plain number, or nothing */
+}
+
 size_t ha_device_state_topic(char *out, size_t cap, const char *serial)
 {
     struct out o = {out, cap, 0, false};
