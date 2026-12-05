@@ -1,5 +1,5 @@
 /* Proprietary-mode radio setup for the tado PHY, matching freedo's working
- * CC1101 register set (reference/freedo/cc1101/cc1101.go): 50 kbps 2-GFSK,
+ * CC1101 register set (.reference/freedo/cc1101/cc1101.go): 50 kbps 2-GFSK,
  * 25 kHz deviation, 4-byte preamble, sync word D391 sent twice (CC1101
  * "30/32" sync mode), 1-byte length, no whitening, CC1101-style CRC-16.
  * Overrides are TI's CC1312R defaults for this rate (SmartRF Studio, as

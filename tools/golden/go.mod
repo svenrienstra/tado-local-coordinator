@@ -10,4 +10,4 @@ require (
 	gopkg.in/yaml.v3 v3.0.1 // indirect
 )
 
-replace freedo => ../../reference/freedo
+replace freedo => ../../.reference/freedo

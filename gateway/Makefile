@@ -10,7 +10,7 @@ PEER    := $(FW)/coordinator.c $(FW)/hostlink.c
 CORE    := core/coap.c core/lowpan.c core/reasm.c core/tado.c core/session.c core/hlc.c
 APP     := app/gwlink.c app/gateway.c app/ha.c app/install.c app/web.c app/schedule.c
 TESTS   := test/test_main.c test/test_session.c test/test_hlc.c test/test_gateway.c test/test_ha.c test/test_web.c test/test_schedule.c test/fw_peer.c
-FREEDO  := ../reference/freedo/tado/testdata
+FREEDO  := ../.reference/freedo/tado/testdata
 
 HOST_CC     ?= cc
 HOST_CFLAGS := -std=c11 -D_DEFAULT_SOURCE -Wall -Wextra -Werror -O1 -g -fsanitize=address,undefined \

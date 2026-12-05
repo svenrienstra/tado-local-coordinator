@@ -52,7 +52,7 @@ Values are big-endian; a version is `major<<6 | minor`. The firmware is the same
 
 freedo does not support the sensor (no capture of one; its serial pattern even
 skips `SU`), so the documents follow how its valves and wall thermostat take
-them (`../reference/freedo/tado/emu.go` `servedConfigGet`, `build_resources.go`,
+them (`../.reference/freedo/tado/emu.go` `servedConfigGet`, `build_resources.go`,
 `build_zone_config.go`; `PROTOCOL.md` 489-618 and 1014-1263). Served by
 `serve --zone 11=<sensor EUI>` (`tadocoord.tado.ConfigDocuments`).
 

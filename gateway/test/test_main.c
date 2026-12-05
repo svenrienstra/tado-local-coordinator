@@ -1,7 +1,7 @@
 /* Host tests for the gateway's protocol core. Datagrams and documents are
  * checked byte for byte against golden/vectors.txt (freedo's builders) and
  * golden/host_vectors.txt (the Java host's), and freedo's captured frames
- * (reference/freedo/tado/testdata) are replayed through the parsers. */
+ * (.reference/freedo/tado/testdata) are replayed through the parsers. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>

@@ -4,10 +4,10 @@ Frame-by-frame spec for milestone **M-1** (steps 1-7) and **M2** (steps 1-12).
 Source: freedo `docs/PROTOCOL.md` ("Pairing", "Router advertisement", "Session
 id", "Link layer, planes and report timing", "Frame counter", "Enhanced ACK FCS")
 and its `tado/` builders, at submodule commit `1812990`
-(`reference/freedo`). freedo derives these from captures of the commercial
+(`.reference/freedo`). freedo derives these from captures of the commercial
 bridge; where freedo marks a fact as unverified on air, so does this file.
 
-File references below are relative to `reference/freedo/`.
+File references below are relative to `.reference/freedo/`.
 
 ## Constants
 

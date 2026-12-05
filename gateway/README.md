@@ -25,7 +25,7 @@ report), took our configuration and fired the boiler on a room's demand.
 Boost, home/away and the flow limit are tested on the Mac only.
 
 ```
-make test     # 1500+ checks; needs ../reference/freedo (git submodule) for the replay tests
+make test     # 1500+ checks; needs ../.reference/freedo (git submodule) for the replay tests
 ```
 
 ## core/
@@ -284,7 +284,7 @@ the device table (16) is full.
   Java host's): every datagram and document is checked byte for byte. The
   Java host is the spec; regenerate its vectors with
   `cd ../host && ./mvnw test -Dtest=HostVectorsTest -Dgolden.write=true`.
-- freedo's captured frames (`../reference/freedo/tado/testdata`): all 370 open
+- freedo's captured frames (`../.reference/freedo/tado/testdata`): all 370 open
   and parse, fragmented zone documents reassemble, corrupt frames fail the MIC.
 - `test/test_session.c`: the Java `JoinSessionTest` cases, one for one, plus
   what only the C session does (a pair window while serving, a refused
