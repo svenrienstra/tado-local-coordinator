@@ -139,7 +139,7 @@ No TLS (`../docs/PLAN.md` 3.3).
 **In Home Assistant.** The app in `../homeassistant/tado_gateway` shows the
 page as a sidebar panel, behind Home Assistant's login and remote access, so
 the gateway itself need not be exposed. Add this repository in Settings →
-Apps → App store → ⋮ → Repositories, install "tado gateway", and set the
+Apps → App store → ⋮ → Repositories, install "Tado Gateway" (the "Heating" panel), and set the
 gateway's IP address and login in its configuration (`DOCS.md` there).
 
 As in the tado app, a device is paired first and then put in a room:

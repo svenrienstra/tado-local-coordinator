@@ -1,4 +1,4 @@
-# tado gateway
+# Tado Gateway
 
 Shows the tado local gateway's setup page in Home Assistant's sidebar, so it
 can be used through Home Assistant's own login and remote access (and the
