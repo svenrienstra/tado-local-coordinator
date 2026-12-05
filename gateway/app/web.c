@@ -74,9 +74,9 @@ static void put_next(struct gateway *g, struct out *o, const struct gateway_room
 static void put_state(struct gateway *g, struct out *o)
 {
     char e[17];
-    put(o, "{\"cc1312\":%s,\"clock\":%s,\"home\":%lu,\"away\":%s,\"stale_minutes\":%u,\"flow_limit\":%u,\"timezone\":\"%s\",\"boost_setpoint\":%u,\"boost_minutes\":%u,\"setpoint_min\":%u,\"setpoint_max\":%u,\"room_max\":%u,\"day_blocks\":%u,",
+    put(o, "{\"cc1312\":%s,\"clock\":%s,\"home\":%lu,\"away\":%s,\"stale_minutes\":%u,\"flow_limit\":%u,\"timezone\":\"%s\",\"timezone_name\":\"%s\",\"boost_setpoint\":%u,\"boost_minutes\":%u,\"setpoint_min\":%u,\"setpoint_max\":%u,\"room_max\":%u,\"day_blocks\":%u,",
         g->configured ? "true" : "false", g->ops.unix_time(g->ops.ctx) ? "true" : "false",
-        (unsigned long)g->id.home_id, g->away ? "true" : "false", g->stale_minutes, g->flow_limit_c, g->timezone, GATEWAY_BOOST_SETPOINT, GATEWAY_BOOST_MS / 60000u, HA_SETPOINT_MIN, HA_SETPOINT_MAX, SESSION_MAX_MEMBERS, SCHEDULE_DAY_BLOCKS);
+        (unsigned long)g->id.home_id, g->away ? "true" : "false", g->stale_minutes, g->flow_limit_c, g->timezone, g->timezone_name, GATEWAY_BOOST_SETPOINT, GATEWAY_BOOST_MS / 60000u, HA_SETPOINT_MIN, HA_SETPOINT_MAX, SESSION_MAX_MEMBERS, SCHEDULE_DAY_BLOCKS);
     const struct gateway_resources *res = &g->resources;
     put(o, "\"resources\":{\"heap_free\":%lu,\"heap_min_free\":%lu,\"heap_largest\":%lu,\"stack_min_free\":%lu,"
            "\"psram_free\":%lu,\"uptime_s\":%lu,\"reset_reason\":\"%s\",\"firmware\":\"%s\"},",
@@ -482,7 +482,7 @@ int web_handle(struct gateway *g, const char *method, const char *path, const ch
         return ok(&o);
     }
     if (strcmp(path, "/api/settings") == 0) {
-        char value[8], tz[INSTALL_TIMEZONE_MAX + 2];
+        char value[8], tz[INSTALL_TIMEZONE_MAX + 2], tz_name[INSTALL_TIMEZONE_MAX + 2];
         struct gateway_settings set = {0};
         enum web_field f = web_form(body, body_len, "stale_minutes", value, sizeof value);
         set.has_stale_minutes = f != WEB_FIELD_MISSING;
@@ -493,6 +493,9 @@ int web_handle(struct gateway *g, const char *method, const char *path, const ch
         f = web_form(body, body_len, "timezone", tz, sizeof tz);
         set.has_timezone = f != WEB_FIELD_MISSING;
         set.timezone = f == WEB_FIELD_OK ? tz : NULL;
+        f = web_form(body, body_len, "timezone_name", tz_name, sizeof tz_name);
+        set.has_timezone_name = f != WEB_FIELD_MISSING;
+        set.timezone_name = f == WEB_FIELD_OK ? tz_name : NULL;
         const char *error = gateway_apply_settings(g, &set);
         return error ? answer(&o, 400, error) : ok(&o);
     }

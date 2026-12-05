@@ -322,6 +322,7 @@ static void save_install(struct gateway *g)
     in.stale_minutes = g->stale_minutes;
     in.flow_limit_c = g->flow_limit_c;
     memcpy(in.timezone, g->timezone, sizeof in.timezone);
+    memcpy(in.timezone_name, g->timezone_name, sizeof in.timezone_name);
     for (size_t i = 0; i < INSTALL_MAX_ROOMS; i++) {
         const struct gateway_room *r = &g->rooms[i];
         if (!r->used)
@@ -995,6 +996,7 @@ void gateway_init(struct gateway *g, const struct gateway_identity *id, const st
     g->flow_limit_c = in->flow_limit_c;
     session_set_flow_limit(&g->session, g->flow_limit_c);
     memcpy(g->timezone, in->timezone, sizeof g->timezone);
+    memcpy(g->timezone_name, in->timezone_name, sizeof g->timezone_name);
     apply_timezone(g);
     sync_session(g);
 }
@@ -1391,18 +1393,28 @@ bool gateway_set_schedule(struct gateway *g, uint8_t zone, const struct schedule
     return true;
 }
 
-bool gateway_set_timezone(struct gateway *g, const char *tz)
+bool gateway_set_timezone(struct gateway *g, const char *tz, const char *name)
 {
     size_t len = strlen(tz);
-    if (!install_timezone_ok(tz, len))
+    if (!name || !tz[0])
+        name = ""; /* UTC is named by its empty rule */
+    size_t name_len = strlen(name);
+    if (!install_timezone_ok(tz, len) || !install_timezone_ok(name, name_len))
         return false;
-    if (strcmp(g->timezone, tz) == 0)
+    bool moved = strcmp(g->timezone, tz) != 0;
+    if (!moved && strcmp(g->timezone_name, name) == 0)
         return true;
     memcpy(g->timezone, tz, len + 1);
-    apply_timezone(g);
+    memcpy(g->timezone_name, name, name_len + 1);
     save_soon(g);
-    notice(g, "time zone %s", tz[0] ? tz : "UTC");
-    run_schedules(g, true);
+    if (name[0])
+        notice(g, "time zone %s (%s)", name, tz);
+    else
+        notice(g, "time zone %s", tz[0] ? tz : "UTC");
+    if (moved) {
+        apply_timezone(g);
+        run_schedules(g, true);
+    }
     return true;
 }
 
@@ -1467,12 +1479,15 @@ const char *gateway_apply_settings(struct gateway *g, const struct gateway_setti
         return "flow_limit: 0 (none) or " STR(TADO_FLOW_LIMIT_MIN_C) "-" STR(TADO_FLOW_LIMIT_MAX_C) " degrees C";
     if (s->has_timezone && (!s->timezone || !install_timezone_ok(s->timezone, strlen(s->timezone))))
         return "timezone: a POSIX TZ such as CET-1CEST,M3.5.0,M10.5.0/3, empty for UTC";
+    if (s->has_timezone_name &&
+        (!s->has_timezone || !s->timezone_name || !install_timezone_ok(s->timezone_name, strlen(s->timezone_name))))
+        return "timezone_name: a zone such as Europe/Amsterdam, with its timezone";
     if (s->has_stale_minutes)
         gateway_set_stale_minutes(g, (uint16_t)s->stale_minutes);
     if (s->has_flow_limit)
         gateway_set_flow_limit(g, (uint8_t)s->flow_limit_c);
     if (s->has_timezone)
-        gateway_set_timezone(g, s->timezone);
+        gateway_set_timezone(g, s->timezone, s->timezone_name);
     return NULL;
 }
 

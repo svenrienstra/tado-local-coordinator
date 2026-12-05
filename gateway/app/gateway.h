@@ -198,6 +198,7 @@ struct gateway {
     uint32_t weeks_checked_ms;
     uint32_t sched_minute;    /* the Unix minute the schedules were last looked at */
     char timezone[INSTALL_TIMEZONE_MAX + 1]; /* POSIX TZ of the home, which schedules run in; "" for UTC */
+    char timezone_name[INSTALL_TIMEZONE_MAX + 1]; /* the zone the page picked it as, "" for none */
     char topic[96], payload[1536]; /* publishing scratch; a climate config is about 1.3 KB */
 };
 
@@ -305,10 +306,11 @@ bool gateway_set_flow_limit(struct gateway *g, uint8_t flow_limit_c);
  * so a bad one changes nothing. A number field that did not parse is -1.
  * Returns NULL, or what was wrong. */
 struct gateway_settings {
-    bool has_stale_minutes, has_flow_limit, has_timezone;
+    bool has_stale_minutes, has_flow_limit, has_timezone, has_timezone_name;
     long stale_minutes; /* 0-INSTALL_STALE_MINUTES_MAX */
     long flow_limit_c;  /* 0, or TADO_FLOW_LIMIT_MIN_C to _MAX_C */
     const char *timezone;
+    const char *timezone_name; /* only with timezone; NULL: none */
 };
 const char *gateway_apply_settings(struct gateway *g, const struct gateway_settings *s);
 
@@ -355,9 +357,10 @@ bool gateway_set_auto(struct gateway *g, uint8_t zone, bool auto_mode);
 bool gateway_set_schedule(struct gateway *g, uint8_t zone, const struct schedule *s);
 
 /* The home's time zone as a POSIX TZ string ("CET-1CEST,M3.5.0,M10.5.0/3"),
- * "" for UTC; kept in flash. False for one that is too long or holds a
- * character that would need escaping. */
-bool gateway_set_timezone(struct gateway *g, const char *tz);
+ * "" for UTC, and the name of the zone it was picked as ("Europe/Amsterdam",
+ * NULL or "" for none: the page then shows the rule); kept in flash. False
+ * for either too long or holding a character that would need escaping. */
+bool gateway_set_timezone(struct gateway *g, const char *tz, const char *name);
 
 /* Restarts a device (d/reboot): it joins again with its key, reads its
  * config and documents afresh (by hand, the page's API). False for no such

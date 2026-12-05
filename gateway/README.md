@@ -186,8 +186,9 @@ entity's modes heat and auto, `tado/zone/<n>/mode/set`) choose between the
 room's own setpoint and its schedule; the calendar button opens the week
 editor, with copies Monday → Tuesday-Friday, Monday → every day and Saturday
 → Sunday. The gateway runs the schedule itself, in the home's time zone
-(Settings, a POSIX TZ such as `CET-1CEST,M3.5.0,M10.5.0/3`), so it keeps
-running without Home Assistant. A setpoint set in Auto, on the tile, in Home
+(Settings: picked by name, like Europe/Amsterdam, which the page turns into
+the POSIX TZ the gateway runs, `CET-1CEST,M3.5.0,M10.5.0/3`; a rule can also be
+typed), so it keeps running without Home Assistant. A setpoint set in Auto, on the tile, in Home
 Assistant or on the device, holds until the schedule's next change; a boost
 runs on over a block; Away and Off take precedence. Home Assistant shows the
 next change and its temperature as sensors. The week travels as text,

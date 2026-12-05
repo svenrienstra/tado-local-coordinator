@@ -81,7 +81,17 @@
   .dev .who b { font-size: 13px; white-space: nowrap; }
   .dev .who span { opacity: .8; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .setting input { width: 84px; }
-  .setting input#timezone { width: 250px; }
+  .tz-now { display: grid; text-align: right; }
+  .tz-now span { color: var(--muted); font-size: 12.5px; }
+  .tz-list { display: grid; max-height: min(320px, 45vh); overflow: auto; border: 1px solid var(--line); border-radius: 12px; }
+  .tz-list:empty::after { content: "No zone matches."; padding: 10px 12px; color: var(--muted); font-size: 13.5px; }
+  .tz-zone { display: grid; grid-template-columns: 1fr auto; text-align: left; border: 0; border-radius: 0; border-bottom: 1px solid var(--line); background: transparent; padding: 7px 12px; }
+  .tz-zone:last-child { border-bottom: 0; }
+  .tz-zone span { color: var(--muted); font-size: 12px; grid-column: 1; }
+  .tz-zone small { grid-row: 1 / 3; grid-column: 2; align-self: center; color: var(--muted); }
+  .tz-zone.on { background: var(--accent); color: #fff; }
+  .tz-zone.on span, .tz-zone.on small { color: inherit; opacity: .85; }
+  .tz-here { justify-self: start; }
   .setpoint { display: inline-flex; align-items: center; gap: 2px; margin-top: 8px; border-radius: 999px; background: rgba(0,0,0,.10); align-self: flex-start; }
   .setpoint button { width: 28px; height: 28px; padding: 0; border: 0; border-radius: 50%; background: transparent; color: inherit; font-size: 18px; line-height: 1; }
   .setpoint button:hover { background: rgba(0,0,0,.12); }
@@ -213,14 +223,14 @@
     <input id="stale-minutes" type="number" min="0" max="1440" step="1" required>
     <button type="submit">Save</button>
   </form>
-  <form class="device setting" id="timezone-form">
+  <div class="device setting">
     <div class="who">
       <b>Time zone</b>
-      <span>The home's time zone, which room schedules run in, as a POSIX TZ: Central Europe is CET-1CEST,M3.5.0,M10.5.0/3. Empty: UTC.</span>
+      <span>The home's time zone: room schedules run in it, summer time included.</span>
     </div>
-    <input id="timezone" type="text" maxlength="47" spellcheck="false">
-    <button type="submit">Save</button>
-  </form>
+    <div class="tz-now"><b id="tz-name"></b><span id="tz-detail"></span></div>
+    <button type="button" id="tz-change">Change</button>
+  </div>
   <form class="device setting" id="flow-limit-form">
     <div class="who">
       <b>Flow limit</b>
@@ -712,6 +722,126 @@ $("opts-save").onclick = async () => {
   if (await act(`api/rooms/${tuning}/options`, fields, $("opts-error"))) $("opts").close();
 };
 
+/* Time zones. The gateway runs a POSIX TZ rule (its C library has no zone
+ * database), so the page turns the zone picked into one from the browser's
+ * own: the year's clock changes, found day by day and then to the minute,
+ * as "M month.week.weekday/local time". The name goes with it, to show. */
+const MINUTE = 60000, DAY = 1440 * MINUTE, WEEK = 7 * DAY;
+const zoneFormats = {};
+function zoneName(zone, t, locale = "en-US", style = "longOffset") { /* "GMT+01:00", or with "short" "CET" */
+  const key = `${zone} ${locale} ${style}`;
+  const f = zoneFormats[key] || (zoneFormats[key] = new Intl.DateTimeFormat(locale, { timeZone: zone, timeZoneName: style }));
+  return f.formatToParts(t).find((x) => x.type === "timeZoneName").value;
+}
+function zoneOffset(zone, t) { /* minutes east of UTC at t */
+  const m = /([+-])(\d\d):(\d\d)/.exec(zoneName(zone, t)); /* "GMT" alone at UTC */
+  return m ? (m[1] === "-" ? -1 : 1) * (60 * m[2] + +m[3]) : 0;
+}
+function zoneChanges(zone, from, to) {
+  const out = [];
+  let off = zoneOffset(zone, from);
+  for (let t = from; t < to; t += WEEK) { /* a zone's changes are months apart */
+    const next = zoneOffset(zone, Math.min(t + WEEK, to));
+    if (next === off) continue;
+    let lo = t, hi = Math.min(t + WEEK, to);
+    while (hi - lo > MINUTE) {
+      const mid = lo + Math.floor((hi - lo) / 2 / MINUTE) * MINUTE;
+      if (zoneOffset(zone, mid) === off) lo = mid; else hi = mid;
+    }
+    out.push({ at: hi, from: off, to: next });
+    off = next;
+  }
+  return out;
+}
+const hoursMinutes = (m) => `${Math.floor(m / 60)}${m % 60 ? ":" + String(m % 60).padStart(2, "0") : ""}`;
+const posixOffset = (east) => (east > 0 ? "-" : "") + hoursMinutes(Math.abs(east)); /* POSIX counts west */
+const utcLabel = (east) => (east ? `UTC${east > 0 ? "+" : "−"}${hoursMinutes(Math.abs(east))}` : "UTC");
+function changeRule(c) { /* the change in the local time before it */
+  const d = new Date(c.at + c.from * MINUTE);
+  const day = d.getUTCDate(), days = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 0)).getUTCDate();
+  const m = d.getUTCHours() * 60 + d.getUTCMinutes();
+  return `M${d.getUTCMonth() + 1}.${day + 7 > days ? 5 : Math.ceil(day / 7)}.${d.getUTCDay()}${m === 120 ? "" : "/" + hoursMinutes(m)}`;
+}
+function zoneAbbr(zone, t, fallback) { /* POSIX wants 3+ letters; "GMT+1" is not */
+  return ["en-US", "en-GB"].map((l) => zoneName(zone, t, l, "short")).find((n) => /^[A-Z]{3,5}$/.test(n)) || fallback;
+}
+/* The zone's rule from next year on, which the two years after must repeat, and
+ * which what is left of this year must agree with; null when it has none
+ * that fits (a change on "the Friday before the last Sunday", or by the moon). */
+function posixFor(zone, now = Date.now()) {
+  const y = new Date(now).getUTCFullYear(), year = (n) => Date.UTC(y + n, 0, 1);
+  const a = zoneChanges(zone, year(1), year(2));
+  const shape = (cs) => cs.map((c) => `${c.from}>${c.to} ${changeRule(c)}`);
+  const known = shape(a), rest = shape(zoneChanges(zone, now, year(1)));
+  if ([2, 3].some((n) => shape(zoneChanges(zone, year(n), year(n + 1))).join() !== known.join()) || rest.some((c) => !known.includes(c)))
+    return null;
+  if (a.length === 0) return zoneAbbr(zone, year(1), "STD") + posixOffset(zoneOffset(zone, year(1)));
+  const on = a.find((c) => c.to > c.from), off = a.find((c) => c.to < c.from);
+  if (a.length !== 2 || !on || !off) return null;
+  return zoneAbbr(zone, on.at - DAY, "STD") + posixOffset(on.from) + zoneAbbr(zone, on.at + MINUTE, "DST") +
+    (on.to - on.from === 60 ? "" : posixOffset(on.to)) + `,${changeRule(on)},${changeRule(off)}`;
+}
+const zoneCity = (z) => z.split("/").pop().replace(/_/g, " ");
+const zoneRegion = (z) => (z === "UTC" ? "Coordinated Universal Time" : z.split("/").slice(0, -1).join(" / ").replace(/_/g, " "));
+
+function showTimezone() {
+  const name = state.timezone_name || (state.timezone ? "" : "UTC");
+  $("tz-name").textContent = name || state.timezone;
+  let detail = "a rule typed by hand: pick its zone to name it";
+  if (name) {
+    try {
+      detail = `${new Date().toLocaleTimeString([], { timeZone: name, hour: "2-digit", minute: "2-digit" })} · ${utcLabel(zoneOffset(name, Date.now()))}`;
+    } catch { /* a zone this browser does not know */
+      detail = state.timezone;
+    }
+  }
+  $("tz-detail").textContent = detail;
+}
+
+$("tz-change").onclick = () => {
+  const now = Date.now(), here = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const known = Intl.supportedValuesOf ? Intl.supportedValuesOf("timeZone") : []; /* none before Safari 15.4 */
+  const zones = ["UTC", ...known.filter((z) => z !== "UTC")];
+  const offsets = Object.fromEntries(zones.map((z) => [z, zoneOffset(z, now)]));
+  let picked = state.timezone_name || (state.timezone ? null : "UTC");
+  const search = el("input", { type: "search", placeholder: "Search, like Amsterdam", autocomplete: "off" });
+  const list = el("div", { className: "tz-list" });
+  const draw = (scroll) => {
+    const q = search.value.trim().toLowerCase().replace(/ /g, "_");
+    const shown = zones.filter((z) => z.toLowerCase().includes(q));
+    if (q && !shown.includes(picked)) picked = shown[0] || null; /* what Enter or Save takes */
+    list.replaceChildren(...shown.map((z) => {
+      const b = el("button", { type: "button", className: z === picked ? "tz-zone on" : "tz-zone" },
+        el("b", { textContent: zoneCity(z) }), el("span", { textContent: zoneRegion(z) }), el("small", { textContent: utcLabel(offsets[z]) }));
+      b.onclick = () => {
+        picked = z;
+        for (const o of list.querySelectorAll(".on")) o.classList.remove("on");
+        b.classList.add("on");
+      };
+      return b;
+    }));
+    if (scroll) list.querySelector(".on")?.scrollIntoView({ block: "center" });
+  };
+  search.oninput = () => draw();
+  const rule = el("input", { type: "text", placeholder: "Or type a rule, like CET-1CEST,M3.5.0,M10.5.0/3", spellcheck: false,
+    maxLength: 47 });
+  const fields = known.length ? [search, list, rule] : [rule];
+  if (here && here !== picked && offsets[here] != null) {
+    const use = el("button", { type: "button", className: "tz-here", textContent: `Use this device's: ${here.replace(/_/g, " ")}` });
+    use.onclick = () => { picked = here; search.value = ""; draw(true); };
+    fields.unshift(use);
+  }
+  ask({ icon: "clock", title: "Time zone", text: "The home's time zone; summer time follows it.", fields,
+    submit: (error) => {
+      if (rule.value.trim()) return act("api/settings", { timezone: rule.value.trim() }, error); /* by hand: no name */
+      if (!picked) { error.textContent = "Pick a zone."; return false; }
+      const tz = picked === "UTC" ? "" : posixFor(picked, now);
+      if (tz == null) { error.textContent = `${zoneCity(picked)}'s summer time does not fit the rule the gateway runs: pick a zone nearby with the same time, or type its rule.`; return false; }
+      return act("api/settings", { timezone: tz, timezone_name: picked === "UTC" ? "" : picked }, error);
+    } });
+  draw(true); /* once open: a closed dialog does not scroll */
+};
+
 function render() {
   document.body.classList.toggle("away", state.away);
   $("at-home").className = state.away ? "" : "on";
@@ -749,7 +879,7 @@ function render() {
   $("stale-minutes").value = state.stale_minutes;
   $("flow-limit").value = state.flow_limit;
   $("firmware").textContent = `Running ${state.resources.firmware}, started by ${state.resources.reset_reason}`;
-  $("timezone").value = state.timezone;
+  showTimezone();
   $("unassigned-count").textContent = none.length ? `${none.length}` : "";
   $("unassigned").replaceChildren(...(none.length ? none.map(deviceCard)
     : [el("div", { className: "empty", textContent: "Every device has a room." })]));
@@ -770,7 +900,6 @@ async function refresh() {
 $("pair").onclick = () => act("api/pair");
 $("at-home").onclick = () => act("api/home", { away: "0" });
 $("settings").onsubmit = (e) => { e.preventDefault(); act("api/settings", { stale_minutes: $("stale-minutes").value }); };
-$("timezone-form").onsubmit = (e) => { e.preventDefault(); act("api/settings", { timezone: $("timezone").value.trim() }); };
 $("firmware-form").onsubmit = async (e) => {
   e.preventDefault();
   if (await act("api/firmware", $("firmware-file").files[0])) $("error").textContent = "Restarting into the new build…";

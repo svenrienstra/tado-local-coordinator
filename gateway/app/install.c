@@ -104,6 +104,9 @@ size_t install_encode(const struct install *in, uint8_t *out, size_t cap)
     size_t tz = strlen(in->timezone);
     w_byte(&w, (uint8_t)tz);
     w_bytes(&w, in->timezone, tz);
+    size_t name = strlen(in->timezone_name);
+    w_byte(&w, (uint8_t)name);
+    w_bytes(&w, in->timezone_name, name);
     record_end(&w, r);
     for (size_t i = 0; i < in->n_rooms; i++) {
         const struct install_room *room = &in->rooms[i];
@@ -206,6 +209,9 @@ static bool decode(const uint8_t *blob, size_t len, struct install *in, bool nee
             if (!take_string(v, n, &k, in->timezone, INSTALL_TIMEZONE_MAX) ||
                 !install_timezone_ok(in->timezone, strlen(in->timezone)))
                 in->timezone[0] = '\0'; /* none saved, or a bad one: UTC */
+            if (!take_string(v, n, &k, in->timezone_name, INSTALL_TIMEZONE_MAX) ||
+                !install_timezone_ok(in->timezone_name, strlen(in->timezone_name)))
+                in->timezone_name[0] = '\0'; /* none saved: the page shows the rule */
             settings = true;
             break;
         case INSTALL_TAG_ROOM: {

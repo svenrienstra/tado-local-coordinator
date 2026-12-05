@@ -1383,14 +1383,14 @@ static void a_moved_thermostat_keeps_its_id_and_gets_it_served(void)
 
     /* A new time zone moves the home's offset: asked to read it, id kept. */
     rereads = times_logged("RU1234567890: asked to read its config again");
-    CHECK(gateway_set_timezone(&gw, "CET-1CEST,M3.5.0,M10.5.0/3"));
+    CHECK(gateway_set_timezone(&gw, "CET-1CEST,M3.5.0,M10.5.0/3", NULL));
     run(2);
     CHECK(logged("the devices' clock: UTC+60 min") &&
           times_logged("RU1234567890: asked to read its config again") == rereads + 1);
     get.mid = 0x3b05;
     static const uint8_t cet[] = {0x02, 0xb2, 0x02, 0x00, 0x3c};
     CHECK(answered_get(ru, &get, 0x14, 0x104, &a) && a.code == COAP_CODE(2, 5) && holds(&a, module80, sizeof module80) && holds(&a, cet, sizeof cet));
-    CHECK(gateway_set_timezone(&gw, ""));
+    CHECK(gateway_set_timezone(&gw, "", NULL));
     memset(&inst.timezone, 0, sizeof inst.timezone);
 
     /* A flow limit: 30-75 C or 0, kept in flash, and the thermostat is asked
@@ -1615,9 +1615,31 @@ static void auto_without_a_device_and_the_time_zone_setting(void)
     static char out[8192];
     CHECK(web("POST", "/api/settings", "timezone=UTC0", out, sizeof out) == 200 && strcmp(gw.timezone, "UTC0") == 0);
     CHECK(web("POST", "/api/settings", "timezone=a%22b", out, sizeof out) == 400 && strcmp(gw.timezone, "UTC0") == 0);
-    CHECK(web("GET", "/api/state", "", out, sizeof out) == 200 && strstr(out, "\"timezone\":\"UTC0\""));
-    gateway_set_timezone(&gw, "");
+    CHECK(web("GET", "/api/state", "", out, sizeof out) == 200 && strstr(out, "\"timezone\":\"UTC0\"") &&
+          strstr(out, "\"timezone_name\":\"\""));
+    /* The zone's name goes with its rule, kept in flash for the page to show. */
+    static const char CET[] = "timezone=CET-1CEST%2CM3.5.0%2CM10.5.0%2F3&timezone_name=";
+    CHECK(web("POST", "/api/settings", "timezone=CET-1CEST%2CM3.5.0%2CM10.5.0%2F3&timezone_name=Europe%2FAmsterdam", out, sizeof out) == 200 &&
+          strcmp(gw.timezone, "CET-1CEST,M3.5.0,M10.5.0/3") == 0 && strcmp(gw.timezone_name, "Europe/Amsterdam") == 0 &&
+          logged("time zone Europe/Amsterdam (CET-1CEST,M3.5.0,M10.5.0/3)"));
+    CHECK(web("GET", "/api/state", "", out, sizeof out) == 200 && strstr(out, "\"timezone_name\":\"Europe/Amsterdam\""));
+    run_past_save();
+    restart_from_flash();
+    CHECK(strcmp(gw.timezone, "CET-1CEST,M3.5.0,M10.5.0/3") == 0 && strcmp(gw.timezone_name, "Europe/Amsterdam") == 0);
+    char body[160];
+    snprintf(body, sizeof body, "%sEurope%%2FParis", CET); /* the same rule, another name */
+    CHECK(web("POST", "/api/settings", body, out, sizeof out) == 200 && strcmp(gw.timezone_name, "Europe/Paris") == 0);
+    snprintf(body, sizeof body, "%sEurope%%22Paris", CET);
+    CHECK(web("POST", "/api/settings", body, out, sizeof out) == 400 && strcmp(gw.timezone_name, "Europe/Paris") == 0);
+    snprintf(body, sizeof body, "%s%.*s", CET, INSTALL_TIMEZONE_MAX + 1, "America/Argentina/ComodRivadavia/and/much/more/beyond");
+    CHECK(web("POST", "/api/settings", body, out, sizeof out) == 400 && strcmp(gw.timezone_name, "Europe/Paris") == 0);
+    CHECK(web("POST", "/api/settings", "stale_minutes=10&timezone_name=Europe%2FBerlin", out, sizeof out) == 400 &&
+          gw.stale_minutes != 10 && strcmp(gw.timezone_name, "Europe/Paris") == 0); /* a name goes with its rule */
+    /* A rule without a name (an older page, or typed): no name, the rule shows. */
+    CHECK(web("POST", "/api/settings", "timezone=UTC0", out, sizeof out) == 200 && gw.timezone_name[0] == '\0');
+    gateway_set_timezone(&gw, "", NULL);
     memset(&inst.timezone, 0, sizeof inst.timezone);
+    memset(&inst.timezone_name, 0, sizeof inst.timezone_name);
 }
 
 /* A schedule over MQTT: a bad one is refused and the old one stays; a good
@@ -1760,8 +1782,8 @@ static void the_next_change_counts_summer_time(void)
 {
     struct gateway_identity id = identity_in_auto();
     start(&id);
-    CHECK(gateway_set_timezone(&gw, "CET-1CEST,M3.5.0,M10.5.0/3"));
-    CHECK(!gateway_set_timezone(&gw, "CET\"1") && !gateway_set_timezone(&gw, "a&b"));
+    CHECK(gateway_set_timezone(&gw, "CET-1CEST,M3.5.0,M10.5.0/3", NULL));
+    CHECK(!gateway_set_timezone(&gw, "CET\"1", NULL) && !gateway_set_timezone(&gw, "a&b", NULL));
     struct schedule s;
     static const char WEEK[] = "00:00=17,07:00=20;00:00=17;00:00=17;00:00=17;00:00=17;00:00=17;00:00=17";
     CHECK(schedule_parse(WEEK, strlen(WEEK), &s) && gateway_set_schedule(&gw, 11, &s));
@@ -1771,7 +1793,7 @@ static void the_next_change_counts_summer_time(void)
     unix_base = (uint32_t)sat - clock_ms / 1000u; /* the clock jumps there */
     run(1);
     CHECK(gateway_room(&gw, 11)->sched_has_next && gateway_room(&gw, 11)->sched_next_unix == 1806296400u);
-    gateway_set_timezone(&gw, "");
+    gateway_set_timezone(&gw, "", NULL);
     memset(&inst.timezone, 0, sizeof inst.timezone);
 }
 

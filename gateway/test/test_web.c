@@ -76,6 +76,7 @@ static void the_installation_survives_its_encoding(void)
     /* The full table fits the size flash keeps for it. */
     struct install full = {.n_rooms = INSTALL_MAX_ROOMS, .n_devices = INSTALL_MAX_DEVICES};
     memset(full.timezone, 'T', INSTALL_TIMEZONE_MAX); /* the longest time zone */
+    memset(full.timezone_name, 'N', INSTALL_TIMEZONE_MAX); /* and its longest name */
     for (size_t i = 0; i < INSTALL_MAX_ROOMS; i++) {
         full.rooms[i] = (struct install_room){.zone = (uint8_t)(i + 1), .name = "12345678901234567890123",
                                               .setpoint = 2000, .auto_mode = true,
@@ -99,7 +100,7 @@ static void the_installation_survives_its_encoding(void)
     CHECK(sn == INSTALL_MAX_SCHEDULES_BLOB);
     /* ... and comes back whole: every room's Auto and its schedule. */
     static struct install back;
-    CHECK(install_decode(blob, fn, &back) && back.n_rooms == INSTALL_MAX_ROOMS);
+    CHECK(install_decode(blob, fn, &back) && back.n_rooms == INSTALL_MAX_ROOMS && strcmp(back.timezone_name, full.timezone_name) == 0);
     CHECK(install_decode_schedules(sched, sn, &back));
     for (size_t i = 0; i < INSTALL_MAX_ROOMS; i++)
         CHECK(back.rooms[i].auto_mode && !back.rooms[i].off && back.rooms[i].options.window_off &&

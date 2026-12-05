@@ -18,6 +18,7 @@
  *   POST /api/settings                stale_minutes=<n>: a room unconfirmed this
  *                                     long shows as unavailable (0: never);
  *                                     flow_limit=<C>|0; timezone=<POSIX TZ>
+ *                                     [&timezone_name=<zone>, as picked]
  *   POST /api/rooms/<zone>            name=<name>: renames it;
  *                                     setpoint=<C>: sets its setpoint (in
  *                                     Auto: until the schedule's next change);

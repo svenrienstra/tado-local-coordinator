@@ -13,7 +13,7 @@
  *
  * Encoded as version 3: the version byte, then records of tag, length and
  * value (little-endian), ending with an empty end record:
- *   settings: flags (bit 0 away), next_zone, stale_minutes u16[, flow_limit_c[, tz_len, tz]]
+ *   settings: flags (bit 0 away), next_zone, stale_minutes u16[, flow_limit_c[, tz_len, tz[, tz_name_len, tz_name]]]
  *   room:     zone, setpoint u16, away_setpoint u16, name_len, name[, flags]
  *   device:   eui[8], zone, serial_len, serial[, flags[, module u16]]
  * The rooms' schedules go in a blob of their own (install_encode_schedules),
@@ -57,7 +57,7 @@
 #define INSTALL_STALE_MINUTES_DEFAULT 30
 #define INSTALL_STALE_MINUTES_MAX     1440
 #define INSTALL_MAX_BLOB \
-    (1 + 8 + INSTALL_TIMEZONE_MAX + INSTALL_MAX_ROOMS * (18 + INSTALL_NAME_MAX + INSTALL_SOURCE_MAX) + INSTALL_MAX_DEVICES * (15 + INSTALL_SERIAL_MAX) + 2)
+    (1 + 9 + 2 * INSTALL_TIMEZONE_MAX + INSTALL_MAX_ROOMS * (18 + INSTALL_NAME_MAX + INSTALL_SOURCE_MAX) + INSTALL_MAX_DEVICES * (15 + INSTALL_SERIAL_MAX) + 2)
 #define INSTALL_MAX_SCHEDULES_BLOB (1 + INSTALL_MAX_ROOMS * SCHEDULE_DAYS * (5 + 4 * SCHEDULE_DAY_BLOCKS) + 2)
 
 struct install_room {
@@ -86,6 +86,7 @@ struct install {
     uint16_t stale_minutes; /* 0: never */
     uint8_t flow_limit_c;   /* circuit 1's flow limit, TADO_FLOW_LIMIT_MIN_C to _MAX_C; 0: none */
     char timezone[INSTALL_TIMEZONE_MAX + 1]; /* POSIX TZ, "" for UTC */
+    char timezone_name[INSTALL_TIMEZONE_MAX + 1]; /* the zone it was picked as ("Europe/Amsterdam"), "" for none */
     size_t n_rooms;
     struct install_room rooms[INSTALL_MAX_ROOMS];
     size_t n_devices;
