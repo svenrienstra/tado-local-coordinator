@@ -1,0 +1,20 @@
+name: tado gateway
+version: "0.1.0"
+slug: tado_gateway
+description: The tado local gateway's setup page in Home Assistant's sidebar, without exposing the gateway.
+url: https://github.com/svenrienstra/tado-local-coordinator
+arch:
+  - aarch64
+  - amd64
+  - armv7
+ingress: true
+panel_icon: mdi:radiator
+panel_title: tado
+options:
+  host: ""
+  username: admin
+  password: ""
+schema:
+  host: str
+  username: str
+  password: password

@@ -334,7 +334,7 @@ function lockButton(d) {
   const s = d.state || {};
   if (s.child_lock == null) return null;
   const b = el("button", { className: `lock${s.child_lock ? " on" : ""}`, title: s.child_lock ? "Child lock on: unlock" : "Child lock off: lock" }, icon("lock"));
-  b.onclick = () => act(`/api/devices/${d.eui}`, { lock: s.child_lock ? "0" : "1" });
+  b.onclick = () => act(`api/devices/${d.eui}`, { lock: s.child_lock ? "0" : "1" });
   return b;
 }
 
@@ -350,7 +350,7 @@ function moduleButton(d) {
     const v = (prompt(`Boiler interface module id of ${d.serial} (80: Vaillant on eBUS). A wrong id stops the boiler.`,
       d.module ? String(d.module) : "") || "").trim();
     if (!v || !confirm(`Set the boiler interface module id of ${d.serial} to ${v}?`)) return;
-    act(`/api/devices/${d.eui}`, { module: v, current: String(d.module) });
+    act(`api/devices/${d.eui}`, { module: v, current: String(d.module) });
   };
   return b;
 }
@@ -363,7 +363,7 @@ function roomSelect(d) {
     move.append(el("option", { value: String(r.zone), textContent: r.name + (full ? " (full)" : ""), disabled: full }));
   }
   move.value = String(d.zone);
-  move.onchange = () => act(`/api/devices/${d.eui}`, { zone: move.value });
+  move.onchange = () => act(`api/devices/${d.eui}`, { zone: move.value });
   return move;
 }
 
@@ -384,7 +384,7 @@ function roomTile(r) {
     const w = chip("window", "window open · close");
     w.title = "The room holds off for an open window. Click to close it.";
     w.style.cursor = "pointer";
-    w.onclick = () => act(`/api/rooms/${r.zone}/window`, { state: "reset" });
+    w.onclick = () => act(`api/rooms/${r.zone}/window`, { state: "reset" });
     chips.append(w);
   }
   if (d && d.waiting) chips.append(chip("clock", "taking the room"));
@@ -397,20 +397,20 @@ function roomTile(r) {
   const rename = el("button", { title: "Rename" }, icon("edit"));
   rename.onclick = () => {
     const name = prompt("Room name", r.name);
-    if (name && name !== r.name) act(`/api/rooms/${r.zone}`, { name });
+    if (name && name !== r.name) act(`api/rooms/${r.zone}`, { name });
   };
   const del = el("button", { title: "Delete" }, icon("trash"));
-  del.onclick = () => { if (confirm(`Delete ${r.name}?${d ? " Its device goes to No room." : ""}`)) act(`/api/rooms/${r.zone}/delete`); };
+  del.onclick = () => { if (confirm(`Delete ${r.name}?${d ? " Its device goes to No room." : ""}`)) act(`api/rooms/${r.zone}/delete`); };
   const boosting = r.boost_left > 0;
   const boost = el("button", { title: boosting ? "End boost" : `Boost: ${deg(state.boost_setpoint / 100)} for ${state.boost_minutes} min`, className: boosting ? "on" : "" }, icon("bolt"));
   boost.disabled = !d || r.off;
-  boost.onclick = () => act(`/api/rooms/${r.zone}`, { boost: boosting ? "0" : "1" });
+  boost.onclick = () => act(`api/rooms/${r.zone}`, { boost: boosting ? "0" : "1" });
   const power = el("button", { title: r.off ? "Switch on" : "Switch off", className: r.off ? "on" : "" }, icon("power"));
-  power.onclick = () => act(`/api/rooms/${r.zone}`, { off: r.off ? "0" : "1" });
+  power.onclick = () => act(`api/rooms/${r.zone}`, { off: r.off ? "0" : "1" });
   const awayTemp = el("button", { title: `While away: ${r.away_setpoint ? deg(r.away_setpoint / 100) : "off"}` }, icon("moon"));
   awayTemp.onclick = () => {
     const v = prompt("Temperature while away, in °C (empty: off)", r.away_setpoint ? String(r.away_setpoint / 100) : "");
-    if (v !== null) act(`/api/rooms/${r.zone}`, { away_setpoint: v.trim() === "" ? "off" : v.trim().replace(",", ".") });
+    if (v !== null) act(`api/rooms/${r.zone}`, { away_setpoint: v.trim() === "" ? "off" : v.trim().replace(",", ".") });
   };
   const sched = el("button", { title: r.source ? `Schedule, from Home Assistant (${r.source})` : "Schedule" }, icon("cal"));
   sched.onclick = () => openSchedule(r);
@@ -444,7 +444,7 @@ function roomTile(r) {
     timers[r.zone] = setTimeout(() => {
       const c = pending[r.zone];
       if (c === base(r)) { delete pending[r.zone]; return; } /* the clicks cancelled out */
-      act(`/api/rooms/${r.zone}`, { setpoint: (c / 100).toFixed(2) }).then(() => { delete pending[r.zone]; render(); });
+      act(`api/rooms/${r.zone}`, { setpoint: (c / 100).toFixed(2) }).then(() => { delete pending[r.zone]; render(); });
     }, 600);
   };
   const down = el("button", { title: "Lower", textContent: "−" });
@@ -456,7 +456,7 @@ function roomTile(r) {
   const mode = (name, auto) => {
     const b = el("button", { textContent: name, className: !r.off && r.auto === auto ? "on" : "",
       title: auto ? "Follow the schedule" : "Heat to its own setpoint" });
-    b.onclick = () => act(`/api/rooms/${r.zone}`, { mode: auto ? "auto" : "heat" });
+    b.onclick = () => act(`api/rooms/${r.zone}`, { mode: auto ? "auto" : "heat" });
     return b;
   };
   tile.append(el("div", { className: "controls-row" }, el("div", { className: "setpoint" }, down, shown, up),
@@ -482,7 +482,7 @@ function addRoomTile() {
   form.onsubmit = (e) => {
     e.preventDefault();
     const name = input.value.trim();
-    if (name) act("/api/rooms", { name });
+    if (name) act("api/rooms", { name });
   };
   return el("div", { className: "tile add" },
     el("div", { className: "plus" }, icon("plus")),
@@ -584,7 +584,7 @@ function weekProblem(days) {
 
 async function openSchedule(r) {
   $("error").textContent = "";
-  const res = await fetch(`/api/rooms/${r.zone}/schedule`).catch((e) => e);
+  const res = await fetch(`api/rooms/${r.zone}/schedule`).catch((e) => e);
   if (res instanceof Error || !res.ok) { $("error").textContent = "Could not read the schedule"; return; }
   editing = { zone: r.zone, locked: !!r.source, days: parseWeek((await res.json()).schedule) };
   $("sched-title").textContent = `Schedule · ${r.name}${r.auto ? "" : " (in Heat: Auto follows it)"}`;
@@ -608,14 +608,14 @@ $("copy-all").onclick = () => copyDay(0, [1, 2, 3, 4, 5, 6]);
 $("copy-weekend").onclick = () => copyDay(5, [6]);
 $("sched-cancel").onclick = $("sched-close").onclick = () => $("sched").close();
 $("sched-unlink").onclick = async () => {
-  if (!(await act(`/api/rooms/${editing.zone}/source`, { source: "none" }, $("sched-error")))) return;
+  if (!(await act(`api/rooms/${editing.zone}/source`, { source: "none" }, $("sched-error")))) return;
   const r = state.rooms.find((x) => x.zone === editing.zone);
   if (r) { $("sched").close(); openSchedule(r); }
 };
 $("sched-save").onclick = async () => {
   const problem = weekProblem(editing.days);
   if (problem) { $("sched-error").textContent = problem; return; }
-  if (await act(`/api/rooms/${editing.zone}/schedule`, { schedule: formatWeek(editing.days) }, $("sched-error")))
+  if (await act(`api/rooms/${editing.zone}/schedule`, { schedule: formatWeek(editing.days) }, $("sched-error")))
     $("sched").close();
 };
 
@@ -623,7 +623,7 @@ $("sched-save").onclick = async () => {
 let tuning = null;
 async function openOptions(r) {
   $("error").textContent = "";
-  const res = await fetch(`/api/rooms/${r.zone}/options`).catch((e) => e);
+  const res = await fetch(`api/rooms/${r.zone}/options`).catch((e) => e);
   if (res instanceof Error || !res.ok) { $("error").textContent = "Could not read the room's tuning"; return; }
   const o = await res.json();
   tuning = r.zone;
@@ -645,13 +645,13 @@ async function openOptions(r) {
 $("opt-window").onchange = () => { $("opt-minutes").disabled = !$("opt-window").checked; };
 $("opts-cancel").onclick = $("opts-close").onclick = () => $("opts").close();
 $("opts-defaults").onclick = async () => {
-  if (await act(`/api/rooms/${tuning}/options`, { defaults: "1" }, $("opts-error"))) $("opts").close();
+  if (await act(`api/rooms/${tuning}/options`, { defaults: "1" }, $("opts-error"))) $("opts").close();
 };
 $("opts-save").onclick = async () => {
   const on = $("opt-window").checked;
   const fields = { kp: $("opt-kp").value, ki: $("opt-ki").value, kd: $("opt-kd").value, window: on ? "1" : "0" };
   if (on) fields.window_minutes = $("opt-minutes").value; /* off, its time is kept as it is */
-  if (await act(`/api/rooms/${tuning}/options`, fields, $("opts-error"))) $("opts").close();
+  if (await act(`api/rooms/${tuning}/options`, fields, $("opts-error"))) $("opts").close();
 };
 
 function render() {
@@ -699,7 +699,7 @@ function render() {
 
 async function refresh() {
   try {
-    const r = await fetch("/api/state");
+    const r = await fetch("api/state");
     if (!r.ok) throw new Error(r.statusText);
     state = await r.json();
     /* Not while a room menu is open or a name is being typed. */
@@ -709,18 +709,18 @@ async function refresh() {
   }
 }
 
-$("pair").onclick = () => act("/api/pair");
-$("at-home").onclick = () => act("/api/home", { away: "0" });
-$("settings").onsubmit = (e) => { e.preventDefault(); act("/api/settings", { stale_minutes: $("stale-minutes").value }); };
-$("timezone-form").onsubmit = (e) => { e.preventDefault(); act("/api/settings", { timezone: $("timezone").value.trim() }); };
+$("pair").onclick = () => act("api/pair");
+$("at-home").onclick = () => act("api/home", { away: "0" });
+$("settings").onsubmit = (e) => { e.preventDefault(); act("api/settings", { stale_minutes: $("stale-minutes").value }); };
+$("timezone-form").onsubmit = (e) => { e.preventDefault(); act("api/settings", { timezone: $("timezone").value.trim() }); };
 $("firmware-form").onsubmit = async (e) => {
   e.preventDefault();
-  if (await act("/api/firmware", $("firmware-file").files[0])) $("error").textContent = "Restarting into the new build…";
+  if (await act("api/firmware", $("firmware-file").files[0])) $("error").textContent = "Restarting into the new build…";
   $("firmware-file").value = "";
 };
-$("flow-limit-form").onsubmit = (e) => { e.preventDefault(); act("/api/settings", { flow_limit: $("flow-limit").value }); };
-$("away").onclick = () => act("/api/home", { away: "1" });
-$("pair-cancel").onclick = () => act("/api/pair/close");
+$("flow-limit-form").onsubmit = (e) => { e.preventDefault(); act("api/settings", { flow_limit: $("flow-limit").value }); };
+$("away").onclick = () => act("api/home", { away: "1" });
+$("pair-cancel").onclick = () => act("api/pair/close");
 refresh();
 /* Not while the tab is hidden: each poll is work on the gateway's task. */
 setInterval(() => { if (!document.hidden) refresh(); }, 2000);
