@@ -828,7 +828,7 @@ async function showSensorTopics() {
   $("topic-list").replaceChildren(...topics.map((t) => el("option", { value: t })));
   $("topic-picks").replaceChildren(...(topics.length ? [el("span", { textContent: "In Zigbee2MQTT:" })] : []),
     ...topics.map((t) => {
-      const b = el("button", { type: "button", textContent: t.slice(t.indexOf("/") + 1) });
+      const b = el("button", { type: "button", textContent: t.slice(t.indexOf("/") + 1).trim() });
       b.onclick = () => { $("opt-topic").value = t; };
       return b;
     }), ...(list.more ? [el("span", { textContent: "and more: type its topic" })] : []));
@@ -840,7 +840,7 @@ $("opts-save").onclick = async () => {
   const fields = { kp: $("opt-kp").value, ki: $("opt-ki").value, kd: $("opt-kd").value, window: on ? "1" : "0" };
   if (on) fields.window_minutes = $("opt-minutes").value; /* off, its time is kept as it is */
   if (!(await act(`api/rooms/${tuning}/options`, fields, $("opts-error")))) return;
-  const by = measureChoice(), topic = by === "gateway" ? $("opt-topic").value.trim() : ""; /* its device: no topic either */
+  const by = measureChoice(), topic = by === "gateway" ? $("opt-topic").value : ""; /* as typed: a name may end in a space */
   if ((by !== measuring.by || topic !== measuring.topic) &&
       !(await act(`api/rooms/${tuning}/measure`, { by, topic }, $("opts-error")))) return;
   $("opts").close();
