@@ -881,7 +881,6 @@ void app_main(void)
     log_start(esp_reset_reason());
     const esp_app_desc_t *app = esp_app_get_description();
     snprintf(firmware, sizeof firmware, "%.32s, %.11s %.5s", app->version, app->date, app->time);
-    log_f(ESP_LOG_INFO, "started: %s; firmware %s", reset_reason, firmware);
     esp_ota_img_states_t st;
     atomic_store(&firmware_pending, esp_ota_get_state_partition(esp_ota_get_running_partition(), &st) == ESP_OK &&
                                         st == ESP_OTA_IMG_PENDING_VERIFY);
@@ -909,6 +908,11 @@ void app_main(void)
         save_identity(&id);
         log_f(ESP_LOG_WARN, "new identity: home %lu; devices must be paired to it", (unsigned long)id.home_id);
     }
+    /* The home's time zone now, as the gateway sets it later, so the log's
+     * first lines are in it too. */
+    setenv("TZ", install.timezone[0] ? install.timezone : "UTC0", 1);
+    tzset();
+    log_f(ESP_LOG_INFO, "started: %s; firmware %s", reset_reason, firmware);
     log_f(ESP_LOG_INFO, "home %lu, %u room(s), %u device(s), counter floor %lu", (unsigned long)id.home_id,
              (unsigned)install.n_rooms, (unsigned)install.n_devices, (unsigned long)id.counter_floor);
 
