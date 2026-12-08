@@ -90,6 +90,10 @@ struct gateway_ops {
     void (*save_schedules)(void *ctx, const uint8_t *blob, size_t len);
     /* Pulses the CC1312's reset line; NULL where there is none. */
     void (*reset_radio)(void *ctx);
+    /* Optional. The observers of the measures of the rooms the gateway
+     * drives (session_observers), whenever they moved: given back with
+     * gateway_restore_observers at the next start. */
+    bool (*save_observers)(void *ctx, const struct session_observer_saved *list, size_t n); /* false: try again */
 };
 
 enum gateway_pair_state {
@@ -200,6 +204,11 @@ struct gateway {
         /* Measured by the gateway (docs/PLAN.md "Virtual devices"): the
          * temperature sent for it, while GATEWAY_SENT_TEMP_MAX_MS fresh. */
         bool gateway_measures;
+        /* And owns it on air: its devices follow the controller's demand
+         * (session_set_zone_owned); off by default, only while measured. */
+        bool gateway_drives;
+        bool has_last_temp;    /* the temperature its measure last carried */
+        int16_t last_temp;
         char measure_topic[INSTALL_TOPIC_MAX + 1]; /* read from this topic too, "" none */
         bool has_sent_temp;
         int16_t sent_temp;     /* centi-degrees C */
@@ -212,6 +221,8 @@ struct gateway {
         uint8_t ctl_demand;    /* percent, at its last step */
     } rooms[INSTALL_MAX_ROOMS];
     uint32_t ctl_due_ms;
+    bool observers_due;          /* the session's observers moved: saved at the next run */
+    uint32_t observers_retry_ms;
     uint32_t measure_topics_gen; /* moves when a room's measure topic does: the MQTT side subscribes again */
     /* Zigbee2MQTT's temperature sensors, as topics to offer for a room (the
      * MQTT side scans its device list, z2m.h). */
@@ -306,6 +317,16 @@ bool gateway_set_room_source(struct gateway *g, uint8_t zone, const char *source
  * (gateway_room_temperature); kept in flash. False for no such room, or a
  * zone above INSTALL_MEASURED_ZONE_MAX. */
 bool gateway_set_room_measured(struct gateway *g, uint8_t zone, bool by_gateway);
+
+/* Whether the gateway owns the room on air, its devices following its
+ * controller's demand (docs/PLAN.md "Virtual devices" phase B). Only for a
+ * room it measures (measured off turns this off too). Every device of the
+ * room gets its config written and the heat source reads its own again.
+ * False for no such room, or on without measured. */
+bool gateway_set_room_driven(struct gateway *g, uint8_t zone, bool driven);
+
+/* The observers saved_observers kept, at start, after gateway_init. */
+void gateway_restore_observers(struct gateway *g, const struct session_observer_saved *list, size_t n);
 
 /* The gateway's millisecond clock (link_ops.now_ms). */
 uint32_t gateway_now_ms(struct gateway *g);

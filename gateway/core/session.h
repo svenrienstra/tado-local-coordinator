@@ -60,6 +60,8 @@
 #define SESSION_HOPS_IN_FLIGHT 2
 /* A hop not sent by then is dropped: zone state is a running value. */
 #define SESSION_HOP_LIFETIME_MS 30000u
+#define SESSION_MAX_OBSERVERS 2 /* of one owned zone's measure: the heat source, and one more */
+#define SESSION_NOTIFY_EVERY_MS (10u * 60u * 1000u) /* an unchanged measure, notified again */
 #define SESSION_MAX_DEVICE_WRITES 4 /* lock, config and reboot requests to devices at once */
 #define SESSION_MAX_PACKET  MAC_UNICAST_MAX_PACKET /* what one unicast frame carries */
 /* The zone document is the largest: about 230 bytes with one member and
@@ -126,6 +128,10 @@ struct session_ops {
     void (*on_request)(void *ctx, const uint8_t device[8], uint8_t code, const char *path, bool answered);
     /* Optional. The joiner answered d/pair under our network key. */
     void (*on_joined)(void *ctx, const uint8_t device[8]);
+    /* Optional. The observe registrations moved (a new one, one gone, or a
+     * sequence past its mark): store session_observers' list, so a restart
+     * notifies under the same tokens with higher values. */
+    void (*observers_moved)(void *ctx);
 };
 
 struct session_answer {
@@ -155,6 +161,31 @@ struct session_write {
     uint8_t packet[SESSION_MAX_PACKET];
 };
 
+/* An observe registration of an owned zone's measure (GET z<N> with Observe
+ * 0, freedo tado/zone_owner.go): notified under its token, its sequence
+ * always rising, also across a restart (the caller keeps seq_mark). */
+struct session_observer {
+    bool used;
+    uint8_t eui[8];
+    uint8_t token[8], tkl;
+    uint16_t port;                 /* where its GET came from */
+    uint32_t seq;                  /* the Observe value last sent */
+    uint32_t seq_mark;             /* seq stays below it; stored by the caller */
+    bool sent_any;
+    uint8_t sent[TADO_MEASURE_MAX], sent_len;
+    uint32_t sent_ms;
+    int handle;                    /* its notification still on the CC1312, or -1 */
+};
+
+/* What the caller keeps of a registration over a restart. */
+struct session_observer_saved {
+    uint8_t zone;
+    uint8_t eui[8];
+    uint8_t token[8], tkl;
+    uint16_t port;
+    uint32_t seq;
+};
+
 struct session_zone {
     bool used;
     uint8_t zone;
@@ -178,6 +209,16 @@ struct session_zone {
     struct session_write write;     /* the zone state, to its owner */
     uint8_t state[64];              /* the z/s block that write carries */
     uint8_t state_len;
+    /* The gateway owns the zone (session_set_zone_owned): its members follow
+     * the measure it serves and pushes, and take its state writes, each. */
+    bool owned;
+    bool has_measure;
+    uint8_t measure[TADO_MEASURE_MAX], measure_len;
+    struct session_observer observers[SESSION_MAX_OBSERVERS];
+    struct session_write member_writes[SESSION_MAX_MEMBERS - 1]; /* members[1..], when owned */
+    int push_handle[SESSION_MAX_MEMBERS];
+    uint16_t push_mid[SESSION_MAX_MEMBERS];
+    uint32_t push_ms[SESSION_MAX_MEMBERS];
 };
 
 /* The zone's owner, members[0]: it measures, reports and takes the writes. */
@@ -358,6 +399,25 @@ const struct session_zone *session_zone(const struct session *s, uint8_t zone);
 
 /* Forgets the zone: it is no longer served. */
 void session_drop_zone(struct session *s, uint8_t zone);
+
+/* The gateway owns the zone, or no longer: true when that changed. The
+ * caller then has its devices' configs written (the documents move) and the
+ * heat source read its own. Off drops the measure and its observers. */
+bool session_set_zone_owned(struct session *s, uint8_t zone, bool owned);
+
+/* An owned zone's measure, once a minute: served to a GET of z<N> or z/p,
+ * notified to its observers when it changed or every
+ * SESSION_NOTIFY_EVERY_MS, and pushed to every member (PUT z/p?lid=N).
+ * has false: none (no GET is answered, nothing pushed). */
+void session_set_zone_measure(struct session *s, uint8_t zone, bool has, int16_t temp_centi, uint8_t demand,
+                              uint16_t humidity_deci, uint32_t now_ms);
+
+/* The registrations to keep over a restart, each with its mark as seq; how
+ * many (at most cap). */
+size_t session_observers(const struct session *s, struct session_observer_saved *out, size_t cap);
+
+/* One kept: false when the zone is not owned or the device is in it no more. */
+bool session_restore_observer(struct session *s, const struct session_observer_saved *o);
 
 /* Opens a pair window here only: the caller opens the CC1312's own with
  * PAIR_WINDOW over the host link. */

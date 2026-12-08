@@ -123,6 +123,12 @@ static inline bool tado_zone_options_same(const struct tado_zone_options *a, con
 
 struct tado_zone_doc {
     bool hot_water;
+    /* The gateway owns the zone (a heating zone, 1-99): it is the owner
+     * (63a0 <it>/z/s) and the measuring endpoint (6040 <it>/z<N>), and the
+     * members follow its measure (freedo tado/build_zone_config.go). NULL:
+     * members[0] owns it. */
+    const uint8_t *gateway_owner;
+    uint8_t zone;
     const struct tado_zone_member *members;
     size_t n_members;
     const uint8_t *heat_source; /* the circuit's heat source (the wall thermostat), NULL: no circuit */
@@ -131,6 +137,34 @@ struct tado_zone_doc {
 };
 
 size_t tado_zone_document(uint8_t *out, size_t cap, const struct tado_zone_doc *z);
+
+/* The measure of a zone the gateway owns, as a valve owner sends it (freedo
+ * ZoneMeasureBody): 4060 the zone temperature (centi-C), 40a0 the demand
+ * (%, 0-100), 0135 the humidity (tenths of %; the thermostat took no measure
+ * without it). */
+#define TADO_MEASURE_MAX 15
+size_t tado_measure_body(uint8_t *out, size_t cap, int16_t temp_centi, uint8_t demand, uint16_t humidity_deci);
+
+/* Its Max-Age, as the captured pushes carry it: 1800 s. */
+#define TADO_MEASURE_MAX_AGE_S 1800
+
+/* The answer to a GET of the measure (z<N>, z/p): ACK 2.05 with
+ * Content-Format octets and Max-Age, and Observe seq when observe (a
+ * registration, freedo PROTOCOL.md "z<N>": never a plain 2.05 to it). */
+size_t tado_measure_answer(uint8_t *out, size_t cap, const struct coap_msg *request,
+                           const struct lowpan_datagram *from, const uint8_t *body, size_t body_len, bool observe,
+                           uint32_t seq, const uint8_t coordinator[8], const uint8_t device[8]);
+
+/* A notification of an observed measure: NON 2.05 under the registration's
+ * token, Observe seq, to the port the registration came from. */
+size_t tado_measure_notify(uint8_t *out, size_t cap, const uint8_t *token, uint8_t tkl, uint32_t seq, uint16_t mid,
+                           uint16_t dst_port, const uint8_t *body, size_t body_len, const uint8_t coordinator[8],
+                           const uint8_t device[8]);
+
+/* The owner's push of the measure to a member: CON PUT z/p?lid=<zone>, no
+ * token, Content-Format octets and Max-Age (freedo BuildZoneMeasureCoAP). */
+size_t tado_measure_push(uint8_t *out, size_t cap, uint8_t zone, const uint8_t *body, size_t body_len, uint16_t mid,
+                         const uint8_t coordinator[8], const uint8_t device[8]);
 
 /* A heating zone's state as a device reads it (GET h/<home>/z/<n>/s) and as
  * the coordinator writes it (PUT z/s?id=<n>), in the captured tag order

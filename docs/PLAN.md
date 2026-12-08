@@ -830,6 +830,25 @@ rooms that heat only while the boiler runs (3.8).
     back (owner to device) tested on the host, and a room chosen with the
     user (a valve-only room first; a sensor in such a room is untried
     anywhere).
+    **Built (2026-12-08), not yet on air:** a room's "Drive it" (room
+    settings, `drive=1` on `/api/rooms/N/measure`; off by default, only for
+    a room the gateway measures, kept in flash) makes the gateway its owner:
+    the zone document as above, roles without the elected bit (the
+    thermostat's ETag also moves with each owned zone), `z<N>`, `z/p?lid=N`
+    and the legacy `z/p` served with Observe (ACK 2.05, Observe, Max-Age
+    1800; nothing before a measure exists, never a plain 2.05 to a
+    registration), NON notifications on a change and every 10 minutes, a
+    `PUT z/p?lid=N` to each member every minute, the zone's state written to
+    every member, the observers kept in NVS (`obs`) with a sequence mark 256
+    ahead. The room's demand in Home Assistant is the controller's. In a
+    driven room the zone temperature a member reports (4060) is never used:
+    it is the gateway's own measure read back. The way back (Drive it off)
+    restores freedo's documents byte for byte (host test). The user chose
+    the Living room first, the one with the wall thermostat as a member: a
+    thermostat as a plain member (0x03, no elected bit) of an owned zone is
+    untried anywhere; whether its dial still sets the room is unknown. A
+    build without phase B answers no `GET z<N>`: turn Drive it off before
+    any downgrade.
 - **Air conditioning as a room's heat** (asked 2026-12-02): a room heated by
   a Home Assistant climate entity (heat pump / AC) instead of valves and the
   boiler. The gateway would run the room's demand itself and drive the AC

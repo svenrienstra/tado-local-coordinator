@@ -343,6 +343,25 @@ static void gw_save_schedules(void *ctx, const uint8_t *blob, size_t len)
     save(nvs_set_blob(nvs, "sched", blob, len), "sched");
 }
 
+/* The observers of driven rooms' measures, as the session lists them: a
+ * blob of whole records, none when the list is empty. */
+static bool gw_save_observers(void *ctx, const struct session_observer_saved *list, size_t n)
+{
+    (void)ctx;
+    if (n)
+        return save(nvs_set_blob(nvs, "obs", list, n * sizeof *list), "obs");
+    esp_err_t err = nvs_erase_key(nvs, "obs");
+    return err == ESP_ERR_NVS_NOT_FOUND || (err == ESP_OK && nvs_commit(nvs) == ESP_OK);
+}
+
+static void restore_observers(void)
+{
+    static struct session_observer_saved list[INSTALL_MAX_ROOMS * SESSION_MAX_OBSERVERS];
+    size_t len = sizeof list;
+    if (nvs_get_blob(nvs, "obs", list, &len) == ESP_OK && len % sizeof list[0] == 0)
+        gateway_restore_observers(&gw, list, len / sizeof list[0]);
+}
+
 static void gw_save_install(void *ctx, const uint8_t *blob, size_t len)
 {
     (void)ctx;
@@ -1173,9 +1192,11 @@ void app_main(void)
                                            .save_channel = gw_save_channel,
                                            .save_install = gw_save_install,
                                            .save_schedules = gw_save_schedules,
+                                           .save_observers = gw_save_observers,
                                            .reset_radio = cc1312_reset};
     static const struct gwlink_ops link = {.write = link_write, .read = link_read, .now_ms = link_now};
     gateway_init(&gw, &id, &install, &ops, &link);
+    restore_observers();
 
     mqtt_start();
     xTaskCreate(gateway_task, "gateway", 16384, NULL, 5, NULL);

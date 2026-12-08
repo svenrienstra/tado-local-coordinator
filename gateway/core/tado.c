@@ -149,11 +149,14 @@ size_t tado_zone_document(uint8_t *out, size_t cap, const struct tado_zone_doc *
     if (z->n_members == 0)
         return 0;
     const uint8_t *owner = z->members[0].eui;
+    bool owned = z->gateway_owner && !z->hot_water && z->zone >= 1 && z->zone <= 99;
+    if (z->gateway_owner && !owned)
+        return 0;
     struct out o = {.p = out, .cap = cap};
     bool ok = true;
     tlv_u8(&o, 0x6020, z->hot_water ? 2 : 1);
     tlv_u8(&o, 0x63e0, 1); /* enabled */
-    ok &= endpoint(&o, 0x63a0, owner, "s");
+    ok &= endpoint(&o, 0x63a0, owned ? z->gateway_owner : owner, "s");
     for (size_t i = 0; !z->hot_water && i < z->n_members; i++)
         if (z->members[i].valve)
             ok &= endpoint(&o, 0x8200, z->members[i].eui, "cpe");
@@ -172,7 +175,21 @@ size_t tado_zone_document(uint8_t *out, size_t cap, const struct tado_zone_doc *
     if (!z->hot_water) {
         if (circuit)
             tlv_u8(&o, 0x6060, z->circuit);
-        ok &= endpoint(&o, 0x6040, owner, "p");
+        if (owned) {
+            /* /z<N>, no query: the thermostat observes it and parses a path
+             * of at most 4 characters, one subscription per path (freedo
+             * PROTOCOL.md "z<N>"). */
+            char base[48], res[8];
+            if (tado_zone_uri(base, sizeof base, z->gateway_owner)) {
+                base[strlen(base) - 2] = '\0'; /* .../z/ -> .../ */
+                snprintf(res, sizeof res, "z%u", z->zone);
+                tlv_uri(&o, 0x6040, base, res);
+            } else {
+                ok = false;
+            }
+        } else {
+            ok &= endpoint(&o, 0x6040, owner, "p");
+        }
         struct tado_zone_options t = tado_zone_options_served(&z->options);
         tlv_u16(&o, 0x6080, t.kp);
         tlv_u16(&o, 0x60a0, t.ki);
@@ -623,4 +640,70 @@ size_t tado_zone_state_write(uint8_t *out, size_t cap, uint8_t zone, const uint8
                              uint16_t mid, const uint8_t coordinator[8], const uint8_t device[8])
 {
     return bridge_request(out, cap, COAP_PUT, "z/s", zone, state, state_len, mid, coordinator, device);
+}
+
+size_t tado_measure_body(uint8_t *out, size_t cap, int16_t temp_centi, uint8_t demand, uint16_t humidity_deci)
+{
+    struct out o = {.p = out, .cap = cap};
+    tlv_u16(&o, 0x4060, (uint16_t)temp_centi);
+    tlv_u8(&o, 0x40a0, demand > 100 ? 100 : demand);
+    tlv_u16(&o, 0x0135, humidity_deci > 1000 ? 1000 : humidity_deci);
+    return done(&o);
+}
+
+/* Observe's value in as few bytes as it needs (0: none). */
+static size_t observe_value(uint32_t seq, uint8_t b[3])
+{
+    seq &= 0xffffff;
+    size_t n = seq > 0xffff ? 3 : seq > 0xff ? 2 : seq ? 1 : 0;
+    for (size_t i = 0; i < n; i++)
+        b[i] = (uint8_t)(seq >> (8 * (n - 1 - i)));
+    return n;
+}
+
+static const uint8_t MEASURE_CF = CONTENT_FORMAT_OCTETS;
+static const uint8_t MEASURE_AGE[2] = {TADO_MEASURE_MAX_AGE_S >> 8, TADO_MEASURE_MAX_AGE_S & 0xff};
+
+size_t tado_measure_answer(uint8_t *out, size_t cap, const struct coap_msg *request,
+                           const struct lowpan_datagram *from, const uint8_t *body, size_t body_len, bool observe,
+                           uint32_t seq, const uint8_t coordinator[8], const uint8_t device[8])
+{
+    struct coap_msg m = {.type = COAP_ACK, .code = COAP_CODE(2, 5), .mid = request->mid, .tkl = request->tkl,
+                         .payload = body, .payload_len = body_len};
+    memcpy(m.token, request->token, request->tkl);
+    uint8_t obs[3];
+    if (observe)
+        coap_add_option(&m, COAP_OPT_OBSERVE, obs, observe_value(seq, obs));
+    coap_add_option(&m, COAP_OPT_CONTENT_FORMAT, &MEASURE_CF, 1);
+    coap_add_option(&m, COAP_OPT_MAX_AGE, MEASURE_AGE, 2);
+    return datagram(out, cap, &m, from->dst_port, from->src_port, coordinator, device);
+}
+
+size_t tado_measure_notify(uint8_t *out, size_t cap, const uint8_t *token, uint8_t tkl, uint32_t seq, uint16_t mid,
+                           uint16_t dst_port, const uint8_t *body, size_t body_len, const uint8_t coordinator[8],
+                           const uint8_t device[8])
+{
+    if (tkl > 8)
+        return 0;
+    struct coap_msg m = {.type = COAP_NON, .code = COAP_CODE(2, 5), .mid = mid, .tkl = tkl, .payload = body,
+                         .payload_len = body_len};
+    memcpy(m.token, token, tkl);
+    uint8_t obs[3];
+    coap_add_option(&m, COAP_OPT_OBSERVE, obs, observe_value(seq, obs));
+    coap_add_option(&m, COAP_OPT_CONTENT_FORMAT, &MEASURE_CF, 1);
+    coap_add_option(&m, COAP_OPT_MAX_AGE, MEASURE_AGE, 2);
+    return datagram(out, cap, &m, LOWPAN_COAP_PORT, dst_port, coordinator, device);
+}
+
+size_t tado_measure_push(uint8_t *out, size_t cap, uint8_t zone, const uint8_t *body, size_t body_len, uint16_t mid,
+                         const uint8_t coordinator[8], const uint8_t device[8])
+{
+    struct coap_msg m = {.type = COAP_CON, .code = COAP_PUT, .mid = mid, .payload = body, .payload_len = body_len};
+    coap_add_path(&m, "z/p");
+    coap_add_option(&m, COAP_OPT_CONTENT_FORMAT, &MEASURE_CF, 1);
+    coap_add_option(&m, COAP_OPT_MAX_AGE, MEASURE_AGE, 2);
+    char query[8]; /* the message points at it until it is encoded */
+    int qn = snprintf(query, sizeof query, "lid=%u", zone);
+    coap_add_option(&m, COAP_OPT_URI_QUERY, query, (size_t)qn);
+    return datagram(out, cap, &m, LOWPAN_COAP_PORT, LOWPAN_COAP_PORT, coordinator, device);
 }

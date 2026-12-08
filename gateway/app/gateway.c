@@ -335,6 +335,7 @@ static void save_install(struct gateway *g)
         o->off = r->off;
         o->auto_mode = r->auto_mode;
         o->gateway_measures = r->gateway_measures;
+        o->gateway_drives = r->gateway_drives;
         memcpy(o->measure_topic, r->measure_topic, sizeof o->measure_topic);
         o->options = r->options;
         memcpy(o->name, r->name, sizeof o->name);
@@ -400,13 +401,18 @@ static bool sync_session(struct gateway *g)
         }
         const struct session_zone *z = session_zone(&g->session, r->zone);
         bool same = z ? z->n_members == n && memcmp(z->members, members, n * sizeof *members) == 0 : n == 0;
-        if (same)
+        if (same) {
+            if (z)
+                session_set_zone_owned(&g->session, r->zone, r->gateway_drives);
             continue;
+        }
         bool new_owner = !z || !n || memcmp(session_zone_owner(z), members[0].eui, 8) != 0;
-        if (n)
+        if (n) {
             session_set_zone_members(&g->session, r->zone, members, n);
-        else
+            session_set_zone_owned(&g->session, r->zone, r->gateway_drives);
+        } else {
             session_drop_zone(&g->session, r->zone);
+        }
         /* Another device measures the room, or none: start its values afresh,
          * in Home Assistant too. */
         if (new_owner) {
@@ -575,8 +581,11 @@ static enum gateway_measure room_measure(struct gateway *g, const struct gateway
         *centi = r->sent_temp;
         return GATEWAY_MEASURE_SENT;
     }
-    /* The zone's (4060) first, as the room shows it, then its own; each by its own age. */
-    if ((r->r.fields & TADO_ZONE_TEMPERATURE) && now(g) - r->zone_temp_ms <= GATEWAY_DEVICE_TEMP_MAX_MS) {
+    /* The zone's (4060) first, as the room shows it, then its own; each by its own age.
+     * Not the zone's in a room the gateway drives: that is the measure it
+     * pushed itself, read back. */
+    if (!r->gateway_drives && (r->r.fields & TADO_ZONE_TEMPERATURE) &&
+        now(g) - r->zone_temp_ms <= GATEWAY_DEVICE_TEMP_MAX_MS) {
         *centi = r->r.zone_temperature;
         return GATEWAY_MEASURE_DEVICE;
     }
@@ -585,6 +594,26 @@ static enum gateway_measure room_measure(struct gateway *g, const struct gateway
         return GATEWAY_MEASURE_DEVICE;
     }
     return GATEWAY_MEASURE_NONE;
+}
+
+/* A room the gateway owns on air: its measure to the session, which serves,
+ * notifies and pushes it; its demand to Home Assistant. With no temperature
+ * the measure goes on with the last one and no demand, so the thermostat
+ * holds no stale demand (it keeps the last notified one). */
+static void drive_room(struct gateway *g, struct gateway_room *r, enum gateway_measure source, int16_t temp)
+{
+    if (source != GATEWAY_MEASURE_NONE) {
+        r->has_last_temp = true;
+        r->last_temp = temp;
+    }
+    uint8_t demand = source != GATEWAY_MEASURE_NONE ? r->ctl_demand : 0;
+    uint16_t humidity = (r->r.fields & TADO_HUMIDITY) ? r->r.humidity : 0;
+    session_set_zone_measure(&g->session, r->zone, r->has_last_temp, r->last_temp, demand, humidity, now(g));
+    if (!(r->r.fields & TADO_DEMAND) || r->r.demand != demand) {
+        r->r.fields |= TADO_DEMAND;
+        r->r.demand = demand;
+        r->dirty = true;
+    }
 }
 
 /* Steps every room's controller once a minute (zonectl.h) on what the zone
@@ -624,6 +653,8 @@ static void step_controllers(struct gateway *g)
         r->ctl_demand = on && source != GATEWAY_MEASURE_NONE
                             ? zonectl_step(&r->ctl, gains.kp, gains.ki, gains.kd, (int16_t)setpoint, temp)
                             : 0;
+        if (r->gateway_drives)
+            drive_room(g, r, source, temp);
     }
 }
 
@@ -969,8 +1000,10 @@ static void session_report(void *ctx, const uint8_t device[8], const char *path,
      * member's are its own only. */
     struct gateway_room *room = gateway_room(g, d->zone);
     if (room && owner_of(g, d->zone) == d) {
-        struct tado_report before = room->r;
-        ha_merge(&room->r, r);
+        struct tado_report before = room->r, mine = *r;
+        if (room->gateway_drives) /* its demand is the controller's here (step_controllers) */
+            mine.fields &= ~(uint32_t)TADO_DEMAND;
+        ha_merge(&room->r, &mine);
         room->dirty |= memcmp(&before, &room->r, sizeof before) != 0;
         if (r->fields & TADO_TEMPERATURE)
             room->temp_ms = now(g);
@@ -1018,6 +1051,8 @@ void gateway_new_identity(struct gateway_identity *id, void (*rng)(void *ctx, ui
     id->channel_khz = GATEWAY_CHANNEL_KHZ;
 }
 
+static void session_observers_moved(void *ctx);
+
 void gateway_init(struct gateway *g, const struct gateway_identity *id, const struct install *in,
                   const struct gateway_ops *ops, const struct gwlink_ops *link_ops)
 {
@@ -1037,6 +1072,7 @@ void gateway_init(struct gateway *g, const struct gateway_identity *id, const st
                             .on_report = session_report,
                             .on_request = session_request,
                             .on_joined = session_joined,
+                            .observers_moved = session_observers_moved,
                             .locked = session_locked,
                             .schedule = session_schedule,
                             .module = session_module,
@@ -1052,6 +1088,7 @@ void gateway_init(struct gateway *g, const struct gateway_identity *id, const st
         r->off = in->rooms[i].off;
         r->auto_mode = in->rooms[i].auto_mode;
         r->gateway_measures = in->rooms[i].gateway_measures;
+        r->gateway_drives = in->rooms[i].gateway_measures && in->rooms[i].gateway_drives;
         memcpy(r->measure_topic, in->rooms[i].measure_topic, sizeof r->measure_topic);
         r->options = in->rooms[i].options;
         r->schedule = in->rooms[i].schedule;
@@ -1326,7 +1363,53 @@ bool gateway_set_room_measured(struct gateway *g, uint8_t zone, bool by_gateway)
     r->gateway_measures = by_gateway;
     save_soon(g);
     notice(g, "room %s: measured by %s", r->name, by_gateway ? "the gateway, with the temperature sent for it" : "its device");
+    if (!by_gateway)
+        gateway_set_room_driven(g, zone, false);
     return true;
+}
+
+bool gateway_set_room_driven(struct gateway *g, uint8_t zone, bool driven)
+{
+    struct gateway_room *r = gateway_room(g, zone);
+    if (!r || (driven && !r->gateway_measures))
+        return false;
+    if (r->gateway_drives == driven)
+        return true;
+    r->gateway_drives = driven;
+    r->has_last_temp = false;
+    session_set_zone_owned(&g->session, zone, driven);
+    if (driven) {
+        /* A measure before the thermostat reads its new config and registers:
+         * a registration left unanswered may not come again. The controller
+         * already ran on this room (it runs for every room). */
+        int16_t temp = 0;
+        drive_room(g, r, room_measure(g, r, &temp), temp);
+    } else if (r->r.fields & TADO_DEMAND) {
+        r->r.fields &= ~(uint32_t)TADO_DEMAND; /* the controller's: its device reports its own again */
+        r->dirty = true;
+    }
+    /* The zone's document moved: its devices take it (written, the
+     * thermostat asked to read its own, whose ETag moved with it). */
+    configs_due(g, false, zone, zone);
+    save_soon(g);
+    notice(g, "room %s: %s", r->name,
+           driven ? "the gateway owns it now; its devices follow its demand"
+                  : "its device owns it again; the gateway no longer drives it");
+    return true;
+}
+
+static void session_observers_moved(void *ctx)
+{
+    struct gateway *g = ctx;
+    g->observers_due = true;
+}
+
+void gateway_restore_observers(struct gateway *g, const struct session_observer_saved *list, size_t n)
+{
+    for (size_t i = 0; i < n; i++)
+        if (session_restore_observer(&g->session, &list[i]))
+            notice(g, "zone %u: an observer of its measure, kept from before the restart", list[i].zone);
+    g->observers_due = false;
 }
 
 bool gateway_room_temperature(struct gateway *g, uint8_t zone, const char *payload, size_t len)
@@ -1928,6 +2011,12 @@ void gateway_run(struct gateway *g, uint32_t timeout_ms)
     watch_modules(g);
     run_schedules(g, false);
     step_controllers(g);
+    if (g->observers_due && g->ops.save_observers && (int32_t)(now(g) - g->observers_retry_ms) >= 0) {
+        struct session_observer_saved list[INSTALL_MAX_ROOMS * SESSION_MAX_OBSERVERS];
+        g->observers_due =
+            !g->ops.save_observers(g->ops.ctx, list, session_observers(&g->session, list, sizeof list / sizeof list[0]));
+        g->observers_retry_ms = now(g) + 10000; /* a failed write: again in 10 s, not every run */
+    }
     watch_weeks(g);
     session_tick(&g->session, now(g));
     watch_pairing(g);

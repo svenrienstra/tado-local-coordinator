@@ -2138,6 +2138,341 @@ static void keeps_the_kind_of_overlay_the_device_reports(void)
     CHECK(s.zones[0].overlay_kind == TADO_OVERLAY_MANUAL);
 }
 
+/* --- the gateway as a zone's owner (docs/PLAN.md "Virtual devices", phase B) -- */
+
+/* The value of the first TLV with that tag in doc, or NULL. */
+static const uint8_t *tlv_of(const uint8_t *doc, size_t len, uint16_t tag, size_t *n)
+{
+    for (size_t i = 0; i + 3 <= len; i += 3u + doc[i + 2])
+        if ((unsigned)(doc[i] << 8 | doc[i + 1]) == tag && i + 3u + doc[i + 2] <= len) {
+            *n = doc[i + 2];
+            return &doc[i + 3];
+        }
+    return NULL;
+}
+
+static bool tlv_is(const uint8_t *doc, size_t len, uint16_t tag, const char *text)
+{
+    size_t n;
+    const uint8_t *v = tlv_of(doc, len, tag, &n);
+    return v && n == strlen(text) && memcmp(v, text, n) == 0;
+}
+
+/* The role the device's d/config gives it in zone, or -1. */
+static int role_in(const uint8_t *doc, size_t len, uint8_t zone)
+{
+    for (size_t i = 0; i + 5 <= len; i += 3u + doc[i + 2])
+        if (doc[i] == 0x01 && doc[i + 1] == 0x5e && doc[i + 2] == 2 && doc[i + 4] == zone)
+            return doc[i + 3];
+    return -1;
+}
+
+static uint32_t thermostat_home(void)
+{
+    const uint8_t *h = V("in.thermostat_home_id")->data;
+    return (uint32_t)h[0] << 24 | h[1] << 16 | h[2] << 8 | h[3];
+}
+
+/* Owned, zone 4's document names the gateway as owner (z/s) and its z4 as
+ * the measuring endpoint; no member is elected, the thermostat keeps its
+ * heat-source role; zone 5 is untouched. Given back, every document is the
+ * one freedo serves again, byte for byte. */
+static void an_owned_zone_names_the_gateway_and_elects_none_and_goes_back(void)
+{
+    static struct session s;
+    serving_a_thermostat(&s, 80);
+    const uint8_t *ru = V("in.member_thermostat_eui")->data, *va = V("in.member_valve_eui")->data;
+    char path[48], base[48], want[64];
+    snprintf(path, sizeof path, "h/%u/z/4/config", thermostat_home());
+    uint8_t doc[SESSION_MAX_DOCUMENT];
+    size_t n;
+    CHECK(!session_set_zone_owned(&s, 4, false)); /* not owned: nothing changed */
+    CHECK(session_set_zone_owned(&s, 4, true) && !session_set_zone_owned(&s, 4, true));
+    CHECK(read_document(&s, va, path, doc, sizeof doc, &n));
+    CHECK(tado_zone_uri(base, sizeof base, coordinator()));
+    snprintf(want, sizeof want, "%ss", base);
+    CHECK(tlv_is(doc, n, 0x63a0, want));
+    base[strlen(base) - 2] = '\0';
+    snprintf(want, sizeof want, "%sz4", base);
+    CHECK(tlv_is(doc, n, 0x6040, want));
+    CHECK(read_document(&s, ru, "d/RU0000000001/config", doc, sizeof doc, &n));
+    CHECK(role_in(doc, n, 4) == (TADO_ROLE_HEAT_SOURCE | 1) && role_in(doc, n, 5) == TADO_ROLE_HEAT_SOURCE);
+    CHECK(read_document(&s, va, "d/VA0000000001/config", doc, sizeof doc, &n));
+    CHECK(role_in(doc, n, 4) == TADO_ROLE_MEMBER);
+    snprintf(path, sizeof path, "h/%u/z/5/config", thermostat_home());
+    CHECK(read_document(&s, ru, path, doc, sizeof doc, &n));
+    CHECK_VEC(doc, n, "member.zone_other");
+
+    CHECK(session_set_zone_owned(&s, 4, false));
+    snprintf(path, sizeof path, "h/%u/z/4/config", thermostat_home());
+    CHECK(read_document(&s, va, path, doc, sizeof doc, &n));
+    CHECK_VEC(doc, n, "member.zone_owned");
+    uint8_t ours[SESSION_MAX_DOCUMENT], theirs[SESSION_MAX_DOCUMENT];
+    CHECK(read_document(&s, ru, "d/RU0000000001/config", doc, sizeof doc, &n));
+    size_t on = without_choices(doc, n, ours);
+    const struct vec *v = V("member.thermostat_config");
+    size_t tn = without_choices(v->data, v->len, theirs);
+    CHECK_BYTES(ours, on, theirs, tn);
+}
+
+/* The thermostat's d/config ETag moves when a zone it is not in becomes
+ * owned (its document stays the same), so it reloads its observe slots. */
+static void owning_a_zone_moves_the_thermostats_etag(void)
+{
+    static struct session s;
+    serving_a_thermostat(&s, 80);
+    const uint8_t *ru = V("in.member_thermostat_eui")->data;
+    uint8_t before[TADO_ETAG_LEN], after[TADO_ETAG_LEN];
+    struct coap_msg m = get(0x5101, "d/RU0000000001/config");
+    from_device(&s, ru, false, &m);
+    struct coap_msg c = coap_of(n_sent - 1);
+    const struct coap_option *e = coap_find(&c, COAP_OPT_ETAG);
+    CHECK(e && e->len == TADO_ETAG_LEN);
+    memcpy(before, e->value, TADO_ETAG_LEN);
+    CHECK(session_set_zone_owned(&s, 5, true));
+    m = get(0x5102, "d/RU0000000001/config");
+    from_device(&s, ru, false, &m);
+    c = coap_of(n_sent - 1);
+    e = coap_find(&c, COAP_OPT_ETAG);
+    CHECK(e && e->len == TADO_ETAG_LEN);
+    memcpy(after, e->value, TADO_ETAG_LEN);
+    CHECK(memcmp(before, after, TADO_ETAG_LEN) != 0);
+}
+
+static struct coap_msg observe_get(uint16_t mid, const char *path, int observe, uint8_t token)
+{
+    struct coap_msg m = msg(COAP_CON, COAP_GET, mid, path);
+    static uint8_t value[2];
+    m.tkl = 2;
+    m.token[0] = 0xa1, m.token[1] = token;
+    if (observe >= 0) {
+        value[0] = (uint8_t)observe;
+        coap_add_option(&m, COAP_OPT_OBSERVE, value, observe ? 1 : 0);
+    }
+    return m;
+}
+
+static uint32_t observe_of(const struct coap_msg *c, bool *has)
+{
+    const struct coap_option *o = coap_find(c, COAP_OPT_OBSERVE);
+    *has = o != NULL;
+    return o ? coap_uint(o) : 0;
+}
+
+/* The thermostat registers on z4 and gets the measure as an ACK 2.05 with
+ * Observe above 0, Max-Age 1800 and the body a valve owner sends; before any
+ * measure it gets no answer; a plain GET gets no Observe. */
+static void serves_an_owned_zones_measure_to_an_observer(void)
+{
+    static struct session s;
+    serving_a_thermostat(&s, 80);
+    const uint8_t *ru = V("in.member_thermostat_eui")->data, *vb = V("in.member_other_valve_eui")->data;
+    CHECK(session_set_zone_owned(&s, 4, true));
+    size_t before = n_sent;
+    struct coap_msg m = observe_get(0x5201, "z4", 0, 1);
+    from_device(&s, ru, false, &m);
+    CHECK(n_sent == before); /* no measure yet: unanswered, not a plain 2.05 */
+
+    session_set_zone_measure(&s, 4, true, 2107, 35, 465, now);
+    before = n_sent;
+    m = observe_get(0x5202, "z4", 0, 1);
+    from_device(&s, ru, false, &m);
+    CHECK(n_sent == before + 1);
+    struct coap_msg c = coap_of(n_sent - 1);
+    bool has;
+    uint32_t seq = observe_of(&c, &has);
+    CHECK(c.type == COAP_ACK && c.code == COAP_CODE(2, 5) && c.mid == 0x5202 && c.tkl == 2 && c.token[1] == 1);
+    CHECK(has && seq > 0);
+    const struct coap_option *age = coap_find(&c, COAP_OPT_MAX_AGE);
+    CHECK(age && coap_uint(age) == 1800);
+    static const uint8_t body[] = {0x40, 0x60, 2, 0x08, 0x3b, 0x40, 0xa0, 1, 35, 0x01, 0x35, 2, 0x01, 0xd1};
+    CHECK_BYTES(c.payload, c.payload_len, body, sizeof body);
+
+    m = observe_get(0x5203, "z4", -1, 9); /* another token, no Observe */
+    from_device(&s, ru, false, &m);
+    c = coap_of(n_sent - 1);
+    observe_of(&c, &has);
+    CHECK(c.code == COAP_CODE(2, 5) && !has);
+
+    before = n_sent;
+    m = observe_get(0x5204, "z4", 0, 2); /* a valve of zone 5: not the zone's */
+    from_device(&s, vb, false, &m);
+    CHECK(n_sent == before || coap_of(n_sent - 1).code != COAP_CODE(2, 5));
+}
+
+/* A changed measure is notified to the observer at once, NON under its
+ * token with a higher Observe; the same one only after ten minutes; every
+ * minute's measure goes to each member as PUT z/p?lid=4. */
+static void notifies_observers_and_pushes_to_members(void)
+{
+    static struct session s;
+    serving_a_thermostat(&s, 80);
+    const uint8_t *ru = V("in.member_thermostat_eui")->data, *va = V("in.member_valve_eui")->data;
+    CHECK(session_set_zone_owned(&s, 4, true));
+    session_set_zone_measure(&s, 4, true, 2000, 0, 500, now);
+    struct coap_msg m = observe_get(0x5301, "z4", 0, 7);
+    from_device(&s, ru, false, &m);
+    bool has;
+    uint32_t seq = observe_of(&(struct coap_msg){0}, &has);
+    struct coap_msg c = coap_of(n_sent - 1);
+    seq = observe_of(&c, &has);
+    for (int k = 0; k < 16; k++)
+        tx_done(&s, k + 1, LINK_ACKED);
+
+    now += 60000;
+    size_t before = n_sent;
+    session_set_zone_measure(&s, 4, true, 2000, 40, 500, now);
+    int notified = 0, pushed_ru = 0, pushed_va = 0;
+    for (size_t i = before; i < n_sent; i++) {
+        c = coap_of(i);
+        if (c.type == COAP_NON) {
+            uint32_t v = observe_of(&c, &has);
+            CHECK(memcmp(sent[i].tx.dst, ru, 8) == 0 && c.tkl == 2 && c.token[1] == 7 && has && v > seq);
+            CHECK(c.payload_len == 14 && c.payload[8] == 40);
+            seq = v;
+            notified++;
+        } else if (c.type == COAP_CON && c.code == COAP_PUT && path_of(i, "z/p")) {
+            const struct coap_option *q = coap_find(&c, COAP_OPT_URI_QUERY);
+            CHECK(q && q->len == 5 && memcmp(q->value, "lid=4", 5) == 0 && c.tkl == 0);
+            pushed_ru += memcmp(sent[i].tx.dst, ru, 8) == 0;
+            pushed_va += memcmp(sent[i].tx.dst, va, 8) == 0;
+        }
+    }
+    CHECK(notified == 1 && pushed_ru == 1 && pushed_va == 1);
+    for (size_t i = before; i < n_sent; i++)
+        tx_done(&s, (int)i + 1, LINK_ACKED);
+
+    now += 60000; /* the same measure: pushed, not notified */
+    before = n_sent;
+    session_set_zone_measure(&s, 4, true, 2000, 40, 500, now);
+    for (size_t i = before; i < n_sent; i++)
+        CHECK(coap_of(i).type != COAP_NON);
+    CHECK(n_sent == before + 2);
+    for (size_t i = before; i < n_sent; i++)
+        tx_done(&s, (int)i + 1, LINK_ACKED);
+
+    now += SESSION_NOTIFY_EVERY_MS; /* ten minutes on: notified again */
+    before = n_sent;
+    session_set_zone_measure(&s, 4, true, 2000, 40, 500, now);
+    notified = 0;
+    for (size_t i = before; i < n_sent; i++)
+        notified += coap_of(i).type == COAP_NON;
+    CHECK(notified == 1);
+
+    /* A member's ACK to a push is taken quietly, not as a write's. */
+    struct coap_msg a = ack(coap_of(n_sent - 1).mid, COAP_CODE(2, 5));
+    before = n_sent;
+    from_device(&s, sent[n_sent - 1].tx.dst, false, &a);
+    CHECK(n_sent == before);
+}
+
+/* Owned, a zone's state goes to every member, each its own write. */
+static void an_owned_zones_state_goes_to_every_member(void)
+{
+    static struct session s;
+    serving_a_thermostat(&s, 80);
+    const uint8_t *ru = V("in.member_thermostat_eui")->data, *va = V("in.member_valve_eui")->data;
+    size_t before = n_sent;
+    CHECK(session_write_zone(&s, 4, now));
+    CHECK(n_sent == before + 1 && memcmp(sent[before].tx.dst, ru, 8) == 0); /* device-owned: its owner only */
+    tx_done(&s, (int)n_sent, LINK_ACKED); /* that frame left */
+    CHECK(session_set_zone_owned(&s, 4, true));
+    before = n_sent;
+    CHECK(session_write_zone(&s, 4, now + 1000));
+    bool to_ru = false, to_va = false;
+    for (size_t i = before; i < n_sent; i++) {
+        CHECK(path_of(i, "z/s"));
+        to_ru |= memcmp(sent[i].tx.dst, ru, 8) == 0;
+        to_va |= memcmp(sent[i].tx.dst, va, 8) == 0;
+    }
+    CHECK(to_ru && to_va);
+}
+
+/* The registrations go over a restart: the first notification after it is
+ * under the same token, above every value sent before. */
+static void an_observer_is_kept_over_a_restart(void)
+{
+    static struct session s;
+    serving_a_thermostat(&s, 80);
+    const uint8_t *ru = V("in.member_thermostat_eui")->data;
+    CHECK(session_set_zone_owned(&s, 4, true));
+    session_set_zone_measure(&s, 4, true, 2000, 10, 500, now);
+    struct coap_msg m = observe_get(0x5401, "z4", 0, 5);
+    from_device(&s, ru, false, &m);
+    uint32_t last = 0;
+    for (int k = 0; k < 5; k++) { /* a few notifications */
+        for (size_t i = 0; i < n_sent; i++)
+            tx_done(&s, (int)i + 1, LINK_ACKED);
+        now += 60000;
+        session_set_zone_measure(&s, 4, true, 2000, (uint8_t)(20 + k), 500, now);
+        for (size_t i = 0; i < n_sent; i++) {
+            struct coap_msg c = coap_of(i);
+            bool has;
+            uint32_t v = observe_of(&c, &has);
+            if (has && v > last)
+                last = v;
+        }
+    }
+    struct session_observer_saved kept[4];
+    size_t n = session_observers(&s, kept, 4);
+    CHECK(n == 1 && kept[0].zone == 4 && kept[0].seq > last && kept[0].tkl == 2 && kept[0].token[1] == 5);
+
+    serving_a_thermostat(&s, 80); /* the restart */
+    CHECK(!session_restore_observer(&s, &kept[0])); /* not owned yet */
+    CHECK(session_set_zone_owned(&s, 4, true) && session_restore_observer(&s, &kept[0]));
+    size_t before = n_sent;
+    session_set_zone_measure(&s, 4, true, 2000, 24, 500, now);
+    bool found = false;
+    for (size_t i = before; i < n_sent; i++) {
+        struct coap_msg c = coap_of(i);
+        bool has;
+        uint32_t v = observe_of(&c, &has);
+        if (c.type == COAP_NON) {
+            CHECK(has && v > kept[0].seq - 1 && v > last && c.token[1] == 5);
+            found = true;
+        }
+    }
+    CHECK(found);
+    /* Given back to its device, the registrations go. */
+    CHECK(session_set_zone_owned(&s, 4, false) && session_observers(&s, kept, 4) == 0);
+}
+
+/* A member that leaves an owned zone leaves its observation behind; the
+ * heat source, in it or not, keeps its. */
+static void a_member_leaving_an_owned_zone_stops_observing_it(void)
+{
+    static struct session s;
+    serving_a_thermostat(&s, 80);
+    const uint8_t *ru = V("in.member_thermostat_eui")->data, *va = V("in.member_valve_eui")->data;
+    CHECK(session_set_zone_owned(&s, 4, true));
+    session_set_zone_measure(&s, 4, true, 2000, 10, 500, now);
+    struct coap_msg m = observe_get(0x5601, "z4", 0, 1);
+    from_device(&s, ru, false, &m);
+    m = observe_get(0x5602, "z4", 0, 2);
+    from_device(&s, va, false, &m);
+    struct session_observer_saved kept[4];
+    CHECK(session_observers(&s, kept, 4) == 2);
+    struct tado_zone_member only = {.valve = false};
+    memcpy(only.eui, ru, 8);
+    CHECK(session_set_zone_members(&s, 4, &only, 1) && session_zone(&s, 4)->owned);
+    CHECK(session_observers(&s, kept, 4) == 1 && memcmp(kept[0].eui, ru, 8) == 0);
+}
+
+/* A thermostat with the older document reads z/p with no query: the owned
+ * zone it is involved in. */
+static void a_measure_read_without_a_query_is_the_requesters_owned_zone(void)
+{
+    static struct session s;
+    serving_a_thermostat(&s, 80);
+    const uint8_t *ru = V("in.member_thermostat_eui")->data;
+    CHECK(session_set_zone_owned(&s, 4, true));
+    session_set_zone_measure(&s, 4, true, 1950, 12, 400, now);
+    struct coap_msg m = observe_get(0x5501, "z/p", -1, 3);
+    from_device(&s, ru, false, &m);
+    struct coap_msg c = coap_of(n_sent - 1);
+    CHECK(c.type == COAP_ACK && c.code == COAP_CODE(2, 5) && c.payload_len == 14 && c.payload[8] == 12);
+}
+
 void run_session_tests(void)
 {
     verbose = getenv("VERBOSE") != NULL;
@@ -2198,4 +2533,12 @@ void run_session_tests(void)
     a_boost_runs_its_time_or_until_cancelled();
     the_switch_to_away_restates_each_zone();
     keeps_the_kind_of_overlay_the_device_reports();
+    an_owned_zone_names_the_gateway_and_elects_none_and_goes_back();
+    owning_a_zone_moves_the_thermostats_etag();
+    serves_an_owned_zones_measure_to_an_observer();
+    notifies_observers_and_pushes_to_members();
+    an_owned_zones_state_goes_to_every_member();
+    an_observer_is_kept_over_a_restart();
+    a_measure_read_without_a_query_is_the_requesters_owned_zone();
+    a_member_leaving_an_owned_zone_stops_observing_it();
 }

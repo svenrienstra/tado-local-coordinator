@@ -322,6 +322,7 @@
     <label class="measure" for="opt-topic">Topic</label><input class="measure" id="opt-topic" type="text" maxlength="63" spellcheck="false" placeholder="zigbee2mqtt/Living room sensor" list="topic-list"><span class="why measure" id="why-topic">Its JSON "temperature" is read, or a plain number.</span>
     <datalist id="topic-list"></datalist>
     <div class="measure topic-picks" id="topic-picks"></div>
+    <label class="measure" for="opt-drive">Drive it</label><input class="measure" id="opt-drive" type="checkbox"><span class="why measure" id="why-drive">The gateway owns the room on air: its valves (and a wall thermostat in it) follow the gateway's demand on this temperature, and so does the boiler. Off: its device regulates it again.</span>
   </div>
   <div class="error" id="opts-error" style="padding: 0 16px"></div>
   <div class="sched-foot">
@@ -795,8 +796,9 @@ async function openOptions(r) {
   if (res instanceof Error || !res.ok) { $("error").textContent = "Could not read the room's settings"; return; }
   const o = await res.json();
   tuning = r.zone;
-  measuring = { by: r.measured_by === "gateway" ? "gateway" : "device", topic: r.measure_topic || "" };
+  measuring = { by: r.measured_by === "gateway" ? "gateway" : "device", topic: r.measure_topic || "", drive: !!r.driven };
   $("opt-topic").value = measuring.topic;
+  $("opt-drive").checked = measuring.drive;
   showSensorTopics();
   $("opt-measure").hidden = r.zone > 99; /* the thermostat cannot reach z100 and up */
   showMeasure(measuring.by);
@@ -827,7 +829,7 @@ $("opts-defaults").onclick = async () => {
  * Until the gateway owns such a room (docs/PLAN.md, phase B), the room's
  * devices still regulate on their own; the gateway's controller runs beside
  * them to compare. */
-let measuring = null; /* {by, topic} as the room has them */
+let measuring = null; /* {by, topic, drive} as the room has them */
 function showMeasure(by) {
   for (const b of $("opt-measure").children) b.className = b.dataset.by === by ? "on" : "";
   for (const e of document.querySelectorAll("#opts .measure")) e.hidden = by !== "gateway";
@@ -837,7 +839,7 @@ function showMeasure(by) {
       `${r.sent_max_s > 1800 ? " from the topic" : " from tado/zone/" + r.zone + "/temperature/set"}.`
     : " No reading yet.";
   $("why-measure").textContent = by === "gateway"
-    ? `Read from the topic below (2 hours since it last reported), or from tado/zone/${tuning}/temperature/set (30 minutes).${reading} For now its devices still regulate the room; the gateway's controller runs beside them.`
+    ? `Read from the topic below (2 hours since it last reported), or from tado/zone/${tuning}/temperature/set (30 minutes).${reading} Unless "Drive it" is on, its devices still regulate the room; the gateway's controller runs beside them.`
     : "Its own device's temperature, as tado measures it.";
 }
 for (const b of $("opt-measure").children) b.onclick = () => showMeasure(b.dataset.by);
@@ -869,8 +871,9 @@ $("opts-save").onclick = async () => {
   if (on) fields.window_minutes = $("opt-minutes").value; /* off, its time is kept as it is */
   if (!(await act(`api/rooms/${tuning}/options`, fields, $("opts-error")))) return;
   const by = measureChoice(), topic = by === "gateway" ? $("opt-topic").value : ""; /* as typed: a name may end in a space */
-  if ((by !== measuring.by || topic !== measuring.topic) &&
-      !(await act(`api/rooms/${tuning}/measure`, { by, topic }, $("opts-error")))) return;
+  const drive = by === "gateway" && $("opt-drive").checked;
+  if ((by !== measuring.by || topic !== measuring.topic || drive !== measuring.drive) &&
+      !(await act(`api/rooms/${tuning}/measure`, { by, topic, drive: drive ? "1" : "0" }, $("opts-error")))) return;
   $("opts").close();
 };
 

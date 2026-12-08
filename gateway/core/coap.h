@@ -18,9 +18,11 @@ enum coap_type { COAP_CON = 0, COAP_NON = 1, COAP_ACK = 2, COAP_RST = 3 };
 #define COAP_DELETE COAP_CODE(0, 4)
 
 #define COAP_OPT_ETAG           4
+#define COAP_OPT_OBSERVE        6
 #define COAP_OPT_URI_PORT       7
 #define COAP_OPT_URI_PATH       11
 #define COAP_OPT_CONTENT_FORMAT 12
+#define COAP_OPT_MAX_AGE        14
 #define COAP_OPT_URI_QUERY      15
 #define COAP_OPT_BLOCK2         23
 #define COAP_OPT_SESSION        2048 /* tado session id; above every standard option */

@@ -56,6 +56,7 @@
 #define INSTALL_ROOM_AUTO    0x02
 #define INSTALL_ROOM_NO_WINDOW 0x04
 #define INSTALL_ROOM_GATEWAY_MEASURES 0x08
+#define INSTALL_ROOM_GATEWAY_DRIVES   0x10 /* only with GATEWAY_MEASURES */
 /* A room the gateway measures is served its measure on z<N>, which the wall
  * thermostat's path field holds with two digits at most (freedo
  * tado/zone_owner.go ownerZoneResource). */
@@ -76,6 +77,7 @@ struct install_room {
     bool off;               /* switched off: no heating, home or away */
     bool auto_mode;         /* follows its schedule */
     bool gateway_measures;  /* measured by the gateway (a temperature sent over MQTT): zones 1-99 */
+    bool gateway_drives;    /* and the gateway owns it on air, its devices following (docs/PLAN.md phase B) */
     struct tado_zone_options options; /* zeroed: the defaults */
     char source[INSTALL_SOURCE_MAX + 1]; /* who edits its week: "" here, else what sends it over MQTT */
     char measure_topic[INSTALL_TOPIC_MAX + 1]; /* its temperature's topic (install_topic_ok), "" none */

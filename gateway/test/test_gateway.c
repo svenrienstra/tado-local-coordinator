@@ -1772,6 +1772,63 @@ static void the_gateway_runs_a_rooms_controller(void)
     memset(&inst.timezone, 0, sizeof inst.timezone);
 }
 
+/* Phase B: the gateway owns a room it measures, on air, only when asked;
+ * the room's demand is then its controller's, in Home Assistant too, and its
+ * measure goes to the room's device; turned off it goes back, and measured
+ * by its device turns it off. Kept in flash. */
+static void the_gateway_drives_a_room_it_measures_only_when_asked(void)
+{
+    struct gateway_identity id = identity_with_room(5000);
+    start(&id);
+    run(3);
+    static char out[8192];
+    struct gateway_room *r = gateway_room(&gw, 11);
+    CHECK(web("POST", "/api/rooms/11/measure", "drive=1", out, sizeof out) == 400 && !r->gateway_drives);
+    CHECK(web("POST", "/api/rooms/11/measure", "by=gateway&drive=2", out, sizeof out) == 400);
+    CHECK(web("POST", "/api/rooms/11/measure", "by=gateway", out, sizeof out) == 200 && !r->gateway_drives &&
+          !session_zone(&gw.session, 11)->owned); /* measured alone: nothing on air */
+    gateway_command(&gw, "tado/zone/11/temperature/set", "17.5", 4, false);
+    CHECK(web("POST", "/api/rooms/11/measure", "drive=1", out, sizeof out) == 200 && r->gateway_drives &&
+          session_zone(&gw.session, 11)->owned && logged("room Living: the gateway owns it now"));
+    CHECK(session_zone(&gw.session, 11)->has_measure); /* at once: the thermostat may register any moment */
+    CHECK(web("GET", "/api/state", "", out, sizeof out) == 200 && strstr(out, "\"driven\":true"));
+
+    gateway_command(&gw, "tado/zone/11/temperature/set", "17.5", 4, false);
+    clock_ms += ZONECTL_STEP_MS;
+    run(1);
+    CHECK(r->ctl_demand == 26 && session_zone(&gw.session, 11)->has_measure);
+    CHECK(r->r.demand == 26 && (r->r.fields & TADO_DEMAND)); /* the room's demand is ours */
+    run(1);
+    CHECK(last_on("tado/zone/11/state") && strstr(last_on("tado/zone/11/state"), "\"demand\":26"));
+
+    /* The sensor gone: never the measure it pushed, read back from its
+     * device as the zone's (4060); the device's own reading, or none. */
+    static const uint8_t zone_temp[] = {0x40, 0x60, 0x02, 0x06, 0xd6}; /* 17.50, ours */
+    struct coap_msg put = {.type = COAP_CON, .code = COAP_PUT, .mid = 0x2311, .payload = zone_temp,
+                           .payload_len = sizeof zone_temp};
+    coap_add_path(&put, "z/p");
+    device_sends_coap(&put, 0x31, 0x911);
+    run(1);
+    gateway_command(&gw, "tado/zone/11/temperature/set", "none", 4, false);
+    clock_ms += ZONECTL_STEP_MS;
+    run(1);
+    CHECK(r->ctl_source == GATEWAY_MEASURE_NONE && r->ctl_demand == 0 && r->r.demand == 0);
+
+    run_past_save();
+    restart_from_flash();
+    r = gateway_room(&gw, 11);
+    CHECK(r->gateway_drives && session_zone(&gw.session, 11)->owned);
+
+    CHECK(web("POST", "/api/rooms/11/measure", "by=device", out, sizeof out) == 200 && !r->gateway_measures &&
+          !r->gateway_drives && !session_zone(&gw.session, 11)->owned && logged("room Living: its device owns it again"));
+    struct install one = {.n_rooms = 1, .rooms = {{.zone = 11, .name = "One", .gateway_drives = true}}};
+    static uint8_t blob[INSTALL_MAX_BLOB];
+    size_t n = install_encode(&one, blob, sizeof blob);
+    struct install back;
+    CHECK(n && install_decode(blob, n, &back) && !back.rooms[0].gateway_drives); /* never without measured */
+    memset(&inst.timezone, 0, sizeof inst.timezone);
+}
+
 /* A room's temperature read from a sensor's own topic, as Zigbee2MQTT
  * publishes it: JSON with "temperature", fresh for two hours, gone when its
  * availability says offline; a retained reading is too old to trust. */
@@ -2569,6 +2626,7 @@ void run_gateway_tests(void)
     publishes_a_report_for_home_assistant();
     the_gateway_runs_a_rooms_controller();
     a_rooms_temperature_from_a_zigbee2mqtt_topic();
+    the_gateway_drives_a_room_it_measures_only_when_asked();
     a_paired_device_waits_for_a_room_then_takes_it();
     rooms_and_devices_on_the_setup_page();
     room_numbers_come_round_after_255();

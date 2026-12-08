@@ -125,7 +125,8 @@ size_t install_encode(const struct install *in, uint8_t *out, size_t cap)
         w_bytes(&w, room->name, len);
         w_byte(&w, (room->off ? INSTALL_ROOM_OFF : 0) | (room->auto_mode ? INSTALL_ROOM_AUTO : 0) |
                        (room->options.window_off ? INSTALL_ROOM_NO_WINDOW : 0) |
-                       (room->gateway_measures ? INSTALL_ROOM_GATEWAY_MEASURES : 0));
+                       (room->gateway_measures ? INSTALL_ROOM_GATEWAY_MEASURES : 0) |
+                       (room->gateway_measures && room->gateway_drives ? INSTALL_ROOM_GATEWAY_DRIVES : 0));
         w_u16(&w, room->options.kp);
         w_u16(&w, room->options.ki);
         w_u16(&w, room->options.kd);
@@ -239,6 +240,7 @@ static bool decode(const uint8_t *blob, size_t len, struct install *in, bool nee
             r->auto_mode = k < n && (v[k] & INSTALL_ROOM_AUTO);
             r->options.window_off = k < n && (v[k] & INSTALL_ROOM_NO_WINDOW);
             r->gateway_measures = k < n && (v[k] & INSTALL_ROOM_GATEWAY_MEASURES) && r->zone <= INSTALL_MEASURED_ZONE_MAX;
+            r->gateway_drives = r->gateway_measures && (v[k] & INSTALL_ROOM_GATEWAY_DRIVES);
             k++;
             if (k + 8 <= n)
                 r->options = (struct tado_zone_options){.kp = get16(&v[k]), .ki = get16(&v[k + 2]),

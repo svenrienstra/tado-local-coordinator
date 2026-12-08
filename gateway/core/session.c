@@ -111,12 +111,17 @@ void session_set_utc_offset(struct session *s, int16_t minutes)
     s->utc_offset_min = minutes;
 }
 
+static bool zone_has_member(const struct session_zone *z, const uint8_t eui[8]);
+static bool is_heat_source(const struct session *s, const uint8_t device[8]);
+
 bool session_set_zone_members(struct session *s, uint8_t zone, const struct tado_zone_member *members, size_t n)
 {
     if (n == 0 || n > SESSION_MAX_MEMBERS)
         return false;
     struct session_zone *z = zone_find(s, zone);
-    if (!z || memcmp(session_zone_owner(z), members[0].eui, 8) != 0) {
+    /* A new owner starts the zone afresh; an owned zone keeps its state and
+     * its observers, as the gateway stays its owner. */
+    if (!z || (!z->owned && memcmp(session_zone_owner(z), members[0].eui, 8) != 0)) {
         for (size_t i = 0; !z && i < SESSION_MAX_ZONES; i++)
             if (!s->zones[i].used)
                 z = &s->zones[i];
@@ -126,9 +131,37 @@ bool session_set_zone_members(struct session *s, uint8_t zone, const struct tado
         z->used = true;
         z->zone = zone;
         z->write.handle = -1;
+        for (size_t i = 0; i < SESSION_MAX_MEMBERS; i++) {
+            z->push_handle[i] = -1;
+            if (i < SESSION_MAX_MEMBERS - 1)
+                z->member_writes[i].handle = -1;
+        }
+        for (size_t i = 0; i < SESSION_MAX_OBSERVERS; i++)
+            z->observers[i].handle = -1;
     }
+    bool moved = z->owned && (z->n_members != n || memcmp(z->members, members, n * sizeof *members) != 0);
     memcpy(z->members, members, n * sizeof *members);
     z->n_members = (uint8_t)n;
+    if (moved) {
+        /* The member slots go by index: started afresh for the new members
+         * (a frame on its way still ends by its handle); an observer no
+         * longer in the zone goes. */
+        for (size_t i = 0; i < SESSION_MAX_MEMBERS; i++) {
+            z->push_handle[i] = -1;
+            z->push_mid[i] = 0;
+            if (i < SESSION_MAX_MEMBERS - 1)
+                z->member_writes[i].writing = false;
+        }
+        bool dropped = false;
+        for (size_t i = 0; i < SESSION_MAX_OBSERVERS; i++)
+            if (z->observers[i].used && !zone_has_member(z, z->observers[i].eui) &&
+                !is_heat_source(s, z->observers[i].eui)) {
+                z->observers[i].used = false;
+                dropped = true;
+            }
+        if (dropped && s->ops.observers_moved)
+            s->ops.observers_moved(s->ops.ctx);
+    }
     return true;
 }
 
@@ -148,8 +181,15 @@ const struct session_zone *session_zone(const struct session *s, uint8_t zone)
 void session_drop_zone(struct session *s, uint8_t zone)
 {
     struct session_zone *z = zone_find(s, zone);
-    if (z)
-        z->used = false;
+    if (!z)
+        return;
+    z->used = false;
+    for (size_t i = 0; z->owned && i < SESSION_MAX_OBSERVERS; i++)
+        if (z->observers[i].used) {
+            if (s->ops.observers_moved) /* its registrations, kept by the caller, go too */
+                s->ops.observers_moved(s->ops.ctx);
+            break;
+        }
 }
 
 void session_open_pair_window(struct session *s)
@@ -473,6 +513,16 @@ static void thermostat_etag(struct session *s, size_t doc_len, uint8_t tag[TADO_
     uint8_t circuit[8];
     size_t n = s->flow_limit_c ? tado_circuit_document(circuit, sizeof circuit, s->flow_limit_c) : 0;
     tado_etag_extend(tag, circuit, n);
+    /* And with each owned zone: its measuring endpoint moved, which the
+     * thermostat observes, and it reloads its observe slots only on a 2.05
+     * of d/config (freedo PROTOCOL.md "z<N>"). Nothing owned: as before. */
+    uint8_t owned[SESSION_MAX_ZONES];
+    size_t k = 0;
+    for (size_t i = 0; i < SESSION_MAX_ZONES; i++)
+        if (s->zones[i].used && s->zones[i].owned)
+            owned[k++] = s->zones[i].zone;
+    if (k)
+        tado_etag_extend(tag, owned, k);
 }
 
 /* *etag: set when the document's ETag is not the hash of the document alone. */
@@ -498,7 +548,8 @@ static size_t document_for(struct session *s, const uint8_t device[8], const str
     const struct coap_option *leaf;
     struct session_zone *z = zone_path(s, p, &leaf);
     if (z && seg_is(leaf, "config")) {
-        struct tado_zone_doc doc = {.members = z->members, .n_members = z->n_members,
+        struct tado_zone_doc doc = {.gateway_owner = z->owned ? s->coordinator : NULL, .zone = z->zone,
+                                    .members = z->members, .n_members = z->n_members,
                                     .heat_source = s->has_heat_source ? s->heat_source : NULL,
                                     .circuit = TADO_CIRCUIT, .options = zone_options(s, z->zone)};
         return tado_zone_document(s->doc, sizeof s->doc, &doc);
@@ -524,11 +575,19 @@ static bool zone_leaf_is(const struct path *p, const char *leaf)
     return p->n == 5 && seg_is(p->seg[0], "h") && seg_is(p->seg[2], "z") && seg_is(p->seg[4], leaf);
 }
 
+/* Every state write of the zone stops: a device's word is newer. */
+static void zone_writes_stop(struct session_zone *z)
+{
+    z->write.writing = false;
+    for (size_t i = 0; i < SESSION_MAX_MEMBERS - 1; i++)
+        z->member_writes[i].writing = false;
+}
+
 /* A member ended the overlay set on it: the device's word is newer than ours. */
 static void device_ended_overlay(struct session *s, struct session_zone *z)
 {
     z->overlay = false;
-    z->write.writing = false;
+    zone_writes_stop(z);
     say(s, "zone %u: the device ended its overlay", z->zone);
 }
 
@@ -566,7 +625,7 @@ static void on_device_overlay(struct session *s, const uint8_t device[8], const 
         say(s, "overlay on zone %u: malformed TLVs", zone);
         return;
     }
-    z->write.writing = false; /* the device's word is newer than ours */
+    zone_writes_stop(z); /* the device's word is newer than ours */
     if ((r.fields & TADO_OVERLAY) && r.overlay == 0) {
         device_ended_overlay(s, z);
     } else if ((r.fields & TADO_OVERLAY_SETPOINT) || ((r.fields & TADO_OVERLAY_ON) && !r.overlay_on)) {
@@ -703,8 +762,8 @@ static size_t device_document(struct session *s, const uint8_t device[8], enum t
         uint8_t role = 0;
         if (zone_has_member(z, device)) {
             role = source ? TADO_ROLE_HEAT_SOURCE | 1 : TADO_ROLE_MEMBER;
-            if (memcmp(session_zone_owner(z), device, 8) == 0)
-                role |= TADO_ROLE_ELECTED;
+            if (!z->owned && memcmp(session_zone_owner(z), device, 8) == 0)
+                role |= TADO_ROLE_ELECTED; /* an owned zone elects none (freedo DemandReporter) */
         } else if (source) {
             role = TADO_ROLE_HEAT_SOURCE;
         }
@@ -799,12 +858,13 @@ static void write_zone(struct session *s, struct session_zone *z, uint32_t now, 
     struct tado_zone_block b = block_of(s, z, now);
     b.marker = marker;
     uint16_t c = b.overlay ? b.overlay_setpoint : b.setpoint;
+    const char *to = z->owned ? "its members" : "its owner";
     if (b.window_open)
-        say(s, "zone %u: %s, writing an open window to its owner", z->zone, why);
+        say(s, "zone %u: %s, writing an open window to %s", z->zone, why, to);
     else if (b.on || b.overlay)
-        say(s, "zone %u: %s, writing %u.%02u C to its owner", z->zone, why, c / 100u, c % 100u);
+        say(s, "zone %u: %s, writing %u.%02u C to %s", z->zone, why, c / 100u, c % 100u, to);
     else
-        say(s, "zone %u: %s, writing off to its owner", z->zone, why);
+        say(s, "zone %u: %s, writing off to %s", z->zone, why, to);
     z->window_written = b.window_open;
     z->marked = marker;
     z->state_len = (uint8_t)tado_zone_block(z->state, sizeof z->state, &b);
@@ -812,6 +872,14 @@ static void write_zone(struct session *s, struct session_zone *z, uint32_t now, 
     w->len = (uint8_t)tado_zone_state_write(w->packet, sizeof w->packet, z->zone, z->state, z->state_len,
                                             write_to(s, w, session_zone_owner(z)), s->coordinator, session_zone_owner(z));
     write_start(s, w, now);
+    /* Owned, no member passes it on: each gets it (freedo, zone_owner). */
+    for (size_t i = 1; z->owned && i < z->n_members; i++) {
+        w = &z->member_writes[i - 1];
+        const uint8_t *dst = z->members[i].eui;
+        w->len = (uint8_t)tado_zone_state_write(w->packet, sizeof w->packet, z->zone, z->state, z->state_len,
+                                                write_to(s, w, dst), s->coordinator, dst);
+        write_start(s, w, now);
+    }
 }
 
 bool session_write_zone(struct session *s, uint8_t zone, uint32_t now)
@@ -939,6 +1007,10 @@ static void repeat_zone_writes(struct session *s, uint32_t now)
         if (z->used && write_repeat(s, &z->write, now))
             say(s, "zone %u state write: no ACK from %s after %u attempts; it reads the state again within 20 min",
                  z->zone, eui_str(session_zone_owner(z), e), z->write.attempts);
+        for (size_t k = 0; z->used && z->owned && k + 1 < z->n_members; k++)
+            if (write_repeat(s, &z->member_writes[k], now))
+                say(s, "zone %u state write: no ACK from %s after %u attempts; it reads the state again within 20 min",
+                    z->zone, eui_str(z->member_writes[k].dst, e), z->member_writes[k].attempts);
     }
     for (size_t i = 0; i < SESSION_MAX_DEVICE_WRITES; i++) {
         struct session_device_write *d = &s->device_writes[i];
@@ -1090,6 +1162,289 @@ static void requested(struct session *s, const uint8_t device[8], const struct c
         s->ops.on_request(s->ops.ctx, device, m->code, path, answered);
 }
 
+/* --- the gateway as a zone's owner (freedo tado/zone_owner.go) ------------ */
+
+/* A member, or the heat source that observes the zone's measure. */
+static bool zone_involves(const struct session *s, const struct session_zone *z, const uint8_t eui[8])
+{
+    return zone_has_member(z, eui) || is_heat_source(s, eui);
+}
+
+/* The Observe value after seq, in 24 bits, never 0 (a registration's). */
+static uint32_t next_seq(uint32_t seq)
+{
+    uint32_t n = (seq + 1) & 0xffffff;
+    return n ? n : 1;
+}
+
+/* Keeps seq below its mark: past it, a new mark for the caller to store. */
+static void observer_marked(struct session *s, struct session_observer *o)
+{
+    if (o->seq < o->seq_mark)
+        return;
+    o->seq_mark = o->seq + 256;
+    if (s->ops.observers_moved)
+        s->ops.observers_moved(s->ops.ctx);
+}
+
+/* N of "lid=N" in the request's query, or -1. */
+static int query_lid(const struct coap_msg *m)
+{
+    for (size_t i = 0; i < m->n_options; i++) {
+        const struct coap_option *o = &m->options[i];
+        if (o->number != COAP_OPT_URI_QUERY || o->len < 5 || o->len > 7 || memcmp(o->value, "lid=", 4) != 0)
+            continue;
+        struct coap_option digits = {.number = o->number, .len = (uint16_t)(o->len - 4), .value = o->value + 4};
+        int64_t v = seg_number(&digits);
+        return v >= 0 && v <= 255 ? (int)v : -1;
+    }
+    return -1;
+}
+
+/* The owned zone a GET of a measure is about: z<N> names it; z/p by its
+ * lid=N, or, with neither (a thermostat that holds an older document), the
+ * owned zone of the requester's with the highest demand, as freedo answers
+ * it (ownerRequestZone). NULL: not an owned zone's measure. */
+static struct session_zone *measure_zone(struct session *s, const uint8_t src[8], const struct coap_msg *m,
+                                         const struct path *p)
+{
+    struct session_zone *z = NULL;
+    if (p->n == 1 && p->seg[0]->len >= 2 && p->seg[0]->len <= 3 && p->seg[0]->value[0] == 'z' &&
+        p->seg[0]->value[1] != '0') {
+        struct coap_option digits = *p->seg[0];
+        digits.value++;
+        digits.len--;
+        int64_t n = seg_number(&digits);
+        z = n > 0 ? zone_find(s, (unsigned)n) : NULL;
+    } else if (p->n == 2 && seg_is(p->seg[0], "z") && seg_is(p->seg[1], "p")) {
+        int lid = query_lid(m);
+        if (lid >= 0) {
+            z = zone_find(s, (unsigned)lid);
+        } else {
+            int best = -1;
+            for (size_t i = 0; i < SESSION_MAX_ZONES; i++) {
+                struct session_zone *c = &s->zones[i];
+                if (!c->used || !c->owned || !c->has_measure || !zone_involves(s, c, src))
+                    continue;
+                int demand = c->measure_len >= 9 ? c->measure[8] : 0; /* 4060 02 tt tt, 40a0 01 <demand> */
+                if (demand > best) {
+                    best = demand;
+                    z = c;
+                }
+            }
+        }
+    } else {
+        return NULL;
+    }
+    return z && z->owned && zone_involves(s, z, src) ? z : NULL;
+}
+
+/* A GET of an owned zone's measure: answered here, with Observe when it
+ * registers (Observe 0) or under its registration's token. True when it was
+ * one. */
+static bool measure_get(struct session *s, const uint8_t src[8], const struct coap_msg *m, const struct path *p,
+                        const struct lowpan_datagram *d, uint32_t now)
+{
+    struct session_zone *z = measure_zone(s, src, m, p);
+    if (!z)
+        return false;
+    char e[17], path[64], tok[20];
+    coap_path(m, path, sizeof path);
+    if (!z->has_measure) {
+        say(s, "zone %u measure: GET %s from %s, none yet: not answered", z->zone, path, eui_str(src, e));
+        requested(s, src, m, path, false);
+        return true;
+    }
+    const struct coap_option *obs = coap_find(m, COAP_OPT_OBSERVE);
+    uint32_t value = obs ? coap_uint(obs) : 0;
+    struct session_observer *o = NULL, *free_slot = NULL, *oldest = NULL;
+    for (size_t i = 0; i < SESSION_MAX_OBSERVERS; i++) {
+        struct session_observer *c = &z->observers[i];
+        if (c->used && memcmp(c->eui, src, 8) == 0)
+            o = c;
+        else if (!c->used && !free_slot)
+            free_slot = c;
+        else if (c->used && (!oldest || (int32_t)(c->sent_ms - oldest->sent_ms) < 0))
+            oldest = c;
+    }
+    bool observe = false;
+    uint32_t seq = 0;
+    if (obs && value == 0 && m->tkl) {
+        /* A registration: a new one of the same device replaces its last,
+         * its values still rising; another device's slot starts afresh. */
+        if (!o) {
+            o = free_slot ? free_slot : oldest;
+            *o = (struct session_observer){.used = true, .handle = -1};
+            memcpy(o->eui, src, 8);
+        }
+        memcpy(o->token, m->token, m->tkl);
+        o->tkl = m->tkl;
+        o->port = d->src_port;
+        o->seq = next_seq(o->seq);
+        memcpy(o->sent, z->measure, z->measure_len);
+        o->sent_len = z->measure_len;
+        o->sent_any = true;
+        o->sent_ms = now;
+        observe = true;
+        seq = o->seq;
+        say(s, "zone %u measure: %s observes %s, token %s, seq %lu", z->zone, eui_str(src, e), path,
+            hex_str(m->token, m->tkl, tok, sizeof tok), (unsigned long)seq);
+        if (o->seq >= o->seq_mark)
+            o->seq_mark = o->seq + 256;
+        if (s->ops.observers_moved)
+            s->ops.observers_moved(s->ops.ctx);
+    } else if (obs && value == 1 && o) {
+        say(s, "zone %u measure: %s stops observing", z->zone, eui_str(src, e));
+        o->used = false;
+        if (s->ops.observers_moved)
+            s->ops.observers_moved(s->ops.ctx);
+    } else {
+        if (o && o->tkl == m->tkl && memcmp(o->token, m->token, m->tkl) == 0) {
+            observe = true;
+            seq = o->seq;
+        }
+        say(s, "zone %u measure: GET %s from %s%s", z->zone, path, eui_str(src, e),
+            obs ? ", an Observe it cannot take" : "");
+    }
+    requested(s, src, m, path, true);
+    struct session_answer *a = answer_slot(s, now);
+    size_t n = tado_measure_answer(a->packet, sizeof a->packet, m, d, z->measure, z->measure_len, observe, seq,
+                                   s->coordinator, src);
+    answer(s, a, src, m->mid, n, now);
+    return true;
+}
+
+/* Each observer whose last notification carried another measure, or is
+ * SESSION_NOTIFY_EVERY_MS old, gets the measure: NON 2.05 under its token. */
+static void notify_observers(struct session *s, struct session_zone *z, uint32_t now)
+{
+    char e[17];
+    for (size_t i = 0; i < SESSION_MAX_OBSERVERS; i++) {
+        struct session_observer *o = &z->observers[i];
+        if (!o->used)
+            continue;
+        bool same = o->sent_any && o->sent_len == z->measure_len && memcmp(o->sent, z->measure, z->measure_len) == 0;
+        if (same && !elapsed(now, o->sent_ms, SESSION_NOTIFY_EVERY_MS))
+            continue;
+        if (o->handle >= 0 && !elapsed(now, o->sent_ms, SESSION_TX_DONE_TIMEOUT_MS))
+            continue; /* the last still on its way: the next minute's goes */
+        uint8_t packet[SESSION_MAX_PACKET];
+        uint32_t seq = next_seq(o->seq);
+        size_t n = tado_measure_notify(packet, sizeof packet, o->token, o->tkl, seq, s->next_mid++, o->port,
+                                       z->measure, z->measure_len, s->coordinator, o->eui);
+        if (!n)
+            continue;
+        o->handle = send(s, true, o->eui, LINK_TX_TRAIN_ANCHORED, packet, n);
+        o->seq = seq;
+        memcpy(o->sent, z->measure, z->measure_len);
+        o->sent_len = z->measure_len;
+        o->sent_any = true;
+        o->sent_ms = now;
+        say(s, "zone %u measure: notifying %s, seq %lu", z->zone, eui_str(o->eui, e), (unsigned long)seq);
+        observer_marked(s, o);
+    }
+}
+
+/* The measure to every member, PUT z/p?lid=N: one on the air per member. */
+static void push_measure(struct session *s, struct session_zone *z, uint32_t now)
+{
+    for (size_t i = 0; i < z->n_members; i++) {
+        if (z->push_handle[i] >= 0 && !elapsed(now, z->push_ms[i], SESSION_TX_DONE_TIMEOUT_MS))
+            continue;
+        uint8_t packet[SESSION_MAX_PACKET];
+        uint16_t mid = s->next_mid++;
+        size_t n = tado_measure_push(packet, sizeof packet, z->zone, z->measure, z->measure_len, mid,
+                                     s->coordinator, z->members[i].eui);
+        if (!n)
+            continue;
+        z->push_handle[i] = send(s, true, z->members[i].eui, LINK_TX_TRAIN_ANCHORED, packet, n);
+        z->push_mid[i] = mid;
+        z->push_ms[i] = now;
+    }
+}
+
+/* A member's ACK to a push: nothing more to do. */
+static bool measure_push_acked(const struct session_zone *z, const uint8_t src[8], const struct coap_msg *m)
+{
+    for (size_t i = 0; z->owned && i < z->n_members; i++)
+        if (z->push_mid[i] == m->mid && memcmp(z->members[i].eui, src, 8) == 0)
+            return true;
+    return false;
+}
+
+bool session_set_zone_owned(struct session *s, uint8_t zone, bool owned)
+{
+    struct session_zone *z = zone_find(s, zone);
+    if (!z || z->owned == owned || (owned && (zone < 1 || zone > 99)))
+        return false;
+    z->owned = owned;
+    if (!owned) {
+        z->has_measure = false;
+        bool had = false;
+        for (size_t i = 0; i < SESSION_MAX_OBSERVERS; i++) {
+            had |= z->observers[i].used;
+            z->observers[i].used = false;
+        }
+        for (size_t i = 0; i < SESSION_MAX_MEMBERS - 1; i++)
+            z->member_writes[i].writing = false;
+        if (had && s->ops.observers_moved)
+            s->ops.observers_moved(s->ops.ctx);
+    }
+    say(s, "zone %u: %s", zone, owned ? "the gateway owns it now" : "its device owns it again");
+    return true;
+}
+
+void session_set_zone_measure(struct session *s, uint8_t zone, bool has, int16_t temp_centi, uint8_t demand,
+                              uint16_t humidity_deci, uint32_t now)
+{
+    struct session_zone *z = zone_find(s, zone);
+    if (!z || !z->owned)
+        return;
+    z->has_measure = has;
+    if (!has)
+        return;
+    z->measure_len = (uint8_t)tado_measure_body(z->measure, sizeof z->measure, temp_centi, demand, humidity_deci);
+    notify_observers(s, z, now);
+    push_measure(s, z, now);
+}
+
+size_t session_observers(const struct session *s, struct session_observer_saved *out, size_t cap)
+{
+    size_t n = 0;
+    for (size_t i = 0; i < SESSION_MAX_ZONES; i++) {
+        const struct session_zone *z = &s->zones[i];
+        for (size_t k = 0; z->used && z->owned && k < SESSION_MAX_OBSERVERS && n < cap; k++) {
+            const struct session_observer *o = &z->observers[k];
+            if (!o->used)
+                continue;
+            struct session_observer_saved *v = &out[n++];
+            *v = (struct session_observer_saved){.zone = z->zone, .tkl = o->tkl, .port = o->port, .seq = o->seq_mark};
+            memcpy(v->eui, o->eui, 8);
+            memcpy(v->token, o->token, sizeof v->token);
+        }
+    }
+    return n;
+}
+
+bool session_restore_observer(struct session *s, const struct session_observer_saved *v)
+{
+    struct session_zone *z = zone_find(s, v->zone);
+    if (!z || !z->owned || !zone_involves(s, z, v->eui) || v->tkl > 8)
+        return false;
+    struct session_observer *slot = NULL;
+    for (size_t i = 0; i < SESSION_MAX_OBSERVERS && !slot; i++)
+        if (!z->observers[i].used || memcmp(z->observers[i].eui, v->eui, 8) == 0)
+            slot = &z->observers[i];
+    if (!slot)
+        return false;
+    /* No measure sent under it yet: the first one notifies, above the mark. */
+    *slot = (struct session_observer){.used = true, .tkl = v->tkl, .port = v->port, .seq = v->seq,
+                                      .seq_mark = v->seq, .handle = -1};
+    memcpy(slot->eui, v->eui, 8);
+    memcpy(slot->token, v->token, v->tkl);
+    return true;
+}
+
 static void on_coap(struct session *s, const struct link_event *ev, const struct lowpan_datagram *d, uint32_t now)
 {
     const uint8_t *src = ev->rx.src;
@@ -1140,7 +1495,14 @@ static void on_coap(struct session *s, const struct link_event *ev, const struct
 
     for (size_t i = 0; m.type == COAP_ACK && i < SESSION_MAX_ZONES; i++) {
         struct session_zone *z = &s->zones[i];
-        if (z->used && write_acked(&z->write, src, &m)) {
+        if (!z->used)
+            continue;
+        if (measure_push_acked(z, src, &m))
+            return;
+        bool acked = write_acked(&z->write, src, &m);
+        for (size_t k = 0; !acked && z->owned && k < SESSION_MAX_MEMBERS - 1; k++)
+            acked = write_acked(&z->member_writes[k], src, &m);
+        if (acked) {
             say(s, "zone %u state write: %u.%02u from %s", z->zone, m.code >> 5, m.code & 0x1f, eui_str(src, e));
             /* A 2.xx to a PUT of the state is the device saying it holds that
              * state: reported as such. A device echoes it only when it changed
@@ -1178,6 +1540,8 @@ static void on_coap(struct session *s, const struct link_event *ev, const struct
         return;
     }
     struct path p = path_of(&m);
+    if (m.code == COAP_GET && measure_get(s, src, &m, &p, d, now))
+        return;
     bool keep = keeps_its_config(s, src, &m, &p);
     bool content = zone_leaf_is(&p, "overlay") || zone_leaf_is(&p, "ow"); /* answered 2.05 */
     uint8_t etag[TADO_ETAG_LEN];
@@ -1359,9 +1723,21 @@ static void on_tx_done(struct session *s, const struct link_event *ev, uint32_t 
     for (size_t i = 0; i < SESSION_MAX_ANSWERS; i++)
         if (s->answers[i].used && s->answers[i].handle == handle)
             s->answers[i].handle = -1;
-    for (size_t i = 0; i < SESSION_MAX_ZONES; i++)
-        if (s->zones[i].used)
-            write_tx_done(s, &s->zones[i].write, handle, now);
+    for (size_t i = 0; i < SESSION_MAX_ZONES; i++) {
+        struct session_zone *z = &s->zones[i];
+        if (!z->used)
+            continue;
+        write_tx_done(s, &z->write, handle, now);
+        for (size_t k = 0; k < SESSION_MAX_MEMBERS; k++) {
+            if (k < SESSION_MAX_MEMBERS - 1)
+                write_tx_done(s, &z->member_writes[k], handle, now);
+            if (z->push_handle[k] == handle)
+                z->push_handle[k] = -1;
+        }
+        for (size_t k = 0; k < SESSION_MAX_OBSERVERS; k++)
+            if (z->observers[k].handle == handle)
+                z->observers[k].handle = -1;
+    }
     for (size_t i = 0; i < SESSION_MAX_HOPS; i++)
         if (s->hops[i].used && s->hops[i].in_flight && s->hops[i].handle == handle)
             s->hops[i].used = false; /* forwarded once: its author retries, not we */

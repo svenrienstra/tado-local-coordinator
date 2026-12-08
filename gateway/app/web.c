@@ -108,6 +108,8 @@ static void put_state(struct gateway *g, struct out *o)
             put(o, ",\"source\":\"%s\"", r->source);
         if (r->gateway_measures)
             put(o, ",\"measured_by\":\"gateway\"");
+        if (r->gateway_drives)
+            put(o, ",\"driven\":true");
         if (r->measure_topic[0])
             put(o, ",\"measure_topic\":\"%s\"", r->measure_topic);
         if (r->has_sent_temp)
@@ -342,19 +344,28 @@ static int rooms(struct gateway *g, bool get, const char *rest, const char *body
     }
     if (strcmp(rest, "/measure") == 0 && !get) {
         /* by=gateway: the temperature sent for it (zones 1-99); by=device;
-         * topic=<topic>: also read from there ("" none). Either or both. */
-        char v[8], topic[INSTALL_TOPIC_MAX + 2];
+         * topic=<topic>: also read from there ("" none); drive=1|0: the
+         * gateway owns the room on air (measured by it only). Any of them. */
+        char v[8], topic[INSTALL_TOPIC_MAX + 2], dv[4];
         enum web_field fb = web_form(body, len, "by", v, sizeof v), ft = web_form(body, len, "topic", topic, sizeof topic);
+        enum web_field fd = web_form(body, len, "drive", dv, sizeof dv);
         bool by_gateway = fb == WEB_FIELD_OK && strcmp(v, "gateway") == 0;
-        if ((fb == WEB_FIELD_MISSING && ft == WEB_FIELD_MISSING) ||
+        if (fd != WEB_FIELD_MISSING && (fd != WEB_FIELD_OK || (strcmp(dv, "1") != 0 && strcmp(dv, "0") != 0)))
+            return answer(o, 400, "drive: 1 or 0");
+        bool drive = fd == WEB_FIELD_OK && dv[0] == '1';
+        if ((fb == WEB_FIELD_MISSING && ft == WEB_FIELD_MISSING && fd == WEB_FIELD_MISSING) ||
             (fb != WEB_FIELD_MISSING && (fb != WEB_FIELD_OK || (!by_gateway && strcmp(v, "device") != 0))))
-            return answer(o, 400, "by: gateway (zones 1-" STR(INSTALL_MEASURED_ZONE_MAX) ") or device; or topic");
+            return answer(o, 400, "by: gateway (zones 1-" STR(INSTALL_MEASURED_ZONE_MAX) ") or device; topic; or drive");
+        if (drive && !(by_gateway || (fb == WEB_FIELD_MISSING && r->gateway_measures)))
+            return answer(o, 400, "drive: only for a room the gateway measures");
         if (by_gateway && r->zone > INSTALL_MEASURED_ZONE_MAX) /* before anything changes */
             return answer(o, 400, "by: gateway (zones 1-" STR(INSTALL_MEASURED_ZONE_MAX) ") or device");
         if (ft != WEB_FIELD_MISSING && (ft != WEB_FIELD_OK || !gateway_set_room_measure_topic(g, r->zone, topic)))
             return answer(o, 400, "topic: up to " STR(INSTALL_TOPIC_MAX) " bytes, no + or #, quotes or backslashes");
         if (fb == WEB_FIELD_OK && !gateway_set_room_measured(g, r->zone, by_gateway))
             return answer(o, 400, "by: gateway (zones 1-" STR(INSTALL_MEASURED_ZONE_MAX) ") or device");
+        if (fd == WEB_FIELD_OK && !gateway_set_room_driven(g, r->zone, drive))
+            return answer(o, 400, "drive: only for a room the gateway measures");
         return ok(o);
     }
     if (strcmp(rest, "/window") == 0 && !get) {
