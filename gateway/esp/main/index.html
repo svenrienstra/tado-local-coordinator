@@ -83,7 +83,8 @@
   .dev .strip { display: grid; gap: 8px; border-radius: 12px; padding: 9px 10px; background: rgba(0,0,0,.10); }
   .dev .who { display: flex; align-items: baseline; gap: 8px; font-size: 12.5px; line-height: 1.3; min-width: 0; }
   .dev .who b { font-size: 13px; white-space: nowrap; }
-  .dev .who span { opacity: .8; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .dev .who { flex-wrap: wrap; row-gap: 2px; }
+  .dev .who span { opacity: .8; }
   .setting input { width: 84px; }
   .setting input[type=file] { width: auto; max-width: 100%; }
   .setting input.edited { border-color: var(--warn); }
@@ -140,6 +141,11 @@
   .sched-head { display: flex; align-items: center; gap: 10px; padding: 14px 16px; border-bottom: 1px solid var(--line); }
   .sched-head b { flex: 1; font-size: 17px; }
   .sched-body { padding: 8px 16px 4px; overflow: auto; max-height: calc(100vh - 190px); }
+  dialog.wide { width: min(1000px, calc(100vw - 24px)); }
+  .logtext { display: block; box-sizing: border-box; width: calc(100% - 32px); margin: 10px 16px; height: min(60vh, 560px); overflow: auto;
+    font: 12px/1.45 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; white-space: pre-wrap; word-break: break-word;
+    background: var(--panel2); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; color: var(--text); resize: none; }
+  .diag-anon { display: flex; align-items: center; gap: 8px; padding: 10px 16px 0; font-size: 13.5px; }
   .day { display: grid; grid-template-columns: 92px 1fr; gap: 6px 12px; padding: 10px 0; border-bottom: 1px solid var(--line); }
   .day:last-child { border-bottom: 0; }
   .day .name { font-weight: 650; padding-top: 6px; }
@@ -264,6 +270,14 @@
     </div>
     <label><input id="show-gains" type="checkbox"> Show</label>
   </div>
+  <div class="device setting">
+    <div class="who">
+      <b>Log</b>
+      <span>What the gateway did lately, also from before its last restart. Diagnostics puts the log, the settings and the devices in one file to attach to an issue (docs/DEBUGGING.md).</span>
+    </div>
+    <button type="button" id="log-show">Show log</button>
+    <button type="button" id="diag-show">Diagnostics</button>
+  </div>
   <form class="device setting" id="firmware-form">
     <div class="who">
       <b>Firmware</b>
@@ -316,6 +330,20 @@
     <button id="opts-cancel">Cancel</button>
     <button class="primary" id="opts-save">Save</button>
   </div>
+</dialog>
+<dialog id="logs" class="wide">
+  <div class="sched-head"><svg><use href="#i-clock"/></svg><b>Log</b><button id="logs-close" title="Close">✕</button></div>
+  <pre class="logtext" id="logs-text"></pre>
+  <div class="error" id="logs-error" style="padding: 0 16px"></div>
+  <div class="sched-foot"><button id="logs-older">Load older</button><span class="spacer"></span><button id="logs-refresh">Refresh</button></div>
+</dialog>
+<dialog id="diag" class="wide">
+  <div class="sched-head"><svg><use href="#i-chip"/></svg><b>Diagnostics</b><button id="diag-close" title="Close">✕</button></div>
+  <div class="hint">The gateway's log, settings, rooms and devices, to attach to an issue. Anonymised, serials, radio addresses, the home id, sensor topics and IP addresses become placeholders; room names stay. It never holds passwords or the network key.</div>
+  <label class="diag-anon"><input type="checkbox" id="diag-anon" checked> Anonymise</label>
+  <textarea class="logtext" id="diag-text" readonly spellcheck="false"></textarea>
+  <div class="error" id="diag-error" style="padding: 0 16px"></div>
+  <div class="sched-foot"><span id="diag-size" class="hint" style="padding:0"></span><span class="spacer"></span><button id="diag-copy">Copy</button><button class="primary" id="diag-download">Download</button></div>
 </dialog>
 <dialog id="ask">
   <form id="ask-form">
@@ -980,6 +1008,104 @@ for (const b of $("tabs").children) b.onclick = () => showTab(b.dataset.tab);
 let savedTab = null;
 try { savedTab = localStorage.getItem("tado-gateway.settings-tab"); } catch { /* none */ }
 showTab(savedTab === "advanced" ? "advanced" : "general");
+
+/* The gateway's log (GET api/log, logbook.h), newest first fetched, older on
+ * request: each page ends where the one after it starts. */
+async function logPage(before) {
+  const res = await fetch(before == null ? "api/log" : `api/log?before=${before}`);
+  if (!res.ok) throw new Error(res.statusText);
+  return res.json();
+}
+let logOldest = null;
+async function showLog(older) {
+  $("logs-error").textContent = "";
+  try {
+    const page = await logPage(older ? logOldest : null);
+    const pre = $("logs-text");
+    if (older) {
+      const keep = pre.scrollHeight - pre.scrollTop;
+      pre.textContent = page.text + pre.textContent;
+      pre.scrollTop = pre.scrollHeight - keep;
+    } else {
+      pre.textContent = page.text;
+      pre.scrollTop = pre.scrollHeight;
+    }
+    logOldest = page.from;
+    $("logs-older").disabled = !page.more || page.from === page.to;
+  } catch (e) { $("logs-error").textContent = `Could not read the log (${e.message})`; }
+}
+$("log-show").onclick = () => { $("logs").showModal(); showLog(false); };
+$("logs-refresh").onclick = () => showLog(false);
+$("logs-older").onclick = () => showLog(true);
+$("logs-close").onclick = () => $("logs").close();
+
+/* Placeholders for what identifies a home or its devices, the same one for
+ * the same value throughout: serials, radio addresses (EUI-64), the home id,
+ * sensor topics and IP addresses. Room names stay. */
+function anonymise(text, st) {
+  const maps = {};
+  const sub = (kind, value) => {
+    const m = maps[kind] || (maps[kind] = new Map());
+    if (!m.has(value)) m.set(value, `${kind}-${m.size + 1}`);
+    return m.get(value);
+  };
+  const topics = [...new Set(st.rooms.map((r) => r.measure_topic).filter(Boolean))].sort((a, b) => b.length - a.length);
+  for (const t of topics) text = text.split(t).join(sub("topic", t));
+  if (st.home) text = text.replace(new RegExp(`\\b${st.home}\\b`, "g"), "home-id");
+  return text
+    .replace(/\b(VA|RU|SU|BU|BR|WR|IB)\d{10}\b/g, (s, kind) => sub(kind, s))
+    .replace(/\b[0-9a-f]{16}\b/gi, (s) => sub("eui", s.toLowerCase()))
+    .replace(/\b\d{1,3}(\.\d{1,3}){3}\b/g, (s) => sub("ip", s));
+}
+
+let diagRaw = "";
+async function buildDiagnostics() {
+  $("diag-error").textContent = "";
+  $("diag-text").value = "Collecting…";
+  try {
+    const st = await (await fetch("api/state")).json();
+    const pages = [];
+    let before = null;
+    for (let i = 0; i < 16; i++) { /* the logbook holds 64 KB, a page up to 8 */
+      const page = await logPage(before);
+      pages.unshift(page.text);
+      if (!page.more || page.from === page.to) break;
+      before = page.from;
+    }
+    const r = st.resources || {};
+    diagRaw = [
+      `Lokado diagnostics, ${new Date().toISOString()}`,
+      `firmware ${r.firmware}; up ${r.uptime_s} s; started by ${r.reset_reason}; heap ${r.heap_free} free, ${r.heap_min_free} at least`,
+      `page ${navigator.userAgent}`,
+      "", "--- state ---", JSON.stringify(st, null, 1),
+      "", "--- log ---", pages.join(""),
+    ].join("\n");
+    diagState = st;
+    showDiagnostics();
+  } catch (e) { $("diag-error").textContent = `Could not collect it (${e.message})`; }
+}
+let diagState = null;
+function showDiagnostics() {
+  const text = $("diag-anon").checked && diagState ? anonymise(diagRaw, diagState) : diagRaw;
+  $("diag-text").value = text;
+  $("diag-size").textContent = `${Math.round(text.length / 1024)} KB`;
+}
+$("diag-show").onclick = () => { $("diag").showModal(); buildDiagnostics(); };
+$("diag-anon").onchange = showDiagnostics;
+$("diag-close").onclick = () => $("diag").close();
+$("diag-copy").onclick = async () => {
+  const t = $("diag-text");
+  try { await navigator.clipboard.writeText(t.value); $("diag-error").textContent = "Copied."; }
+  catch { t.select(); document.execCommand("copy"); $("diag-error").textContent = "Copied (selected)."; } /* no clipboard API on plain http */
+};
+$("diag-download").onclick = () => {
+  const name = `lokado-diagnostics-${new Date().toISOString().slice(0, 16).replace(/[-:T]/g, "")}.txt`;
+  const a = el("a", { href: URL.createObjectURL(new Blob([$("diag-text").value], { type: "text/plain" })), download: name });
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+};
 
 function render() {
   document.body.classList.toggle("away", state.away);

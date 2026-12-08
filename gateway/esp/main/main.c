@@ -22,6 +22,7 @@
 #include "esp_netif_sntp.h"
 #include "esp_ota_ops.h"
 #include "esp_app_desc.h"
+#include "esp_attr.h"
 #include "esp_random.h"
 #include "esp_system.h"
 #include "esp_task_wdt.h"
@@ -37,6 +38,7 @@
 #include "sdkconfig.h"
 
 #include "gateway.h"
+#include "logbook.h"
 #include "web.h"
 
 static const char *TAG = "tado";
@@ -47,6 +49,95 @@ static const char *TAG = "tado";
 /* Before this the clock is not set (2025-01-01): no time answers. */
 #define CLOCK_SET_AFTER  1735689600
 
+/* --- the log ---------------------------------------------------------------- */
+
+/* The gateway's recent lines for the page and diagnostics (logbook.h, in
+ * PSRAM), and the last few in RTC memory, which a restart other than a power
+ * cut keeps: after a crash they show again, marked as from before it. */
+#define LOGBOOK_BYTES (64 * 1024)
+#define RTC_LOG_MAGIC 0x4c6f6b61u /* "Loka" */
+static struct logbook logbook;
+static SemaphoreHandle_t log_lock;
+static RTC_NOINIT_ATTR struct {
+    uint32_t magic, len;
+    char text[3072];
+} rtc_log;
+
+static void log_stamp(char *out, size_t cap)
+{
+    time_t t = time(NULL);
+    struct tm tm;
+    if (t > CLOCK_SET_AFTER && localtime_r(&t, &tm))
+        strftime(out, cap, "%m-%d %H:%M:%S", &tm);
+    else
+        snprintf(out, cap, "+%llus", (unsigned long long)(esp_timer_get_time() / 1000000));
+}
+
+/* To the console (at its level), the logbook and the RTC copy. Any task
+ * with a few KB of stack: not the default event loop's (2.3 KB), whose WiFi
+ * events the gateway task logs instead (watch_wifi). */
+static void log_at(esp_log_level_t level, const char *line)
+{
+    ESP_LOG_LEVEL(level, TAG, "%s", line);
+    if (!log_lock)
+        return;
+    char stamp[24], kept[256];
+    log_stamp(stamp, sizeof stamp);
+    int n = snprintf(kept, sizeof kept, "%s %s\n", stamp, line);
+    if (n >= (int)sizeof kept) /* cut short: still a whole line */
+        kept[sizeof kept - 2] = '\n', n = sizeof kept - 1;
+    xSemaphoreTake(log_lock, portMAX_DELAY);
+    logbook_add(&logbook, stamp, line);
+    if (rtc_log.len + (size_t)n > sizeof rtc_log.text) { /* keep the newest: drop from the front */
+        size_t cut = rtc_log.len + (size_t)n - sizeof rtc_log.text;
+        memmove(rtc_log.text, rtc_log.text + cut, rtc_log.len - cut);
+        rtc_log.len -= cut;
+    }
+    memcpy(rtc_log.text + rtc_log.len, kept, (size_t)n); /* no NUL: its length says where it ends */
+    rtc_log.len += (uint32_t)n;
+    xSemaphoreGive(log_lock);
+}
+
+static void log_line(const char *line) { log_at(ESP_LOG_INFO, line); }
+
+static void log_f(esp_log_level_t level, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
+static void log_f(esp_log_level_t level, const char *fmt, ...)
+{
+    char line[192];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(line, sizeof line, fmt, ap);
+    va_end(ap);
+    log_at(level, line);
+}
+
+/* At start: the logbook, and what the RTC copy kept from before a restart. */
+static void log_start(esp_reset_reason_t why)
+{
+    size_t size = LOGBOOK_BYTES;
+    char *buf = heap_caps_malloc(size, MALLOC_CAP_SPIRAM);
+    if (!buf) /* no PSRAM: a short one */
+        buf = heap_caps_malloc(size = 8 * 1024, MALLOC_CAP_INTERNAL);
+    logbook_init(&logbook, buf, buf ? size : 0);
+    bool kept = rtc_log.magic == RTC_LOG_MAGIC && rtc_log.len <= sizeof rtc_log.text && why != ESP_RST_POWERON;
+    if (kept) {
+        char line[256];
+        size_t a = 0;
+        for (size_t i = 0; i < rtc_log.len; i++)
+            if (rtc_log.text[i] == '\n') {
+                size_t n = i - a < sizeof line - 1 ? i - a : sizeof line - 1;
+                memcpy(line, rtc_log.text + a, n);
+                line[n] = '\0';
+                logbook_add(&logbook, "before the restart:", line);
+                a = i + 1;
+            }
+    }
+    if (!kept) /* else kept on: a second restart still shows what led to the first */
+        rtc_log.len = 0;
+    rtc_log.magic = RTC_LOG_MAGIC;
+    log_lock = xSemaphoreCreateMutex();
+}
+
 /* --- NVS -------------------------------------------------------------------- */
 
 static nvs_handle_t nvs;
@@ -54,7 +145,7 @@ static nvs_handle_t nvs;
 /* Stops here rather than run with an identity the devices do not know. */
 static void __attribute__((noreturn)) halt(const char *why)
 {
-    ESP_LOGE(TAG, "%s; not starting", why);
+    log_f(ESP_LOG_ERROR, "%s; not starting", why);
     for (;;)
         vTaskDelay(portMAX_DELAY);
 }
@@ -62,7 +153,7 @@ static void __attribute__((noreturn)) halt(const char *why)
 static bool nvs_ok(esp_err_t err, const char *what)
 {
     if (err != ESP_OK)
-        ESP_LOGE(TAG, "nvs %s: %s", what, esp_err_to_name(err));
+        log_f(ESP_LOG_ERROR, "nvs %s: %s", what, esp_err_to_name(err));
     return err == ESP_OK;
 }
 
@@ -102,14 +193,14 @@ static void load_install(struct install *in)
     size_t len = sizeof blob;
     esp_err_t err = nvs_get_blob(nvs, "inst", blob, &len);
     if (err == ESP_OK && !install_decode(blob, len, in))
-        ESP_LOGE(TAG, "the rooms in NVS are damaged: starting without rooms and devices");
+        log_at(ESP_LOG_ERROR, "the rooms in NVS are damaged: starting without rooms and devices");
     else if (err != ESP_OK && err != ESP_ERR_NVS_NOT_FOUND)
         nvs_ok(err, "inst");
     /* The schedules, into those rooms: a room without one heats to its setpoint. */
     len = sizeof blob;
     err = nvs_get_blob(nvs, "sched", blob, &len);
     if (err == ESP_OK && !install_decode_schedules(blob, len, in))
-        ESP_LOGE(TAG, "the schedules in NVS are damaged: the rooms without one heat to their setpoint");
+        log_at(ESP_LOG_ERROR, "the schedules in NVS are damaged: the rooms without one heat to their setpoint");
     else if (err != ESP_OK && err != ESP_ERR_NVS_NOT_FOUND)
         nvs_ok(err, "sched");
 }
@@ -135,7 +226,7 @@ static atomic_bool wifi_up;
 static void gw_log(void *ctx, const char *line)
 {
     (void)ctx;
-    ESP_LOGI(TAG, "%s", line);
+    log_line(line);
 }
 
 static void gw_rng(void *ctx, uint8_t *out, size_t n)
@@ -332,7 +423,7 @@ static void on_mqtt(void *arg, esp_event_base_t base, int32_t id, void *data)
     memset(&c, 0, sizeof c);
     switch ((esp_mqtt_event_id_t)id) {
     case MQTT_EVENT_CONNECTED:
-        ESP_LOGI(TAG, "mqtt connected");
+        log_line("mqtt connected");
         atomic_store(&mqtt_up, true);
         esp_mqtt_client_subscribe(mqtt, HA_PAIR_TOPIC, 1);
         esp_mqtt_client_subscribe(mqtt, HA_ZONE_COMMANDS, 1);
@@ -343,7 +434,7 @@ static void on_mqtt(void *arg, esp_event_base_t base, int32_t id, void *data)
         xQueueSend(commands, &c, 0);
         break;
     case MQTT_EVENT_DISCONNECTED:
-        ESP_LOGW(TAG, "mqtt disconnected");
+        log_at(ESP_LOG_WARN, "mqtt disconnected");
         atomic_store(&mqtt_up, false);
         break;
     case MQTT_EVENT_DATA:
@@ -457,6 +548,25 @@ static bool marked(httpd_req_t *req)
     return false;
 }
 
+/* GET /api/log[?before=<position>]: the logbook's lines as logbook_json,
+ * read here under its lock, not on the gateway task. */
+static esp_err_t on_log(httpd_req_t *req)
+{
+    if (!authorized(req))
+        return ESP_OK;
+    uint64_t before = UINT64_MAX;
+    char query[48], v[24];
+    if (httpd_req_get_url_query_str(req, query, sizeof query) == ESP_OK &&
+        httpd_query_key_value(query, "before", v, sizeof v) == ESP_OK)
+        before = strtoull(v, NULL, 10);
+    static char out[8192]; /* one request at a time: the server runs one task */
+    xSemaphoreTake(log_lock, portMAX_DELAY);
+    size_t n = logbook_json(&logbook, before, out, sizeof out);
+    xSemaphoreGive(log_lock);
+    httpd_resp_set_type(req, "application/json");
+    return httpd_resp_send(req, out, (ssize_t)n);
+}
+
 static esp_err_t on_api(httpd_req_t *req)
 {
     if (!authorized(req))
@@ -514,7 +624,7 @@ static esp_err_t on_firmware(httpd_req_t *req)
     esp_err_t err = esp_ota_begin(slot, OTA_WITH_SEQUENTIAL_WRITES, &ota);
     if (err != ESP_OK)
         return refuse(req, 500, esp_err_to_name(err));
-    ESP_LOGI(TAG, "firmware: receiving %u bytes for %s", (unsigned)req->content_len, slot->label);
+    log_f(ESP_LOG_INFO, "firmware: receiving %u bytes for %s", (unsigned)req->content_len, slot->label);
     static char chunk[4096];
     size_t got = 0;
     int waits = 0;
@@ -580,6 +690,7 @@ static void web_start(void)
         {.uri = "/", .method = HTTP_GET, .handler = on_page},
         /* Before the wildcard, which would take it. */
         {.uri = "/api/firmware", .method = HTTP_POST, .handler = on_firmware},
+        {.uri = "/api/log", .method = HTTP_GET, .handler = on_log}, /* ahead of the wildcard below */
         {.uri = "/api/*", .method = HTTP_GET, .handler = on_api},
         {.uri = "/api/*", .method = HTTP_POST, .handler = on_api},
     };
@@ -597,7 +708,6 @@ static void on_wifi(void *arg, esp_event_base_t base, int32_t id, void *data)
         atomic_store(&wifi_up, false);
         esp_wifi_connect();
     } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
-        ESP_LOGI(TAG, "wifi up");
         atomic_store(&wifi_up, true);
     } else if (base == IP_EVENT && id == IP_EVENT_STA_LOST_IP) {
         atomic_store(&wifi_up, false);
@@ -707,6 +817,16 @@ static void subscribe_measure_topics(void)
     topics_gen = gw.measure_topics_gen;
 }
 
+/* WiFi coming and going, logged here: its events run on a small stack. */
+static void watch_wifi(void)
+{
+    static bool was;
+    bool up = atomic_load(&wifi_up);
+    if (up != was)
+        log_at(up ? ESP_LOG_INFO : ESP_LOG_WARN, up ? "wifi up" : "wifi down");
+    was = up;
+}
+
 static void gateway_task(void *arg)
 {
     (void)arg;
@@ -744,6 +864,7 @@ static void gateway_task(void *arg)
             }
         }
         firmware_settled();
+        watch_wifi();
         subscribe_measure_topics();
         if (atomic_exchange(&z2m_ready, false)) {
             xSemaphoreTake(z2m_lock, portMAX_DELAY);
@@ -757,9 +878,10 @@ static void gateway_task(void *arg)
 void app_main(void)
 {
     reset_reason = reset_reason_name(esp_reset_reason());
+    log_start(esp_reset_reason());
     const esp_app_desc_t *app = esp_app_get_description();
     snprintf(firmware, sizeof firmware, "%.32s, %.11s %.5s", app->version, app->date, app->time);
-    ESP_LOGI(TAG, "started: %s; firmware %s", reset_reason, firmware);
+    log_f(ESP_LOG_INFO, "started: %s; firmware %s", reset_reason, firmware);
     esp_ota_img_states_t st;
     atomic_store(&firmware_pending, esp_ota_get_state_partition(esp_ota_get_running_partition(), &st) == ESP_OK &&
                                         st == ESP_OTA_IMG_PENDING_VERIFY);
@@ -785,9 +907,9 @@ void app_main(void)
         gateway_new_identity(&id, gw_rng, NULL);
         bootloader_random_disable();
         save_identity(&id);
-        ESP_LOGW(TAG, "new identity: home %lu; devices must be paired to it", (unsigned long)id.home_id);
+        log_f(ESP_LOG_WARN, "new identity: home %lu; devices must be paired to it", (unsigned long)id.home_id);
     }
-    ESP_LOGI(TAG, "home %lu, %u room(s), %u device(s), counter floor %lu", (unsigned long)id.home_id,
+    log_f(ESP_LOG_INFO, "home %lu, %u room(s), %u device(s), counter floor %lu", (unsigned long)id.home_id,
              (unsigned)install.n_rooms, (unsigned)install.n_devices, (unsigned long)id.counter_floor);
 
     wifi_start();

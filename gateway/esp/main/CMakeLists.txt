@@ -7,7 +7,7 @@ idf_component_register(
          "${GATEWAY}/core/coap.c" "${GATEWAY}/core/lowpan.c" "${GATEWAY}/core/reasm.c"
          "${GATEWAY}/core/tado.c" "${GATEWAY}/core/session.c" "${GATEWAY}/core/hlc.c"
          "${GATEWAY}/app/gwlink.c" "${GATEWAY}/app/gateway.c" "${GATEWAY}/app/ha.c"
-         "${GATEWAY}/app/install.c" "${GATEWAY}/app/web.c" "${GATEWAY}/app/schedule.c" "${GATEWAY}/app/zonectl.c" "${GATEWAY}/app/z2m.c"
+         "${GATEWAY}/app/install.c" "${GATEWAY}/app/web.c" "${GATEWAY}/app/schedule.c" "${GATEWAY}/app/zonectl.c" "${GATEWAY}/app/z2m.c" "${GATEWAY}/app/logbook.c"
          # The host-link framing, shared with the CC1312 firmware. The gateway
          # opens no frames itself yet, so ccm and mac stay out.
          "${FW}/crc.c" "${FW}/hlframe.c"

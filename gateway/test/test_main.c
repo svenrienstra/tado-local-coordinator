@@ -786,6 +786,7 @@ int main(int argc, char **argv)
     run_schedule_tests();
     run_zonectl_tests();
     run_z2m_tests();
+    run_logbook_tests();
     test_replays_freedos_captures();
 
     printf("%d checks, %d failures\n", checks, failures);

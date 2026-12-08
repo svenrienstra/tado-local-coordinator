@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Debugging guide
+    url: https://github.com/svenrienstra/tado-local-coordinator/blob/master/docs/DEBUGGING.md
+    about: How to collect the log and diagnostics, and common problems.

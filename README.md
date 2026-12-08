@@ -76,6 +76,9 @@ HomeKit, no keys taken from a device.
 - **Restarts without losing the devices:** all radio timing lives on the
   CC1312, which keeps the devices served while the ESP32 restarts or updates.
 - Everything (rooms, devices, schedules, settings) is kept in flash.
+- **A log and diagnostics:** the gateway keeps its recent log, also the last
+  lines from before a crash, shows it on the page, and puts it with the
+  settings and devices in one anonymised file to attach to an issue.
 
 ## Screenshots
 
@@ -185,6 +188,13 @@ It just does not fit how Lokado is built:
    [`docs/JOIN.md`](docs/JOIN.md) "Moving the wall thermostat".
 
 Keep a way to control the heating by hand: this is a young project.
+
+## Something not working?
+
+See [`docs/DEBUGGING.md`](docs/DEBUGGING.md): where the log is, how to collect
+diagnostics (Settings → Advanced → Log → Diagnostics, anonymised), and common
+problems. Then [open an issue](https://github.com/svenrienstra/tado-local-coordinator/issues/new/choose)
+with the diagnostics attached.
 
 ## Status
 

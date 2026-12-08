@@ -1,0 +1,44 @@
+name: Something does not work
+description: A problem with the gateway, a device or Home Assistant
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. Please attach the gateway's diagnostics: on the setup page, **Settings → Advanced → Log → Diagnostics** (anonymised by default). See [docs/DEBUGGING.md](https://github.com/svenrienstra/tado-local-coordinator/blob/master/docs/DEBUGGING.md).
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what happened instead.
+    validations:
+      required: true
+  - type: input
+    id: when
+    attributes:
+      label: When
+      description: The time it happened, to find it in the log.
+  - type: input
+    id: firmware
+    attributes:
+      label: Firmware
+      description: As the page shows it under Settings → Advanced → Firmware.
+  - type: dropdown
+    id: devices
+    attributes:
+      label: Devices involved
+      multiple: true
+      options:
+        - Radiator valve (VA…)
+        - Wall thermostat (RU…)
+        - Wireless temperature sensor (SU…)
+        - The boiler
+        - The gateway itself
+        - Home Assistant
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Diagnostics
+      description: Paste the diagnostics here, or attach the downloaded file.
+      render: text
+    validations:
+      required: true

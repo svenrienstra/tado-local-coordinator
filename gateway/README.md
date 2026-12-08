@@ -119,6 +119,14 @@ one. The `.bin` holds the WiFi and MQTT credentials: send it to the gateway
 only, never publish it. `/api/state` shows the running build under
 `resources.firmware`.
 
+**The log.** The gateway keeps its recent lines (its own, the session's and
+the ESP's: WiFi, MQTT, updates) with their time, 64 KB in PSRAM; the last
+3 KB are also kept in RTC memory, so after a restart other than a power cut
+they come back as `before the restart:` lines. `GET /api/log[?before=<n>]`
+gives them as `{"from","to","more","text"}`, a page of whole lines ending
+before position `n`; the page shows them and builds a diagnostics file
+(Settings, Advanced; `../docs/DEBUGGING.md`).
+
 An ESP restart of its own (an update, a crash, a watchdog) leaves the CC1312
 running: it keeps the devices joined and takes CONFIG again. At power-on, or
 a restart from the USB port, the ESP resets it first. A CC1312 that

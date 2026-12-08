@@ -852,6 +852,22 @@ rooms that heat only while the boiler runs (3.8).
   Gentle, Standard or Strong, as freedo suggests gains; first as a
   suggestion on the page, applied only once it has proven itself. With the
   heating rate it could also start a block early (freedo's early start).
+- **Debugging for others (built 2026-12-08):** the gateway keeps its log
+  (64 KB in PSRAM, `app/logbook.c`; the last 3 KB in RTC memory survive a
+  restart other than a power cut), `GET /api/log` pages through it, the page
+  shows it and builds an anonymised diagnostics file; `docs/DEBUGGING.md` and
+  an issue form.
+- **Installing and updating for others (asked 2026-12-08).** First the light
+  route: no credentials in the build (WiFi, MQTT and the page password in
+  NVS, set on first start through Improv or a setup access point), so one
+  build serves everyone and can be published as a release; flashing from the
+  browser (ESP Web Tools); and an MQTT update entity in Home Assistant that
+  installs a newer release over the existing OTA with rollback. Later, if
+  asked for: the ESP side as an ESPHome external component (the portable
+  `core/` and `app/` stay; WiFi, MQTT or the native API, the page, OTA,
+  storage and the UART become ESPHome's; with the native API every entity
+  moves, so it needs a migration). The CC1312 needs its first flash over
+  JTAG either way.
 
 ## 6. Testing strategy
 - **Golden fixtures** from freedo `testdata` + our captures; CCM* test vectors
