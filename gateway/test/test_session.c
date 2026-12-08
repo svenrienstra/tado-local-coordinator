@@ -2467,7 +2467,26 @@ static void a_registration_before_the_measure_and_a_reset(void)
         notified += c.type == COAP_NON && memcmp(sent[i].tx.dst, va, 8) == 0;
     }
     CHECK(notified == 2);
-    struct coap_msg rst = msg(COAP_RST, 0, coap_of(note).mid, NULL);
+    /* Registered anew under another token before its reset of that
+     * notification lands (seen on air): the new registration stays. */
+    uint16_t old_mid = coap_of(note).mid;
+    m = observe_get(0x5803, "z4", 0, 0xa5);
+    from_device(&s, ru, false, &m);
+    struct coap_msg rst = msg(COAP_RST, 0, old_mid, NULL);
+    from_device(&s, ru, false, &rst);
+    CHECK(session_observers(&s, kept, 8) == 2);
+    /* A reset of a notification under its current token drops it. */
+    for (size_t i = 0; i < n_sent; i++)
+        tx_done(&s, (int)i + 1, LINK_ACKED);
+    now += 60000;
+    before = n_sent;
+    session_set_zone_measure(&s, 4, true, 2000, 30, 500, now);
+    note = 0;
+    for (size_t i = before; i < n_sent; i++)
+        if (coap_of(i).type == COAP_NON && memcmp(sent[i].tx.dst, ru, 8) == 0)
+            note = i;
+    CHECK(note && coap_of(note).token[1] == 0xa5);
+    rst = msg(COAP_RST, 0, coap_of(note).mid, NULL);
     from_device(&s, ru, false, &rst);
     CHECK(session_observers(&s, kept, 8) == 1 && memcmp(kept[0].eui, va, 8) == 0);
 }

@@ -1279,6 +1279,7 @@ static bool measure_get(struct session *s, const uint8_t src[8], const struct co
         o->tkl = m->tkl;
         o->port = d->src_port;
         o->seq = next_seq(o->seq);
+        o->has_sent_mid = false; /* a reset of one under the old token is no word on this one */
         o->sent_any = z->has_measure;
         memcpy(o->sent, z->measure, z->measure_len);
         o->sent_len = z->measure_len;
@@ -1330,7 +1331,7 @@ static bool notification_reset(struct session *s, const uint8_t src[8], const st
         struct session_zone *z = &s->zones[i];
         for (size_t k = 0; z->used && k < SESSION_MAX_OBSERVERS; k++) {
             struct session_observer *o = &z->observers[k];
-            if (!o->used || o->sent_mid != m->mid || memcmp(o->eui, src, 8) != 0)
+            if (!o->used || !o->has_sent_mid || o->sent_mid != m->mid || memcmp(o->eui, src, 8) != 0)
                 continue;
             o->used = false;
             say(s, "zone %u measure: %s reset its notification, its observation dropped", z->zone, eui_str(src, e));
@@ -1393,6 +1394,7 @@ static void notify_observers(struct session *s, struct session_zone *z, uint32_t
         if (!n)
             continue;
         o->sent_mid = mid;
+        o->has_sent_mid = true;
         o->handle = send(s, true, o->eui, LINK_TX_TRAIN_ANCHORED, packet, n);
         o->seq = seq;
         memcpy(o->sent, z->measure, z->measure_len);

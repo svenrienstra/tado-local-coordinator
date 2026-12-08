@@ -176,7 +176,8 @@ struct session_observer {
     bool sent_any;
     uint8_t sent[TADO_MEASURE_MAX], sent_len;
     uint32_t sent_ms;
-    uint16_t sent_mid;             /* the last notification's, which a reset names */
+    bool has_sent_mid;             /* a notification under the current token went out */
+    uint16_t sent_mid;             /* its MID, which a reset names */
     int handle;                    /* its notification still on the CC1312, or -1 */
 };
 
