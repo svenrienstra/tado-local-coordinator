@@ -59,6 +59,8 @@ enum ha_entity {
     HA_BOILER_CODE,     /* "S.<nn>" (its status), "fault <n>" or "fault" */
     HA_BOILER_PROBLEM,  /* binary: the boiler reports a fault */
     HA_MODULE,          /* its boiler interface module id and family, "80 (ebus_a)" */
+    HA_VALVE_0265,      /* a valve's motor counters, raw (TADO_VALVE_0265) */
+    HA_VALVE_0294,
     HA_ZONE_TEMPERATURE,
     HA_ZONE_HUMIDITY,     /* its measuring device's */
     HA_ZONE_SETPOINT,
@@ -69,7 +71,7 @@ enum ha_entity {
     HA_ZONE_WINDOW_RESET, /* a button: closes it (tado/zone/<n>/window/set "reset") */
     HA_ZONE_CLIMATE, /* the room's thermostat: set its setpoint from Home Assistant */
 };
-#define HA_DEVICE_LAST HA_MODULE
+#define HA_DEVICE_LAST HA_VALVE_0294
 #define HA_ZONE_FIRST HA_ZONE_TEMPERATURE
 #define HA_ZONE_LAST  HA_ZONE_CLIMATE
 

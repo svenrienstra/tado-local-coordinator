@@ -306,6 +306,8 @@ bool tado_report_decode(const uint8_t *body, size_t len, struct tado_report *r)
         case 0x045b: r->dhw_setpoint = (int16_t)u; r->fields |= TADO_DHW_SETPOINT; break;
         case 0x2090: r->heat_active = u != 0; r->fields |= TADO_HEAT_ACTIVE; break;
         case 0x046f: r->flow_limit = (int16_t)u; r->fields |= TADO_FLOW_LIMIT; break;
+        case 0x0265: r->valve_0265 = (uint16_t)u; r->fields |= TADO_VALVE_0265; break;
+        case 0x0294: r->valve_0294 = (uint16_t)u; r->fields |= TADO_VALVE_0294; break;
         case 0x4080: r->circuit_demand = (uint8_t)(u > 100 ? 100 : u); r->fields |= TADO_CIRCUIT_DEMAND; break;
         default: break;
         }

@@ -77,6 +77,10 @@ void ha_merge(struct tado_report *into, const struct tado_report *from)
         into->boiler_fault = from->boiler_fault;
         into->boiler_code = from->boiler_code;
     }
+    if (f & TADO_VALVE_0265)
+        into->valve_0265 = from->valve_0265;
+    if (f & TADO_VALVE_0294)
+        into->valve_0294 = from->valve_0294;
     if (f & TADO_FLAME)
         into->flame = from->flame;
     if (f & TADO_MODULATION)
@@ -167,6 +171,7 @@ uint64_t ha_device_entities(const struct ha_device *d)
         {TADO_CONTROL_SETPOINT, HA_FLOW_SETPOINT}, {TADO_DHW_TEMPERATURE, HA_DHW_TEMPERATURE},
         {TADO_DHW_SETPOINT, HA_DHW_SETPOINT}, {TADO_FLAME_CURRENT, HA_FLAME_CURRENT},
         {TADO_CIRCUIT_DEMAND, HA_BOILER_DEMAND}, {TADO_FLOW_LIMIT, HA_FLOW_LIMIT},
+        {TADO_VALVE_0265, HA_VALVE_0265}, {TADO_VALVE_0294, HA_VALVE_0294},
     };
     for (size_t i = 0; i < sizeof BOILER / sizeof BOILER[0]; i++)
         if (d->r.fields & BOILER[i].field)
@@ -327,6 +332,10 @@ static void put_boiler(struct out *o, const struct tado_report *r)
         put_fixed(o, "boiler_demand", r->circuit_demand, 0);
     if (f & TADO_FLOW_LIMIT)
         put_fixed(o, "flow_limit", r->flow_limit, 2);
+    if (f & TADO_VALVE_0265)
+        put_fixed(o, "valve_0265", r->valve_0265, 0);
+    if (f & TADO_VALVE_0294)
+        put_fixed(o, "valve_0294", r->valve_0294, 0);
     if (f & TADO_BOILER_CODE) {
         /* A diagnostic is the boiler's status (on our Vaillant its S.xx:
          * S.02 pump pre-run, S.04 burner on, S.07 pump overrun, S.08
@@ -549,6 +558,9 @@ static const struct entity ENTITIES[] = {
     [HA_BOILER_CODE] = {"boiler_code", "Boiler status", NULL, NULL, false, true, "mdi:alert-circle-outline", false},
     [HA_BOILER_PROBLEM] = {"boiler_problem", "Boiler problem", "problem", NULL, false, true, NULL, true},
     [HA_MODULE] = {"module", "Boiler interface", NULL, NULL, false, true, "mdi:chip", false},
+    /* Diagnostic, but enabled: Home Assistant keeps no history of a disabled one. */
+    [HA_VALVE_0265] = {"valve_0265", "Motor counter 0265 (raw)", NULL, NULL, true, true, "mdi:counter", false},
+    [HA_VALVE_0294] = {"valve_0294", "Motor counter 0294 (raw)", NULL, NULL, true, true, "mdi:counter", false},
     [HA_ZONE_TEMPERATURE] = {"temperature", "Temperature", "temperature", DEGREES_C, true, false, NULL, false},
     [HA_ZONE_HUMIDITY] = {"humidity", "Humidity", "humidity", "%", true, false, NULL, false},
     [HA_ZONE_SETPOINT] = {"setpoint", "Setpoint", "temperature", DEGREES_C, true, false, NULL, false},

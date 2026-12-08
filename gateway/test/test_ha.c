@@ -248,6 +248,27 @@ static void a_valves_status_and_calibration(void)
           strstr(payload, "\"entity_category\":\"diagnostic\"") && !strstr(payload, "state_class"));
 }
 
+/* A valve's motor counters from its d/<serial>/act, as one sent it closed on
+ * our plant: published raw, diagnostic, with a history (state_class). */
+static void a_valves_motor_counters_raw(void)
+{
+    static const uint8_t act[] = {0x02, 0x65, 0x02, 0x05, 0x12, 0x02, 0x94, 0x02, 0x04, 0xf4, 0x02, 0x73, 0x02,
+                                  0x09, 0x36, 0x02, 0x7c, 0x02, 0x08, 0x61, 0x02, 0x8d, 0x02, 0x00, 0x1e,
+                                  0x02, 0x80, 0x02, 0x07, 0x05};
+    struct ha_device d = {.serial = "VA9876543210", .kind = HA_KIND_VALVE};
+    struct tado_report r;
+    CHECK(tado_report_decode(act, sizeof act, &r) && r.valve_0265 == 1298 && r.valve_0294 == 1268);
+    ha_merge(&d.r, &r);
+    char out[256];
+    CHECK(ha_device_state(out, sizeof out, &d) && strstr(out, "\"valve_0265\":1298,\"valve_0294\":1268"));
+    CHECK(ha_device_entities(&d) & 1ull << HA_VALVE_0294);
+    char topic[96], payload[HA_PAYLOAD_MAX];
+    CHECK(ha_device_discovery(topic, sizeof topic, payload, sizeof payload, d.serial, HA_VALVE_0294));
+    CHECK(strcmp(topic, "homeassistant/sensor/tado_VA9876543210/valve_0294/config") == 0 &&
+          strstr(payload, "\"entity_category\":\"diagnostic\"") && strstr(payload, "state_class") &&
+          !strstr(payload, "enabled_by_default"));
+}
+
 /* The boiler on the wall thermostat's device, from its reports in freedo's
  * frames_69ec (hvac/mon, hvac/mon/dhw, c/1/act) and an hvac/codes with its
  * module and a boiler fault. */
@@ -424,6 +445,7 @@ void run_ha_tests(void)
     a_room_is_a_climate_entity();
     a_valves_child_lock_switch();
     a_valves_status_and_calibration();
+    a_valves_motor_counters_raw();
     the_boiler_on_the_thermostats_device();
     reads_a_setpoint();
     reads_a_sensors_temperature();

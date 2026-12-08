@@ -226,6 +226,12 @@ enum tado_report_field {
     TADO_HEAT_ACTIVE = 1u << 25,     /* 2090 (c/<n>/act): the circuit heats */
     TADO_CIRCUIT_DEMAND = 1u << 26,  /* 4080 (c/<n>/act): its demand % */
     TADO_FLOW_LIMIT = 1u << 27,      /* 046f (hvac/config): the flow limit the boiler took, centi-C */
+    /* A valve's motor counters (d/<serial>/act), meaning unconfirmed (freedo
+     * PROTOCOL.md: a position or a stroke length). On our plant 0294 read
+     * 1268 closed, 384 at 81 % demand, 180 at 100 %, on one valve; the
+     * other read 0 closed. Published raw, to learn from their history. */
+    TADO_VALVE_0265 = 1u << 28,
+    TADO_VALVE_0294 = 1u << 29,
 };
 
 /* The fault word (freedo PROTOCOL.md, d/<serial>/err): flags, and in bits 11-15 the
@@ -260,6 +266,7 @@ struct tado_report {
     uint8_t modulation, circuit_demand;
     uint16_t flame_current;
     int16_t flow, return_water, outside, control_setpoint, dhw_temperature, dhw_setpoint, flow_limit;
+    uint16_t valve_0265, valve_0294;
 };
 
 /* Decodes the known tags of a report body; others are skipped. False for a
