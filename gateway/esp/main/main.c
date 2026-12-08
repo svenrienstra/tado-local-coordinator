@@ -598,6 +598,8 @@ static esp_err_t on_api(httpd_req_t *req)
 
 /* The running build is new and not kept yet (firmware_settled). */
 static atomic_bool firmware_pending;
+/* How long a new build may run without WiFi before it goes back. */
+#define FIRMWARE_NO_WIFI_US (5 * 60 * 1000000LL)
 
 /* POST /api/firmware, the body a gateway build (build/tado_gateway.bin): it
  * goes to the other app slot, erased as it is written, so the flash never
@@ -671,8 +673,20 @@ static esp_err_t on_firmware(httpd_req_t *req)
 
 static void firmware_settled(void)
 {
-    if (!atomic_load(&firmware_pending) || esp_timer_get_time() < 30 * 1000000LL || !atomic_load(&wifi_up) ||
-        esp_ota_mark_app_valid_cancel_rollback() != ESP_OK)
+    if (!atomic_load(&firmware_pending) || esp_timer_get_time() < 30 * 1000000LL)
+        return;
+    if (!atomic_load(&wifi_up)) {
+        /* Without WiFi it can never be kept, nor be replaced over WiFi: after
+         * 5 minutes it goes back to the build before it, which had WiFi. */
+        if (esp_timer_get_time() < FIRMWARE_NO_WIFI_US)
+            return;
+        esp_notice("firmware %s: no WiFi for 5 minutes, going back to the previous build", esp_app_get_description()->version);
+        gateway_flush(&gw);
+        vTaskDelay(pdMS_TO_TICKS(500)); /* the line into the RTC log and the console */
+        esp_ota_mark_app_invalid_rollback_and_reboot();
+        return; /* only when there is no previous build to go back to */
+    }
+    if (esp_ota_mark_app_valid_cancel_rollback() != ESP_OK)
         return;
     atomic_store(&firmware_pending, false);
     esp_notice("firmware %s kept: it runs", esp_app_get_description()->version);
