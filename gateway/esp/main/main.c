@@ -54,7 +54,7 @@ static const char *TAG = "tado";
 
 /* The gateway's recent lines for the page and diagnostics (logbook.h, in
  * PSRAM), and the last few in RTC memory, which a restart other than a power
- * cut keeps: after a crash they show again, marked as from before it. */
+ * cut keeps (the reset button too): after a crash they show again, marked as from before it. */
 #define LOGBOOK_BYTES (64 * 1024)
 #define RTC_LOG_MAGIC 0x4c6f6b61u /* "Loka" */
 static struct logbook logbook;
@@ -112,15 +112,28 @@ static void log_f(esp_log_level_t level, const char *fmt, ...)
     log_at(level, line);
 }
 
+/* The RTC copy as the last start left it: not what RAM holds after the power
+ * was off (random), but kept over a press of the reset button, which this
+ * chip reports as a power-on as well. */
+static bool rtc_log_intact(void)
+{
+    if (rtc_log.magic != RTC_LOG_MAGIC || rtc_log.len > sizeof rtc_log.text)
+        return false;
+    for (size_t i = 0; i < rtc_log.len; i++)
+        if ((unsigned char)rtc_log.text[i] < 0x20 && rtc_log.text[i] != '\n')
+            return false;
+    return rtc_log.len == 0 || rtc_log.text[rtc_log.len - 1] == '\n';
+}
+
 /* At start: the logbook, and what the RTC copy kept from before a restart. */
-static void log_start(esp_reset_reason_t why)
+static void log_start(void)
 {
     size_t size = LOGBOOK_BYTES;
     char *buf = heap_caps_malloc(size, MALLOC_CAP_SPIRAM);
     if (!buf) /* no PSRAM: a short one */
         buf = heap_caps_malloc(size = 8 * 1024, MALLOC_CAP_INTERNAL);
     logbook_init(&logbook, buf, buf ? size : 0);
-    bool kept = rtc_log.magic == RTC_LOG_MAGIC && rtc_log.len <= sizeof rtc_log.text && why != ESP_RST_POWERON;
+    bool kept = rtc_log_intact();
     if (kept) {
         char line[256];
         size_t a = 0;
@@ -237,7 +250,8 @@ static size_t net_cap(size_t i)
     return c[i];
 }
 
-static void load_netcfg(void)
+/* True when any came from NVS. */
+static bool load_netcfg(void)
 {
     const char *built[] = {CONFIG_TADO_WIFI_SSID,     CONFIG_TADO_WIFI_PASSWORD, CONFIG_TADO_MQTT_URI,
                            CONFIG_TADO_MQTT_USERNAME, CONFIG_TADO_MQTT_PASSWORD, CONFIG_TADO_WEB_PASSWORD};
@@ -249,7 +263,7 @@ static void load_netcfg(void)
         else
             snprintf(net_field(i), net_cap(i), "%s", built[i]);
     }
-    log_line(stored ? "network settings: as saved on the setup page" : "network settings: as built");
+    return stored;
 }
 
 /* Setup mode: an open access point with the setup page alone. For a gateway
@@ -1105,7 +1119,7 @@ static void gateway_task(void *arg)
 void app_main(void)
 {
     reset_reason = reset_reason_name(esp_reset_reason());
-    log_start(esp_reset_reason());
+    log_start();
     const esp_app_desc_t *app = esp_app_get_description();
     snprintf(firmware, sizeof firmware, "%.32s, %.11s %.5s", app->version, app->date, app->time);
     esp_ota_img_states_t st;
@@ -1118,7 +1132,7 @@ void app_main(void)
         return;
     }
     ESP_ERROR_CHECK(nvs_open(NVS_NAMESPACE, NVS_READWRITE, &nvs));
-    load_netcfg();
+    bool net_stored = load_netcfg();
     /* A build not yet kept never opens the setup network: with no WiFi it
      * goes back to the one before (firmware_settled). */
     setup_mode = !atomic_load(&firmware_pending) && (!net.ssid[0] || setup_request == SETUP_REQUEST_MAGIC);
@@ -1144,6 +1158,7 @@ void app_main(void)
      * first lines are in it too. */
     setenv("TZ", install.timezone[0] ? install.timezone : "UTC0", 1);
     tzset();
+    log_line(net_stored ? "network settings: as saved on the setup page" : "network settings: as built");
     log_f(ESP_LOG_INFO, "started: %s; firmware %s", reset_reason, firmware);
     log_f(ESP_LOG_INFO, "home %lu, %u room(s), %u device(s), counter floor %lu", (unsigned long)id.home_id,
              (unsigned)install.n_rooms, (unsigned)install.n_devices, (unsigned long)id.counter_floor);

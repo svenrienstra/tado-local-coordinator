@@ -1191,7 +1191,10 @@ static void on_coap(struct session *s, const struct link_event *ev, const struct
         n = tado_valid_answer(a->packet, sizeof a->packet, &m, d, s->coordinator, src);
     } else if (doc_len > 0) {
         const struct coap_option *b = coap_find(&m, COAP_OPT_BLOCK2);
-        say(s, "GET %s from %s, block %s", path, eui_str(src, e), b ? hex_str(b->value, b->len, hex, sizeof hex) : "-");
+        /* Once per read, not per 64-byte block: a thermostat reading every
+         * room after a restart fills the log with them otherwise. */
+        if (!b || b->len == 0 || (b->len == 1 && b->value[0] < 0x10))
+            say(s, "GET %s from %s, %u bytes", path, eui_str(src, e), (unsigned)doc_len);
         a = answer_slot(s, now);
         n = tado_block_answer(a->packet, sizeof a->packet, &m, s->doc, doc_len, has_etag ? etag : NULL, d,
                               s->coordinator, src);
