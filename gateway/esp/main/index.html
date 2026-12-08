@@ -279,7 +279,7 @@
   <div class="device setting">
     <div class="who">
       <b>Weather curve</b>
-      <span id="curve-why">Lowers the flow limit as it gets warmer outside: up to 8 °C below it from about 15 °C, the full limit below about -10 °C (freedo's curve). It needs a flow limit and an outdoor sensor; without a reading for an hour the full limit applies.</span>
+      <span id="curve-why">The warmer it is outside, the lower the boiler's flow: up to 8 °C below the flow limit from about 15 °C outside, the full limit from about -10 °C and colder. Needs a flow limit and an outdoor sensor; with no reading for an hour, the full limit applies.</span>
     </div>
     <label><input id="flow-curve" type="checkbox"> On</label>
   </div>
@@ -1173,7 +1173,7 @@ function render() {
   $("outdoor-why").textContent = "A sensor's topic for the outdoor temperature: its JSON \"temperature\", or a plain number." +
     (state.outdoor != null ? ` Now ${state.outdoor.toFixed(1)} °C, ${ago(new Date(Date.now() - state.outdoor_age_s * 1000).toISOString())}.`
       : state.outdoor_topic ? " No reading yet (a retained one is not trusted)." : "");
-  $("curve-why").textContent = "Lowers the flow limit as it gets warmer outside: up to 8 °C below it from about 15 °C, the full limit below about -10 °C (freedo's curve). It needs a flow limit and an outdoor sensor; without a reading for an hour the full limit applies." +
+  $("curve-why").textContent = "The warmer it is outside, the lower the boiler's flow: up to 8 °C below the flow limit from about 15 °C outside, the full limit from about -10 °C and colder. Needs a flow limit and an outdoor sensor; with no reading for an hour, the full limit applies." +
     (state.flow_curve && state.flow_limit ? ` Serving ${state.flow_served} °C now.` : "");
   $("firmware").textContent = `Running ${state.resources.firmware}, started by ${state.resources.reset_reason}`;
   showTimezone();
