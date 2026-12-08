@@ -179,7 +179,7 @@ struct gateway {
         char name[INSTALL_NAME_MAX + 1];
         char source[INSTALL_SOURCE_MAX + 1]; /* "": its week is edited here; else the name of what sends it over MQTT */
         struct tado_report r; /* its owner's reports */
-        uint32_t temp_ms, zone_temp_ms; /* when its owner last reported its own and the zone's temperature */
+        uint32_t temp_ms, zone_temp_ms, humidity_ms; /* when its owner last reported them */
         struct ha_target target; /* as last published */
         bool unconfirmed;     /* since unconfirmed_ms its device has not confirmed its target */
         uint32_t unconfirmed_ms;
@@ -222,7 +222,7 @@ struct gateway {
     uint32_t sched_minute;    /* the Unix minute the schedules were last looked at */
     char timezone[INSTALL_TIMEZONE_MAX + 1]; /* POSIX TZ of the home, which schedules run in; "" for UTC */
     char timezone_name[INSTALL_TIMEZONE_MAX + 1]; /* the zone the page picked it as, "" for none */
-    char topic[96], payload[1536]; /* publishing scratch; a climate config is about 1.3 KB */
+    char topic[96], payload[HA_PAYLOAD_MAX]; /* publishing scratch; a climate config is up to about 1.6 KB */
 };
 
 /* A free-running millisecond clock comes in through link_ops.now_ms. */

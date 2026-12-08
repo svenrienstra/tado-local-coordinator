@@ -210,6 +210,8 @@ uint64_t ha_zone_entities(const struct tado_report *z, const struct ha_target *t
     uint64_t e = 0;
     if (zone_temperature(z, &t))
         e |= 1ull << HA_ZONE_TEMPERATURE;
+    if (z->fields & TADO_HUMIDITY)
+        e |= 1ull << HA_ZONE_HUMIDITY;
     if (ha_reported_setpoint(z, &c))
         e |= 1ull << HA_ZONE_SETPOINT;
     if (z->fields & TADO_DEMAND)
@@ -473,6 +475,8 @@ size_t ha_zone_state(char *out, size_t cap, const struct tado_report *z, const s
     put(&o, "{");
     if (zone_temperature(z, &t))
         put_fixed(&o, "temperature", t, 2);
+    if (z->fields & TADO_HUMIDITY)
+        put_fixed(&o, "humidity", z->humidity, 1);
     if (ha_reported_setpoint(z, &c))
         put_fixed(&o, "setpoint", c, 2);
     if (z->fields & TADO_DEMAND)
@@ -546,6 +550,7 @@ static const struct entity ENTITIES[] = {
     [HA_BOILER_PROBLEM] = {"boiler_problem", "Boiler problem", "problem", NULL, false, true, NULL, true},
     [HA_MODULE] = {"module", "Boiler interface", NULL, NULL, false, true, "mdi:chip", false},
     [HA_ZONE_TEMPERATURE] = {"temperature", "Temperature", "temperature", DEGREES_C, true, false, NULL, false},
+    [HA_ZONE_HUMIDITY] = {"humidity", "Humidity", "humidity", "%", true, false, NULL, false},
     [HA_ZONE_SETPOINT] = {"setpoint", "Setpoint", "temperature", DEGREES_C, true, false, NULL, false},
     [HA_ZONE_DEMAND] = {"demand", "Heating demand", NULL, "%", true, false, "mdi:radiator", false},
     [HA_ZONE_NEXT_CHANGE] = {"next_change", "Next schedule change", "timestamp", NULL, false, false, "mdi:calendar-clock", false},
@@ -573,6 +578,8 @@ static void put_climate(struct out *o, unsigned zone, const char *uid, const cha
            "'reported_setpoint': value_json.setpoint | default(none)} | tojson }}\",");
     put(o, "\"current_temperature_topic\":\"~/state\",\"current_temperature_template\":"
            "\"{{ value_json.temperature | default('None') }}\",");
+    put(o, "\"current_humidity_topic\":\"~/state\",\"current_humidity_template\":"
+           "\"{{ value_json.humidity | default('None') }}\",");
     put(o, "\"action_topic\":\"~/state\",\"action_template\":\"{{ 'off' if value_json.mode | default('heat') == 'off' "
            "else 'heating' if value_json.demand | default(0) > 0 else 'idle' }}\",");
     /* Boost: 25 C for 30 minutes, as the device reported it (6240=3). */

@@ -55,8 +55,9 @@ HomeKit, no keys taken from a device.
   to keep the return cool and the boiler condensing.
 
 ### Home Assistant
-- **MQTT discovery,** through any broker: a climate entity per room, sensors
-  and switches per device, an Away switch, window sensors and buttons.
+- **MQTT discovery,** through any broker: a climate entity per room (with
+  its temperature and humidity), sensors and switches per device, an Away
+  switch, window sensors and buttons.
 - **A sidebar panel:** the Lokado app (in this repository, `homeassistant/`)
   is a small nginx reverse proxy that Home Assistant runs through its Ingress.
   It shows the setup page as a sidebar panel, behind Home Assistant's own

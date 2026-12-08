@@ -26,6 +26,11 @@
 #define HA_HOME             "home"
 #define HA_AWAY             "away"
 
+/* The longest discovery config (a room's climate, zone 255 and the longest
+ * name) and state fit this; the MQTT side's buffer (2 KB) takes it with
+ * its topic. */
+#define HA_PAYLOAD_MAX 1792
+
 enum ha_entity {
     HA_TEMPERATURE,
     HA_HUMIDITY,
@@ -55,6 +60,7 @@ enum ha_entity {
     HA_BOILER_PROBLEM,  /* binary: the boiler reports a fault */
     HA_MODULE,          /* its boiler interface module id and family, "80 (ebus_a)" */
     HA_ZONE_TEMPERATURE,
+    HA_ZONE_HUMIDITY,     /* its measuring device's */
     HA_ZONE_SETPOINT,
     HA_ZONE_DEMAND,
     HA_ZONE_NEXT_CHANGE,  /* in Auto: when the schedule next changes (timestamp) */

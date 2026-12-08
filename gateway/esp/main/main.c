@@ -222,6 +222,8 @@ static struct gateway gw;
 static esp_mqtt_client_handle_t mqtt;
 static atomic_bool mqtt_up;
 static atomic_bool wifi_up;
+static atomic_bool wifi_ever_up; /* since this start */
+static atomic_bool mqtt_failing; /* a failed connect already logged since the last connect */
 
 static void gw_log(void *ctx, const char *line)
 {
@@ -424,6 +426,7 @@ static void on_mqtt(void *arg, esp_event_base_t base, int32_t id, void *data)
     switch ((esp_mqtt_event_id_t)id) {
     case MQTT_EVENT_CONNECTED:
         log_line("mqtt connected");
+        atomic_store(&mqtt_failing, false);
         atomic_store(&mqtt_up, true);
         esp_mqtt_client_subscribe(mqtt, HA_PAIR_TOPIC, 1);
         esp_mqtt_client_subscribe(mqtt, HA_ZONE_COMMANDS, 1);
@@ -434,8 +437,15 @@ static void on_mqtt(void *arg, esp_event_base_t base, int32_t id, void *data)
         xQueueSend(commands, &c, 0);
         break;
     case MQTT_EVENT_DISCONNECTED:
-        log_at(ESP_LOG_WARN, "mqtt disconnected");
-        atomic_store(&mqtt_up, false);
+        if (atomic_exchange(&mqtt_up, false)) /* a drop, not each failed retry */
+            log_at(ESP_LOG_WARN, "mqtt disconnected");
+        else if (!atomic_exchange(&mqtt_failing, true)) /* the first failed try since the last connect */
+            log_at(ESP_LOG_WARN, "mqtt: cannot reach the broker, trying again every 10 s");
+        break;
+    case MQTT_EVENT_ERROR:
+        if (ev->error_handle && !atomic_load(&mqtt_up) && !atomic_load(&mqtt_failing))
+            log_f(ESP_LOG_WARN, "mqtt: connect failed (error type %d, broker answer %d)", (int)ev->error_handle->error_type,
+                  (int)ev->error_handle->connect_return_code);
         break;
     case MQTT_EVENT_DATA:
         on_z2m_piece(ev);
@@ -470,7 +480,7 @@ static void mqtt_start(void)
         .credentials.username = CONFIG_TADO_MQTT_USERNAME,
         .credentials.authentication.password = CONFIG_TADO_MQTT_PASSWORD,
         .credentials.client_id = "lokado",
-        .buffer.size = 2048, /* a room's climate config is about 1 KB; the default is 1024 */
+        .buffer.size = 2048, /* a room's climate config is up to about 1.6 KB (HA_PAYLOAD_MAX); the default is 1024 */
         .session.last_will = {.topic = HA_STATUS_TOPIC, .msg = HA_OFFLINE, .qos = 1, .retain = 1},
     };
     mqtt = esp_mqtt_client_init(&cfg);
@@ -676,15 +686,19 @@ static void firmware_settled(void)
     if (!atomic_load(&firmware_pending) || esp_timer_get_time() < 30 * 1000000LL)
         return;
     if (!atomic_load(&wifi_up)) {
-        /* Without WiFi it can never be kept, nor be replaced over WiFi: after
-         * 5 minutes it goes back to the build before it, which had WiFi. */
-        if (esp_timer_get_time() < FIRMWARE_NO_WIFI_US)
+        /* Never on WiFi since it started: it can never be kept, nor be
+         * replaced over WiFi, so after 5 minutes it goes back to the build
+         * before it, which had WiFi. A router down later is not its fault. */
+        if (atomic_load(&wifi_ever_up) || esp_timer_get_time() < FIRMWARE_NO_WIFI_US)
             return;
-        esp_notice("firmware %s: no WiFi for 5 minutes, going back to the previous build", esp_app_get_description()->version);
+        esp_notice("firmware %s: no WiFi in 5 minutes since it started, going back to the previous build",
+                   esp_app_get_description()->version);
         gateway_flush(&gw);
         vTaskDelay(pdMS_TO_TICKS(500)); /* the line into the RTC log and the console */
         esp_ota_mark_app_invalid_rollback_and_reboot();
-        return; /* only when there is no previous build to go back to */
+        atomic_store(&firmware_pending, false); /* it returned: no build to go back to; try once only */
+        esp_notice("no previous build to go back to: this one stays");
+        return;
     }
     if (esp_ota_mark_app_valid_cancel_rollback() != ESP_OK)
         return;
@@ -723,6 +737,7 @@ static void on_wifi(void *arg, esp_event_base_t base, int32_t id, void *data)
         esp_wifi_connect();
     } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
         atomic_store(&wifi_up, true);
+        atomic_store(&wifi_ever_up, true);
     } else if (base == IP_EVENT && id == IP_EVENT_STA_LOST_IP) {
         atomic_store(&wifi_up, false);
     }

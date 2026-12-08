@@ -522,7 +522,8 @@ static void publishes_a_report_for_home_assistant(void)
     CHECK(zone_config && strstr(zone_config, "\"name\":\"Living\"")); /* the room's name */
     CHECK(last_on("homeassistant/sensor/tado_zone_11/demand/config") == NULL); /* no demand yet */
     const char *zone = last_on("tado/zone/11/state");
-    CHECK(zone && strcmp(zone, "{\"temperature\":18.66,\"mode\":\"heat\",\"target\":18.00,\"confirmed\":false}") == 0);
+    CHECK(zone && strcmp(zone, "{\"temperature\":18.66,\"humidity\":56.5,\"mode\":\"heat\",\"target\":18.00,\"confirmed\":false}") == 0);
+    CHECK(last_on("homeassistant/sensor/tado_zone_11/humidity/config") != NULL); /* the room's humidity: its sensor's */
     CHECK(fw.queue_len == 2); /* its 2.04, and the room restated after the start */
 
     /* The demand follows; discovery goes once per sensor, state every time. */
@@ -534,7 +535,7 @@ static void publishes_a_report_for_home_assistant(void)
     device_sends_coap(&put, 0x31, 0x901);
     run(1);
     CHECK(strcmp(last_on("tado/zone/11/state"),
-                 "{\"temperature\":18.66,\"demand\":35,\"mode\":\"heat\",\"target\":18.00,\"confirmed\":false}") == 0);
+                 "{\"temperature\":18.66,\"humidity\":56.5,\"demand\":35,\"mode\":\"heat\",\"target\":18.00,\"confirmed\":false}") == 0);
     CHECK(last_on("homeassistant/sensor/tado_zone_11/demand/config") != NULL);
     size_t discovery = 0;
     for (size_t i = before; i < n_published; i++)
@@ -1694,8 +1695,8 @@ static void the_gateway_runs_a_rooms_controller(void)
     start(&id);
     run(3);
     static char out[8192];
-    /* The sensor, its owner, reports 18.66 C; the room holds 18.00. */
-    static const uint8_t sen[] = {0x01, 0x2d, 0x02, 0x07, 0x4a};
+    /* The sensor, its owner, reports 18.66 C and 56.5 %; the room holds 18.00. */
+    static const uint8_t sen[] = {0x01, 0x2d, 0x02, 0x07, 0x4a, 0x01, 0x35, 0x02, 0x02, 0x35};
     struct coap_msg put = {.type = COAP_CON, .code = COAP_PUT, .mid = 0x2301, .payload = sen, .payload_len = sizeof sen};
     coap_add_path(&put, "d/SU9876543210/sen");
     device_sends_coap(&put, 0x31, 0x910);
@@ -1750,6 +1751,10 @@ static void the_gateway_runs_a_rooms_controller(void)
     clock_ms += GATEWAY_DEVICE_TEMP_MAX_MS;
     run(1);
     CHECK(r->ctl_source == GATEWAY_MEASURE_NONE && r->ctl_demand == 0);
+    /* Nor its humidity: the room's goes, not shown as current. */
+    CHECK(!(r->r.fields & TADO_HUMIDITY));
+    run(1);
+    CHECK(last_on("tado/zone/11/state") && !strstr(last_on("tado/zone/11/state"), "humidity"));
 
     /* Kept in flash; the temperature itself is not. */
     run_past_save();

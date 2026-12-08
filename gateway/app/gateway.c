@@ -602,6 +602,10 @@ static void step_controllers(struct gateway *g)
             continue;
         if (r->has_sent_temp && now(g) - r->sent_temp_ms > r->sent_max_ms)
             r->has_sent_temp = false; /* forgotten once stale: the clock wraps in 49 days */
+        if ((r->r.fields & TADO_HUMIDITY) && now(g) - r->humidity_ms > GATEWAY_DEVICE_TEMP_MAX_MS) {
+            r->r.fields &= ~(uint32_t)TADO_HUMIDITY; /* a silent device's last humidity is not the room's now */
+            r->dirty = true;
+        }
         struct tado_zone_block b;
         bool on;
         uint16_t setpoint;
@@ -972,6 +976,8 @@ static void session_report(void *ctx, const uint8_t device[8], const char *path,
             room->temp_ms = now(g);
         if (r->fields & TADO_ZONE_TEMPERATURE)
             room->zone_temp_ms = now(g);
+        if (r->fields & TADO_HUMIDITY)
+            room->humidity_ms = now(g);
     }
 }
 

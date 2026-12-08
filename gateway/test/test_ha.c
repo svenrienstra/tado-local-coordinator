@@ -90,7 +90,7 @@ static void a_zone_shows_the_setpoint_it_heats_to(void)
  * set goes to tado/zone/<n>/setpoint/set. */
 static void a_room_is_a_climate_entity(void)
 {
-    char topic[96], payload[1536];
+    char topic[96], payload[HA_PAYLOAD_MAX];
     CHECK(ha_zone_discovery(topic, sizeof topic, payload, sizeof payload, 11, "Living", HA_ZONE_CLIMATE));
     CHECK(strcmp(topic, "homeassistant/climate/tado_zone_11/config") == 0);
     CHECK(strcmp(payload,
@@ -106,6 +106,8 @@ static void a_room_is_a_climate_entity(void)
                  "'reported_setpoint': value_json.setpoint | default(none)} | tojson }}\","
                  "\"current_temperature_topic\":\"~/state\","
                  "\"current_temperature_template\":\"{{ value_json.temperature | default('None') }}\","
+                 "\"current_humidity_topic\":\"~/state\","
+                 "\"current_humidity_template\":\"{{ value_json.humidity | default('None') }}\","
                  "\"action_topic\":\"~/state\","
                  "\"action_template\":\"{{ 'off' if value_json.mode | default('heat') == 'off' "
                  "else 'heating' if value_json.demand | default(0) > 0 else 'idle' }}\","
@@ -179,7 +181,7 @@ static void reads_a_zone_command_topic(void)
  * and the command topic back to its serial. */
 static void a_valves_child_lock_switch(void)
 {
-    char topic[96], payload[1536], serial[16];
+    char topic[96], payload[HA_PAYLOAD_MAX], serial[16];
     struct ha_device d = {.serial = "VA9876543210", .kind = HA_KIND_VALVE, .locked = true};
     CHECK(ha_device_entities(&d) == 1ull << HA_CHILD_LOCK);
     CHECK(ha_device_discovery(topic, sizeof topic, payload, sizeof payload, d.serial, HA_CHILD_LOCK));
@@ -237,7 +239,7 @@ static void a_valves_status_and_calibration(void)
     CHECK(strcmp(ha_fault_name(TADO_FAULT_IGNORED), "ok") == 0 && !ha_fault_problem(TADO_FAULT_IGNORED));
     CHECK(strcmp(ha_fault_name(0x400000), "unknown") == 0 && ha_fault_problem(0x400000));
 
-    char topic[96], payload[1536];
+    char topic[96], payload[HA_PAYLOAD_MAX];
     CHECK(ha_device_discovery(topic, sizeof topic, payload, sizeof payload, d.serial, HA_PROBLEM));
     CHECK(strcmp(topic, "homeassistant/binary_sensor/tado_VA9876543210/problem/config") == 0);
     CHECK(strstr(payload, "\"device_class\":\"problem\"") && strstr(payload, "value_json.problem"));
@@ -276,7 +278,7 @@ static void the_boiler_on_the_thermostats_device(void)
                     1ull << HA_BOILER_PROBLEM | 1ull << HA_MODULE;
     CHECK(ha_device_entities(&d) == want);
 
-    char topic[96], payload[1536];
+    char topic[96], payload[HA_PAYLOAD_MAX];
     CHECK(ha_device_discovery(topic, sizeof topic, payload, sizeof payload, d.serial, HA_BURNER));
     CHECK(strcmp(topic, "homeassistant/binary_sensor/tado_RU1234567890/burner/config") == 0);
     CHECK(strstr(payload, "\"device_class\":\"heat\"") && strstr(payload, "value_json.burner") &&
@@ -312,7 +314,7 @@ static void the_boiler_on_the_thermostats_device(void)
 /* The whole home's Away switch, and a boost as the device reports it. */
 static void away_and_boost(void)
 {
-    char topic[96], payload[1536];
+    char topic[96], payload[HA_PAYLOAD_MAX];
     CHECK(ha_away_discovery(topic, sizeof topic, payload, sizeof payload));
     CHECK(strcmp(topic, "homeassistant/switch/tado_gateway/away/config") == 0);
     CHECK(strstr(payload, "\"command_topic\":\"tado/home/set\"") && strstr(payload, "\"payload_on\":\"away\""));
@@ -386,7 +388,7 @@ static void rates_a_battery_as_freedo_does(void)
     d.kind = HA_KIND_UNKNOWN;
     CHECK(!(ha_device_entities(&d) & 1ull << HA_BATTERY_LEVEL));
     CHECK(ha_device_state(out, sizeof out, &d) && !strstr(out, "battery_level"));
-    char topic[96], payload[1536];
+    char topic[96], payload[HA_PAYLOAD_MAX];
     CHECK(ha_device_discovery(topic, sizeof topic, payload, sizeof payload, "VA1234567890", HA_BATTERY_LOW));
     CHECK(strcmp(topic, "homeassistant/binary_sensor/tado_VA1234567890/battery_low/config") == 0 &&
           strstr(payload, "\"device_class\":\"battery\"") && strstr(payload, "\"entity_category\":\"diagnostic\""));
@@ -402,7 +404,7 @@ static void a_rooms_window_sensor_and_button(void)
     CHECK(ha_zone_entities(&none, &(struct ha_target){.known = true, .served = true}) ==
           (1ull << HA_ZONE_WINDOW | 1ull << HA_ZONE_WINDOW_RESET | 1ull << HA_ZONE_CLIMATE));
     CHECK(ha_zone_entities(&none, &(struct ha_target){.known = true}) == 1ull << HA_ZONE_CLIMATE); /* no device */
-    char topic[96], payload[1536];
+    char topic[96], payload[HA_PAYLOAD_MAX];
     CHECK(ha_zone_discovery(topic, sizeof topic, payload, sizeof payload, 4, "Den", HA_ZONE_WINDOW));
     CHECK(strcmp(topic, "homeassistant/binary_sensor/tado_zone_4/window/config") == 0);
     CHECK(strstr(payload, "\"device_class\":\"window\"") && strstr(payload, "\"state_topic\":\"tado/zone/4/state\"") &&
