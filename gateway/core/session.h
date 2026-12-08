@@ -60,7 +60,9 @@
 #define SESSION_HOPS_IN_FLIGHT 2
 /* A hop not sent by then is dropped: zone state is a running value. */
 #define SESSION_HOP_LIFETIME_MS 30000u
-#define SESSION_MAX_OBSERVERS 2 /* of one owned zone's measure: the heat source, and one more */
+/* Of one owned zone's measure: each member observes it (seen on air), and
+ * the heat source. */
+#define SESSION_MAX_OBSERVERS (SESSION_MAX_MEMBERS + 1)
 #define SESSION_NOTIFY_EVERY_MS (10u * 60u * 1000u) /* an unchanged measure, notified again */
 #define SESSION_MAX_DEVICE_WRITES 4 /* lock, config and reboot requests to devices at once */
 #define SESSION_MAX_PACKET  MAC_UNICAST_MAX_PACKET /* what one unicast frame carries */
@@ -174,6 +176,7 @@ struct session_observer {
     bool sent_any;
     uint8_t sent[TADO_MEASURE_MAX], sent_len;
     uint32_t sent_ms;
+    uint16_t sent_mid;             /* the last notification's, which a reset names */
     int handle;                    /* its notification still on the CC1312, or -1 */
 };
 

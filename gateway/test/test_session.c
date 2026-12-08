@@ -2437,6 +2437,41 @@ static void an_observer_is_kept_over_a_restart(void)
     CHECK(session_set_zone_owned(&s, 4, false) && session_observers(&s, kept, 4) == 0);
 }
 
+/* A registration before any measure is kept, unanswered: the first measure
+ * notifies it under its token. A reset of a notification drops it. Every
+ * member and the heat source fit. */
+static void a_registration_before_the_measure_and_a_reset(void)
+{
+    static struct session s;
+    serving_a_thermostat(&s, 80);
+    const uint8_t *ru = V("in.member_thermostat_eui")->data, *va = V("in.member_valve_eui")->data;
+    CHECK(session_set_zone_owned(&s, 4, true));
+    size_t before = n_sent;
+    struct coap_msg m = observe_get(0x5801, "z4", 0, 0x9d);
+    from_device(&s, ru, false, &m);
+    m = observe_get(0x5802, "z4", 0, 0x11);
+    from_device(&s, va, false, &m);
+    CHECK(n_sent == before); /* no measure: unanswered */
+    struct session_observer_saved kept[8];
+    CHECK(session_observers(&s, kept, 8) == 2); /* both kept */
+    session_set_zone_measure(&s, 4, true, 2000, 10, 500, now);
+    int notified = 0;
+    size_t note = 0;
+    for (size_t i = before; i < n_sent; i++) {
+        struct coap_msg c = coap_of(i);
+        if (c.type == COAP_NON && memcmp(sent[i].tx.dst, ru, 8) == 0) {
+            CHECK(c.tkl == 2 && c.token[1] == 0x9d);
+            note = i;
+            notified++;
+        }
+        notified += c.type == COAP_NON && memcmp(sent[i].tx.dst, va, 8) == 0;
+    }
+    CHECK(notified == 2);
+    struct coap_msg rst = msg(COAP_RST, 0, coap_of(note).mid, NULL);
+    from_device(&s, ru, false, &rst);
+    CHECK(session_observers(&s, kept, 8) == 1 && memcmp(kept[0].eui, va, 8) == 0);
+}
+
 /* A member reads the owned zone's state at our z/s, as it would at its
  * owner's: the zone's block, 2.05 with Content-Format octets. */
 static void a_member_reads_an_owned_zones_state_from_the_gateway(void)
@@ -2567,4 +2602,5 @@ void run_session_tests(void)
     a_measure_read_without_a_query_is_the_requesters_owned_zone();
     a_member_leaving_an_owned_zone_stops_observing_it();
     a_member_reads_an_owned_zones_state_from_the_gateway();
+    a_registration_before_the_measure_and_a_reset();
 }

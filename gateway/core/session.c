@@ -1250,11 +1250,6 @@ static bool measure_get(struct session *s, const uint8_t src[8], const struct co
         return false;
     char e[17], path[64], tok[20];
     coap_path(m, path, sizeof path);
-    if (!z->has_measure) {
-        say(s, "zone %u measure: GET %s from %s, none yet: not answered", z->zone, path, eui_str(src, e));
-        requested(s, src, m, path, false);
-        return true;
-    }
     const struct coap_option *obs = coap_find(m, COAP_OPT_OBSERVE);
     uint32_t value = obs ? coap_uint(obs) : 0;
     struct session_observer *o = NULL, *free_slot = NULL, *oldest = NULL;
@@ -1277,18 +1272,22 @@ static bool measure_get(struct session *s, const uint8_t src[8], const struct co
             *o = (struct session_observer){.used = true, .handle = -1};
             memcpy(o->eui, src, 8);
         }
+        /* Taken even with no measure yet: the device holds this token from
+         * now on, and refuses a notification under the one before (seen on
+         * air: a reset); the first measure notifies it. */
         memcpy(o->token, m->token, m->tkl);
         o->tkl = m->tkl;
         o->port = d->src_port;
         o->seq = next_seq(o->seq);
+        o->sent_any = z->has_measure;
         memcpy(o->sent, z->measure, z->measure_len);
         o->sent_len = z->measure_len;
-        o->sent_any = true;
         o->sent_ms = now;
         observe = true;
         seq = o->seq;
-        say(s, "zone %u measure: %s observes %s, token %s, seq %lu", z->zone, eui_str(src, e), path,
-            hex_str(m->token, m->tkl, tok, sizeof tok), (unsigned long)seq);
+        say(s, "zone %u measure: %s observes %s, token %s, seq %lu%s", z->zone, eui_str(src, e), path,
+            hex_str(m->token, m->tkl, tok, sizeof tok), (unsigned long)seq,
+            z->has_measure ? "" : ", no measure yet: notified with the first");
         if (o->seq >= o->seq_mark)
             o->seq_mark = o->seq + 256;
         if (s->ops.observers_moved)
@@ -1306,12 +1305,41 @@ static bool measure_get(struct session *s, const uint8_t src[8], const struct co
         say(s, "zone %u measure: GET %s from %s%s", z->zone, path, eui_str(src, e),
             obs ? ", an Observe it cannot take" : "");
     }
+    if (!z->has_measure) {
+        /* Never a plain or empty 2.05: the device would take it as no
+         * observation, or no measure (freedo PROTOCOL.md "z<N>"). */
+        say(s, "zone %u measure: none yet, %s not answered", z->zone, path);
+        requested(s, src, m, path, false);
+        return true;
+    }
     requested(s, src, m, path, true);
     struct session_answer *a = answer_slot(s, now);
     size_t n = tado_measure_answer(a->packet, sizeof a->packet, m, d, z->measure, z->measure_len, observe, seq,
                                    s->coordinator, src);
     answer(s, a, src, m->mid, n, now);
     return true;
+}
+
+/* A reset of a notification: the device holds no observation under that
+ * token, and the registration goes (RFC 7641 3.6); it registers anew. True
+ * when it was one. */
+static bool notification_reset(struct session *s, const uint8_t src[8], const struct coap_msg *m)
+{
+    char e[17];
+    for (size_t i = 0; i < SESSION_MAX_ZONES; i++) {
+        struct session_zone *z = &s->zones[i];
+        for (size_t k = 0; z->used && k < SESSION_MAX_OBSERVERS; k++) {
+            struct session_observer *o = &z->observers[k];
+            if (!o->used || o->sent_mid != m->mid || memcmp(o->eui, src, 8) != 0)
+                continue;
+            o->used = false;
+            say(s, "zone %u measure: %s reset its notification, its observation dropped", z->zone, eui_str(src, e));
+            if (s->ops.observers_moved)
+                s->ops.observers_moved(s->ops.ctx);
+            return true;
+        }
+    }
+    return false;
 }
 
 /* A member's GET of its owned zone's state at the owner's z/s (63a0 names
@@ -1359,10 +1387,12 @@ static void notify_observers(struct session *s, struct session_zone *z, uint32_t
             continue; /* the last still on its way: the next minute's goes */
         uint8_t packet[SESSION_MAX_PACKET];
         uint32_t seq = next_seq(o->seq);
-        size_t n = tado_measure_notify(packet, sizeof packet, o->token, o->tkl, seq, s->next_mid++, o->port,
-                                       z->measure, z->measure_len, s->coordinator, o->eui);
+        uint16_t mid = s->next_mid++;
+        size_t n = tado_measure_notify(packet, sizeof packet, o->token, o->tkl, seq, mid, o->port, z->measure,
+                                       z->measure_len, s->coordinator, o->eui);
         if (!n)
             continue;
+        o->sent_mid = mid;
         o->handle = send(s, true, o->eui, LINK_TX_TRAIN_ANCHORED, packet, n);
         o->seq = seq;
         memcpy(o->sent, z->measure, z->measure_len);
@@ -1522,6 +1552,8 @@ static void on_coap(struct session *s, const struct link_event *ev, const struct
     if (ev->rx.pairing_key)
         return; /* only d/pair's answer matters before the device holds our key */
 
+    if (m.type == COAP_RST && notification_reset(s, src, &m))
+        return;
     for (size_t i = 0; m.type == COAP_ACK && i < SESSION_MAX_ZONES; i++) {
         struct session_zone *z = &s->zones[i];
         if (!z->used)
