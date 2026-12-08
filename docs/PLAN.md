@@ -837,6 +837,22 @@ rooms that heat only while the boiler runs (3.8).
   demand. To settle: whether such a room stays a tado zone at all, and the
   control (AC on its own thermostat vs. our demand).
 
+### To do (asked 2026-12-08)
+- **The page on a phone:** a device's line (battery, signal, last seen) is
+  cut off with "…" on a narrow screen; it should wrap instead.
+- **The outdoor temperature.** The wall thermostat's Outside is the boiler's
+  own outdoor sensor over eBUS (`044f`); with none fitted it reads 0, which
+  should show as unknown. No known write gives the thermostat or the boiler
+  an outdoor temperature. What can use one from Home Assistant (any sensor,
+  as a room's temperature topic) is a weather curve for the flow limit, as
+  freedo does (`tado/flow_limit.go`): colder outside, a higher flow limit.
+- **The heating response from the past.** The gateway runs each room's
+  controller and sees its temperature, target and demand, so it can learn
+  how a room behaves (its heating rate, how far it overshoots) and suggest
+  Gentle, Standard or Strong, as freedo suggests gains; first as a
+  suggestion on the page, applied only once it has proven itself. With the
+  heating rate it could also start a block early (freedo's early start).
+
 ## 6. Testing strategy
 - **Golden fixtures** from freedo `testdata` + our captures; CCM* test vectors
   (`golden/vectors.txt`, shared by the C and Java tests).
