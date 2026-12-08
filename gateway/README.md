@@ -74,6 +74,23 @@ first build). Wiring: `../docs/WIRING.md`.
 ```
 . ~/esp/esp-idf-v6.1.1/export.sh
 cd esp
+idf.py set-target esp32s3   # once; reads sdkconfig.defaults (and sdkconfig.secrets, if there)
+idf.py build flash monitor  # the board's "UART" USB port
+```
+
+**Network settings.** A gateway with no WiFi name starts in setup mode: an
+open access point **Lokado-setup** with a page at http://192.168.4.1 that
+takes the WiFi (with a scan of the networks in range), the MQTT broker and a
+password for the gateway's page (user `admin`), keeps them in NVS and
+restarts into them. Holding the setup button (BOOT, GPIO0;
+`CONFIG_TADO_SETUP_BUTTON_GPIO`) for 5 s restarts into setup mode again, to
+change them. In setup mode the gateway keeps serving the devices, but has no
+MQTT and no page of its own; a build that is still on trial never opens it
+(without WiFi it goes back to the one before).
+
+A build may also carry them, for a gateway flashed for yourself:
+
+```
 cat > sdkconfig.secrets <<'EOF'
 CONFIG_TADO_WIFI_SSID="..."
 CONFIG_TADO_WIFI_PASSWORD="..."
@@ -82,13 +99,13 @@ CONFIG_TADO_MQTT_USERNAME="..."
 CONFIG_TADO_MQTT_PASSWORD="..."
 CONFIG_TADO_WEB_PASSWORD="..."
 EOF
-idf.py set-target esp32s3   # once; reads sdkconfig.defaults and sdkconfig.secrets
-idf.py build flash monitor  # the board's "UART" USB port
 ```
 
-`sdkconfig.secrets` and the generated `sdkconfig` hold the credentials and stay
-out of git. After changing `sdkconfig.secrets`, delete `sdkconfig` so it is read
-again.
+These are used only where NVS has none: what the setup page saved wins.
+`sdkconfig.secrets` and the generated `sdkconfig` then hold the credentials
+and stay out of git, and so does every `.bin` built with them: never share
+such a build. After changing `sdkconfig.secrets`, delete `sdkconfig` so it is
+read again.
 
 On first boot the gateway mints its own identity (coordinator EUI, network key,
 home id) into NVS, and every device must be paired to it. To keep the devices

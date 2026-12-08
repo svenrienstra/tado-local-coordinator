@@ -50,4 +50,11 @@ menu "Lokado gateway"
         int "GPIO to the CC1312's nRST (open drain)"
         default 4
 
+    config TADO_SETUP_BUTTON_GPIO
+        int "GPIO of the setup button (held 5 s: setup mode)"
+        default 0
+        help
+            Active low, with the internal pull-up. GPIO0 is the BOOT button on
+            most ESP32-S3 boards.
+
 endmenu

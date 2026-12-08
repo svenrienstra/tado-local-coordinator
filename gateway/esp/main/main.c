@@ -39,6 +39,7 @@
 
 #include "gateway.h"
 #include "logbook.h"
+#include "netcfg.h"
 #include "web.h"
 
 static const char *TAG = "tado";
@@ -215,6 +216,48 @@ static void save_identity(const struct gateway_identity *id)
     if (!ok)
         halt("could not save a new identity");
 }
+
+/* --- the network settings ---------------------------------------------------- */
+
+/* WiFi, MQTT and the page's password (netcfg.h): from NVS where the setup page
+ * saved them, else what the build carries (sdkconfig.secrets), so a gateway
+ * built with them runs on as before. Never logged or shown. */
+static struct netcfg net;
+static const char *const NET_KEYS[] = {"net_ssid", "net_wpass", "net_uri", "net_user", "net_mpass", "net_web"};
+
+static char *net_field(size_t i)
+{
+    char *f[] = {net.ssid, net.wifi_pass, net.mqtt_uri, net.mqtt_user, net.mqtt_pass, net.web_pass};
+    return f[i];
+}
+static size_t net_cap(size_t i)
+{
+    size_t c[] = {sizeof net.ssid, sizeof net.wifi_pass, sizeof net.mqtt_uri, sizeof net.mqtt_user, sizeof net.mqtt_pass,
+                  sizeof net.web_pass};
+    return c[i];
+}
+
+static void load_netcfg(void)
+{
+    const char *built[] = {CONFIG_TADO_WIFI_SSID,     CONFIG_TADO_WIFI_PASSWORD, CONFIG_TADO_MQTT_URI,
+                           CONFIG_TADO_MQTT_USERNAME, CONFIG_TADO_MQTT_PASSWORD, CONFIG_TADO_WEB_PASSWORD};
+    bool stored = false;
+    for (size_t i = 0; i < 6; i++) {
+        size_t len = net_cap(i);
+        if (nvs_get_str(nvs, NET_KEYS[i], net_field(i), &len) == ESP_OK)
+            stored = true;
+        else
+            snprintf(net_field(i), net_cap(i), "%s", built[i]);
+    }
+    log_line(stored ? "network settings: as saved on the setup page" : "network settings: as built");
+}
+
+/* Setup mode: an open access point with the setup page alone. For a gateway
+ * that has no WiFi name at all, or after its button was held (setup_request,
+ * kept over the restart in RTC memory). */
+#define SETUP_REQUEST_MAGIC 0x53657475u /* "Setu" */
+static RTC_NOINIT_ATTR uint32_t setup_request;
+static bool setup_mode;
 
 /* --- the gateway's platform ------------------------------------------------- */
 
@@ -475,10 +518,14 @@ static void on_mqtt(void *arg, esp_event_base_t base, int32_t id, void *data)
 
 static void mqtt_start(void)
 {
+    if (setup_mode || !net.mqtt_uri[0]) {
+        log_line(setup_mode ? "mqtt: not in setup mode" : "mqtt: no broker set");
+        return;
+    }
     const esp_mqtt_client_config_t cfg = {
-        .broker.address.uri = CONFIG_TADO_MQTT_URI,
-        .credentials.username = CONFIG_TADO_MQTT_USERNAME,
-        .credentials.authentication.password = CONFIG_TADO_MQTT_PASSWORD,
+        .broker.address.uri = net.mqtt_uri,
+        .credentials.username = net.mqtt_user[0] ? net.mqtt_user : NULL,
+        .credentials.authentication.password = net.mqtt_pass[0] ? net.mqtt_pass : NULL,
         .credentials.client_id = "lokado",
         .buffer.size = 2048, /* a room's climate config is up to about 1.6 KB (HA_PAYLOAD_MAX); the default is 1024 */
         .session.last_will = {.topic = HA_STATUS_TOPIC, .msg = HA_OFFLINE, .qos = 1, .retain = 1},
@@ -509,7 +556,7 @@ static bool authorized(httpd_req_t *req)
 {
     char header[256] = {0}; /* "Basic " and the base64 of web_auth_ok's longest */
     if (httpd_req_get_hdr_value_str(req, "Authorization", header, sizeof header) == ESP_OK &&
-        web_auth_ok(header, CONFIG_TADO_WEB_USERNAME, CONFIG_TADO_WEB_PASSWORD))
+        web_auth_ok(header, CONFIG_TADO_WEB_USERNAME, net.web_pass))
         return true;
     httpd_resp_set_status(req, "401 Unauthorized");
     httpd_resp_set_hdr(req, "WWW-Authenticate", "Basic realm=\"Lokado\"");
@@ -671,7 +718,7 @@ static esp_err_t on_firmware(httpd_req_t *req)
     httpd_resp_set_type(req, "application/json");
     httpd_resp_sendstr(req, out);
     static struct command c = {.kind = COMMAND_RESTART}; /* off the server's stack */
-    snprintf(c.payload, sizeof c.payload, "%.32s", desc.version);
+    snprintf(c.payload, sizeof c.payload, "into firmware %.32s", desc.version);
     xQueueSend(commands, &c, portMAX_DELAY);
     return ESP_OK;
 }
@@ -706,8 +753,110 @@ static void firmware_settled(void)
     esp_notice("firmware %s kept: it runs", esp_app_get_description()->version);
 }
 
+extern const char setup_html_start[] asm("_binary_setup_html_start");
+extern const char setup_html_end[] asm("_binary_setup_html_end");
+
+static esp_err_t on_setup_page(httpd_req_t *req)
+{
+    httpd_resp_set_type(req, "text/html; charset=utf-8");
+    return httpd_resp_send(req, setup_html_start, setup_html_end - setup_html_start - 1);
+}
+
+/* GET setup/scan: the networks in range, strongest first, each once, as a
+ * JSON list of names. */
+static esp_err_t on_setup_scan(httpd_req_t *req)
+{
+    static wifi_ap_record_t aps[20];
+    uint16_t n = sizeof aps / sizeof aps[0];
+    wifi_scan_config_t scan = {.show_hidden = false};
+    if (esp_wifi_scan_start(&scan, true) != ESP_OK || esp_wifi_scan_get_ap_records(&n, aps) != ESP_OK)
+        n = 0;
+    static char out[1024];
+    size_t o = 0;
+    out[o++] = '[';
+    for (uint16_t i = 0; i < n; i++) {
+        const char *name = (const char *)aps[i].ssid;
+        bool seen = !name[0];
+        for (uint16_t k = 0; k < i && !seen; k++)
+            seen = strcmp(name, (const char *)aps[k].ssid) == 0;
+        if (seen || o + 2 * strlen(name) + 8 > sizeof out)
+            continue;
+        if (o > 1)
+            out[o++] = ',';
+        out[o++] = '"';
+        for (const char *c = name; *c; c++) {
+            if (*c == '"' || *c == '\\')
+                out[o++] = '\\';
+            out[o++] = (unsigned char)*c < 0x20 ? ' ' : *c;
+        }
+        out[o++] = '"';
+    }
+    out[o++] = ']';
+    httpd_resp_set_type(req, "application/json");
+    return httpd_resp_send(req, out, (ssize_t)o);
+}
+
+/* POST setup: the network settings, checked (netcfg_from_form), into NVS;
+ * then a restart into them, through the gateway task, which saves first. */
+static esp_err_t on_setup_save(httpd_req_t *req)
+{
+    static char body[1024];
+    if (req->content_len >= sizeof body)
+        return refuse(req, 400, "too long");
+    size_t len = 0;
+    while (len < req->content_len) {
+        int n = httpd_req_recv(req, body + len, req->content_len - len);
+        if (n <= 0)
+            return ESP_FAIL;
+        len += (size_t)n;
+    }
+    body[len] = '\0';
+    static struct netcfg c;
+    const char *why = netcfg_from_form(body, len, &c);
+    bool saved = false;
+    if (!why) {
+        /* All six, one commit; none on a failure, so a later start never
+         * mixes some saved with some built. */
+        const char *v[] = {c.ssid, c.wifi_pass, c.mqtt_uri, c.mqtt_user, c.mqtt_pass, c.web_pass};
+        saved = true;
+        for (size_t i = 0; i < 6 && saved; i++)
+            saved = nvs_ok(nvs_set_str(nvs, NET_KEYS[i], v[i]), NET_KEYS[i]);
+        if (!saved)
+            for (size_t i = 0; i < 6; i++)
+                nvs_erase_key(nvs, NET_KEYS[i]);
+        saved = nvs_ok(nvs_commit(nvs), "commit") && saved;
+    }
+    memset(&c, 0, sizeof c); /* the passwords gone from RAM, whatever happened */
+    memset(body, 0, sizeof body);
+    if (why)
+        return refuse(req, 400, why);
+    if (!saved)
+        return refuse(req, 500, "could not save them");
+    log_line("network settings saved on the setup page: restarting into them");
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_sendstr(req, "{}");
+    static struct command r = {.kind = COMMAND_RESTART};
+    snprintf(r.payload, sizeof r.payload, "with the new network settings");
+    xQueueSend(commands, &r, portMAX_DELAY);
+    return ESP_OK;
+}
+
 static void web_start(void)
 {
+    if (setup_mode) { /* the setup page alone: nothing of the gateway's, no login */
+        httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
+        cfg.stack_size = 6144;
+        httpd_handle_t server;
+        ESP_ERROR_CHECK(httpd_start(&server, &cfg));
+        static const httpd_uri_t setup[] = {
+            {.uri = "/", .method = HTTP_GET, .handler = on_setup_page},
+            {.uri = "/setup/scan", .method = HTTP_GET, .handler = on_setup_scan},
+            {.uri = "/setup", .method = HTTP_POST, .handler = on_setup_save},
+        };
+        for (size_t i = 0; i < sizeof setup / sizeof setup[0]; i++)
+            ESP_ERROR_CHECK(httpd_register_uri_handler(server, &setup[i]));
+        return;
+    }
     call.done = xSemaphoreCreateBinary();
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
     cfg.uri_match_fn = httpd_uri_match_wildcard;
@@ -734,7 +883,8 @@ static void on_wifi(void *arg, esp_event_base_t base, int32_t id, void *data)
     if (base == WIFI_EVENT && (id == WIFI_EVENT_STA_START || id == WIFI_EVENT_STA_DISCONNECTED)) {
         /* The gateway keeps serving the devices without WiFi (PLAN.md 3.2). */
         atomic_store(&wifi_up, false);
-        esp_wifi_connect();
+        if (!setup_mode) /* there, the station only scans */
+            esp_wifi_connect();
     } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
         atomic_store(&wifi_up, true);
         atomic_store(&wifi_ever_up, true);
@@ -748,15 +898,28 @@ static void wifi_start(void)
     ESP_ERROR_CHECK(esp_netif_init());
     ESP_ERROR_CHECK(esp_event_loop_create_default());
     esp_netif_create_default_wifi_sta();
+    if (setup_mode)
+        esp_netif_create_default_wifi_ap();
     wifi_init_config_t init = WIFI_INIT_CONFIG_DEFAULT();
     ESP_ERROR_CHECK(esp_wifi_init(&init));
     ESP_ERROR_CHECK(esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID, on_wifi, NULL));
     ESP_ERROR_CHECK(esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP, on_wifi, NULL));
     ESP_ERROR_CHECK(esp_event_handler_register(IP_EVENT, IP_EVENT_STA_LOST_IP, on_wifi, NULL));
+    if (setup_mode) {
+        /* Open, as chosen (docs/PLAN.md): only while setting up, and its
+         * page takes nothing but the network settings. */
+        wifi_config_t ap = {.ap = {.ssid = "Lokado-setup", .ssid_len = 12, .channel = 1, .max_connection = 2,
+                                   .authmode = WIFI_AUTH_OPEN}};
+        ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_APSTA));
+        ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_AP, &ap));
+        ESP_ERROR_CHECK(esp_wifi_start());
+        log_line("setup mode: join the WiFi network Lokado-setup and open http://192.168.4.1");
+        return;
+    }
     wifi_config_t cfg = {0};
-    strncpy((char *)cfg.sta.ssid, CONFIG_TADO_WIFI_SSID, sizeof cfg.sta.ssid);
-    strncpy((char *)cfg.sta.password, CONFIG_TADO_WIFI_PASSWORD, sizeof cfg.sta.password);
-    cfg.sta.threshold.authmode = WIFI_AUTH_WPA2_PSK;
+    memcpy(cfg.sta.ssid, net.ssid, strlen(net.ssid)); /* 32 bytes, no NUL needed */
+    memcpy(cfg.sta.password, net.wifi_pass, strlen(net.wifi_pass));
+    cfg.sta.threshold.authmode = net.wifi_pass[0] ? WIFI_AUTH_WPA2_PSK : WIFI_AUTH_OPEN;
     ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
     ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_STA, &cfg));
     ESP_ERROR_CHECK(esp_wifi_start());
@@ -846,6 +1009,40 @@ static void subscribe_measure_topics(void)
     topics_gen = gw.measure_topics_gen;
 }
 
+/* Held for 5 s, the setup button (BOOT on most boards) restarts the gateway
+ * into setup mode, for a new WiFi or broker. Polled from the gateway task. */
+static void watch_setup_button(void)
+{
+    static bool ready;
+    static int64_t down_since;
+    if (!ready) {
+        const gpio_config_t in = {.pin_bit_mask = 1ULL << CONFIG_TADO_SETUP_BUTTON_GPIO,
+                                  .mode = GPIO_MODE_INPUT,
+                                  .pull_up_en = GPIO_PULLUP_ENABLE};
+        ready = gpio_config(&in) == ESP_OK;
+        return;
+    }
+    if (gpio_get_level(CONFIG_TADO_SETUP_BUTTON_GPIO)) {
+        down_since = 0;
+        return;
+    }
+    int64_t now = esp_timer_get_time();
+    if (!down_since)
+        down_since = now;
+    if (now - down_since < 5 * 1000000LL)
+        return;
+    if (atomic_load(&firmware_pending)) { /* a restart now would go back to the build before */
+        log_line("setup button held: not while a new build is on trial; again in a minute");
+        down_since = 0;
+        return;
+    }
+    log_line("setup button held: restarting into setup mode");
+    setup_request = SETUP_REQUEST_MAGIC;
+    gateway_flush(&gw);
+    vTaskDelay(pdMS_TO_TICKS(500));
+    esp_restart();
+}
+
 /* WiFi coming and going, logged here: its events run on a small stack. */
 static void watch_wifi(void)
 {
@@ -885,7 +1082,7 @@ static void gateway_task(void *arg)
                 xSemaphoreGive(call.done);
             } else if (c.kind == COMMAND_RESTART) {
                 gateway_flush(&gw);
-                esp_notice("restarting into firmware %.32s", c.payload);
+                esp_notice("restarting %.64s", c.payload);
                 vTaskDelay(pdMS_TO_TICKS(500)); /* the line out over MQTT */
                 esp_restart();
             } else {
@@ -894,6 +1091,7 @@ static void gateway_task(void *arg)
         }
         firmware_settled();
         watch_wifi();
+        watch_setup_button();
         subscribe_measure_topics();
         if (atomic_exchange(&z2m_ready, false)) {
             xSemaphoreTake(z2m_lock, portMAX_DELAY);
@@ -920,6 +1118,11 @@ void app_main(void)
         return;
     }
     ESP_ERROR_CHECK(nvs_open(NVS_NAMESPACE, NVS_READWRITE, &nvs));
+    load_netcfg();
+    /* A build not yet kept never opens the setup network: with no WiFi it
+     * goes back to the one before (firmware_settled). */
+    setup_mode = !atomic_load(&firmware_pending) && (!net.ssid[0] || setup_request == SETUP_REQUEST_MAGIC);
+    setup_request = 0;
     commands = xQueueCreate(8, sizeof(struct command));
     z2m_lock = xSemaphoreCreateMutex();
 

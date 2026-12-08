@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lokado setup</title>
+<style>
+  :root { --bg: #eef2f9; --panel: #fff; --panel2: #f2f5fb; --line: #dde3ef; --text: #12203d; --muted: #5b6b8c; --accent: #2f6fdb; --warn: #b4560c; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #0f1a33; --panel: #16233f; --panel2: #1c2b4d; --line: #2a3a60; --text: #eef2fb; --muted: #9fb0d3; --accent: #6aa8ff; --warn: #ffb35c; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+  main { max-width: 520px; margin: 0 auto; padding: 24px 16px 40px; }
+  h1 { font-size: 24px; margin: 0 0 4px; } h1 span { color: var(--accent); }
+  p { color: var(--muted); margin: 0 0 18px; }
+  form { background: var(--panel); border: 1px solid var(--line); border-radius: 16px; padding: 16px; display: grid; gap: 14px; }
+  h2 { font-size: 15px; margin: 6px 0 -6px; }
+  label { display: grid; gap: 4px; font-size: 13.5px; color: var(--muted); }
+  input, select, button { font: inherit; color: var(--text); background: var(--panel2); border: 1px solid var(--line); border-radius: 10px; padding: 9px 11px; width: 100%; }
+  button { cursor: pointer; background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+  .row { display: flex; gap: 8px; } .row select { flex: 1; } .row button { width: auto; background: var(--panel2); color: var(--text); border-color: var(--line); font-weight: 400; }
+  .error { color: var(--warn); min-height: 1em; margin: 0; }
+  .done { background: var(--panel); border: 1px solid var(--line); border-radius: 16px; padding: 16px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Loka<span>do</span> setup</h1>
+  <p>Connect the gateway to your WiFi and your MQTT broker. It keeps them in its own flash, and comes back here when its BOOT button is held for 5 seconds.</p>
+  <form id="f">
+    <h2>WiFi</h2>
+    <label>Network
+      <span class="row"><select id="nets"><option value="">Scanning…</option></select><button type="button" id="rescan">Scan</button></span>
+    </label>
+    <label>Name (as the network shows it)<input name="ssid" id="ssid" maxlength="32" required autocomplete="off" spellcheck="false"></label>
+    <label>Password (empty for an open network)<input name="wifi_pass" type="password" maxlength="64" autocomplete="off"></label>
+    <h2>MQTT broker</h2>
+    <label>Address<input name="mqtt_uri" required placeholder="mqtt://192.168.1.10:1883" spellcheck="false" autocomplete="off"></label>
+    <label>User<input name="mqtt_user" maxlength="64" autocomplete="off" spellcheck="false"></label>
+    <label>Password<input name="mqtt_pass" type="password" maxlength="64" autocomplete="off"></label>
+    <h2>This page</h2>
+    <label>A password for the gateway's page (user: admin), 6 characters or more<input name="web_pass" type="password" minlength="6" maxlength="64" required autocomplete="new-password"></label>
+    <p class="error" id="err"></p>
+    <button id="save">Save and restart</button>
+  </form>
+  <div class="done" id="done" hidden>
+    <b>Saved.</b> The gateway restarts and joins your WiFi; this network goes away. Find the gateway's address in your router's list of devices and open it, user <b>admin</b> and the password you chose. In Home Assistant its rooms and devices appear through MQTT.
+  </div>
+</main>
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+async function scan() {
+  $("nets").replaceChildren(new Option("Scanning…", ""));
+  try {
+    const nets = await (await fetch("setup/scan")).json();
+    $("nets").replaceChildren(new Option(nets.length ? "Pick a network" : "No networks found", ""), ...nets.map((n) => new Option(n, n)));
+  } catch { $("nets").replaceChildren(new Option("Could not scan: type the name", "")); }
+}
+$("nets").onchange = () => { if ($("nets").value) $("ssid").value = $("nets").value; };
+$("rescan").onclick = scan;
+$("f").onsubmit = async (e) => {
+  e.preventDefault();
+  $("err").textContent = "";
+  $("save").disabled = true;
+  try {
+    const res = await fetch("setup", { method: "POST", body: new URLSearchParams(new FormData($("f"))) });
+    if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || res.statusText);
+    $("f").hidden = true;
+    $("done").hidden = false;
+  } catch (err) { $("err").textContent = err.message; $("save").disabled = false; }
+};
+scan();
+</script>
+</body>
+</html>

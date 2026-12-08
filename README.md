@@ -177,9 +177,11 @@ It just does not fit how Lokado is built:
    CC1312 over its JTAG header ([`firmware/README.md`](firmware/README.md)).
    The wiring leaves room to update it through the ESP32 later; the gateway
    does not do that yet.
-2. **The gateway.** With ESP-IDF 6.1, put your WiFi, MQTT and page password in
-   `gateway/esp/sdkconfig.secrets`, then build and flash once over USB
-   ([`gateway/README.md`](gateway/README.md)). Later builds go in over WiFi.
+2. **The gateway.** Build with ESP-IDF 6.1 and flash once over USB
+   ([`gateway/README.md`](gateway/README.md)). On its first start it opens an
+   open WiFi network, **Lokado-setup**: join it, open http://192.168.4.1 and
+   enter your WiFi, MQTT broker and a password for the page. Hold the board's
+   BOOT button for 5 seconds to come back there. Later builds go in over WiFi.
 3. **Home Assistant.** With the MQTT integration set up, the rooms and devices
    appear by themselves. For the sidebar panel, add this repository under
    Settings → Apps → App store → ⋮ → Repositories, install **Lokado**, set the

@@ -868,6 +868,12 @@ rooms that heat only while the boiler runs (3.8).
   storage and the UART become ESPHome's; with the native API every entity
   moves, so it needs a migration). The CC1312 needs its first flash over
   JTAG either way.
+  **Built (2026-12-08):** the network settings in NVS (`app/netcfg`), set on
+  an open setup access point "Lokado-setup" (the user chose open) on a
+  gateway without a WiFi name or after the BOOT button is held 5 s; a build
+  with `sdkconfig.secrets` still works, NVS winning. Not yet: a first start
+  on a bare board (spare ESP32-S3), publishing releases, the browser flasher
+  and the update entity (publishing waits for the user).
 
 ## 6. Testing strategy
 - **Golden fixtures** from freedo `testdata` + our captures; CCM* test vectors

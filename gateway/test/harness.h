@@ -56,6 +56,7 @@ void run_schedule_tests(void);
 void run_zonectl_tests(void);
 void run_z2m_tests(void);
 void run_logbook_tests(void);
+void run_netcfg_tests(void);
 void run_web_tests(void);
 
 #endif
