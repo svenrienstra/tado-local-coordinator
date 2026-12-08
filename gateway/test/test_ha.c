@@ -248,6 +248,27 @@ static void a_valves_status_and_calibration(void)
           strstr(payload, "\"entity_category\":\"diagnostic\"") && !strstr(payload, "state_class"));
 }
 
+/* The thermostat's outside temperature reads 0 with no sensor on the boiler:
+ * unknown, until it ever read another value. An outdoor sensor's reading
+ * below zero. */
+static void outside_zero_is_unknown_and_readings_below_zero(void)
+{
+    struct ha_device d = {.serial = "RU9876543210", .kind = HA_KIND_THERMOSTAT};
+    d.r.fields = TADO_OUTSIDE;
+    char out[512];
+    CHECK(ha_device_state(out, sizeof out, &d) && !strstr(out, "outside"));
+    d.outside_seen = true;
+    CHECK(ha_device_state(out, sizeof out, &d) && strstr(out, "\"outside\":0.00"));
+    int32_t c;
+    CHECK(ha_sensor_signed_centi("{\"temperature\":-3.25}", 21, &c) && c == -325);
+    CHECK(ha_sensor_signed_centi("-0.5", 4, &c) && c == -50 && ha_sensor_signed_centi("12", 2, &c) && c == 1200);
+    CHECK(!ha_sensor_signed_centi("{\"humidity\":40}", 15, &c) && !ha_sensor_signed_centi("--1", 3, &c));
+    CHECK(ha_sensor_signed_centi("\n-3.5", 5, &c) && c == -350 && !ha_sensor_signed_centi("- 5", 3, &c));
+    CHECK(ha_sensor_centi("{\"temperature\":-3.25}", 21) == -1); /* a room's: none below zero */
+    CHECK(ha_gateway_state(out, sizeof out, true, -250, 58) && strcmp(out, "{\"outdoor\":-2.50,\"flow_limit\":58}") == 0);
+    CHECK(ha_gateway_state(out, sizeof out, false, 0, 0) && strcmp(out, "{}") == 0);
+}
+
 /* A valve's motor counters from its d/<serial>/act, as one sent it closed on
  * our plant: published raw, diagnostic, with a history (state_class). */
 static void a_valves_motor_counters_raw(void)
@@ -446,6 +467,7 @@ void run_ha_tests(void)
     a_valves_child_lock_switch();
     a_valves_status_and_calibration();
     a_valves_motor_counters_raw();
+    outside_zero_is_unknown_and_readings_below_zero();
     the_boiler_on_the_thermostats_device();
     reads_a_setpoint();
     reads_a_sensors_temperature();

@@ -52,6 +52,7 @@
 #define INSTALL_TAG_DEVICE   3
 #define INSTALL_TAG_DAY      4
 #define INSTALL_FLAG_AWAY    0x01
+#define INSTALL_FLAG_FLOW_CURVE 0x01 /* in the settings' second flags byte */
 #define INSTALL_ROOM_OFF     0x01
 #define INSTALL_ROOM_AUTO    0x02
 #define INSTALL_ROOM_NO_WINDOW 0x04
@@ -66,7 +67,7 @@
 #define INSTALL_STALE_MINUTES_DEFAULT 30
 #define INSTALL_STALE_MINUTES_MAX     1440
 #define INSTALL_MAX_BLOB \
-    (1 + 9 + 2 * INSTALL_TIMEZONE_MAX + INSTALL_MAX_ROOMS * (19 + INSTALL_NAME_MAX + INSTALL_SOURCE_MAX + INSTALL_TOPIC_MAX) + INSTALL_MAX_DEVICES * (15 + INSTALL_SERIAL_MAX) + 2)
+    (1 + 11 + 2 * INSTALL_TIMEZONE_MAX + INSTALL_TOPIC_MAX + INSTALL_MAX_ROOMS * (19 + INSTALL_NAME_MAX + INSTALL_SOURCE_MAX + INSTALL_TOPIC_MAX) + INSTALL_MAX_DEVICES * (15 + INSTALL_SERIAL_MAX) + 2)
 #define INSTALL_MAX_SCHEDULES_BLOB (1 + INSTALL_MAX_ROOMS * SCHEDULE_DAYS * (5 + 4 * SCHEDULE_DAY_BLOCKS) + 2)
 
 struct install_room {
@@ -99,6 +100,8 @@ struct install {
     uint8_t flow_limit_c;   /* circuit 1's flow limit, TADO_FLOW_LIMIT_MIN_C to _MAX_C; 0: none */
     char timezone[INSTALL_TIMEZONE_MAX + 1]; /* POSIX TZ, "" for UTC */
     char timezone_name[INSTALL_TIMEZONE_MAX + 1]; /* the zone it was picked as ("Europe/Amsterdam"), "" for none */
+    char outdoor_topic[INSTALL_TOPIC_MAX + 1]; /* the outdoor temperature's topic (install_topic_ok), "" none */
+    bool flow_curve;    /* the flow limit follows the weather (gateway.h), below flow_limit_c */
     size_t n_rooms;
     struct install_room rooms[INSTALL_MAX_ROOMS];
     size_t n_devices;

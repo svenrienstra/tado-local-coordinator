@@ -140,6 +140,12 @@ struct ha_device {
     uint16_t module;         /* a wall thermostat's interface module id, held, served and kept; 0: none */
     bool module_missing;     /* none held for GATEWAY_MODULE_MISSING_MS: it drives no boiler */
     struct ha_battery battery;
+    /* The thermostat's outside temperature (044f) is the boiler's own
+     * sensor; with none fitted it reads 0 (on our Vaillant over eBUS), shown
+     * unknown until it ever read another value since the gateway started: a
+     * real sensor at exactly 0.00 C after a restart shows unknown until it
+     * moves. */
+    bool outside_seen;
 };
 
 /* A setpoint as Home Assistant and the page send it: degrees C ("21",
@@ -151,6 +157,9 @@ int32_t ha_parse_centi(const char *s, size_t len);
  * "temperature" ({"battery":90,"temperature":21.73}), or a plain number.
  * Centi-C as ha_parse_centi, or -1 (none in it, or not a number >= 0). */
 int32_t ha_sensor_centi(const char *s, size_t len);
+
+/* The same, below zero too (an outdoor sensor): false for none. */
+bool ha_sensor_signed_centi(const char *s, size_t len, int32_t *centi);
 
 /* A serial as it may go into a topic: 4-15 letters and digits. */
 bool ha_serial_ok(const char *serial, size_t len);
@@ -213,5 +222,14 @@ bool ha_zone_discovery(char *topic, size_t tcap, char *payload, size_t pcap, uns
 
 /* The Away switch of the whole home, on the gateway's own device. */
 bool ha_away_discovery(char *topic, size_t tcap, char *payload, size_t pcap);
+
+/* The gateway's own sensors, on HA_GATEWAY_STATE_TOPIC: the outdoor
+ * temperature it reads (its sensor's topic) and the flow limit it serves
+ * (the weather curve's, or the one set). */
+#define HA_GATEWAY_STATE_TOPIC "tado/gateway/state"
+enum ha_gateway_sensor { HA_GATEWAY_OUTDOOR, HA_GATEWAY_FLOW_LIMIT };
+bool ha_gateway_sensor_discovery(char *topic, size_t tcap, char *payload, size_t pcap, enum ha_gateway_sensor which);
+/* {"outdoor":<C or absent>,"flow_limit":<C, absent for none>} */
+size_t ha_gateway_state(char *out, size_t cap, bool has_outdoor, int16_t outdoor_centi, uint8_t flow_limit_c);
 
 #endif

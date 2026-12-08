@@ -322,6 +322,8 @@ static void save_install(struct gateway *g)
     in.away = g->away;
     in.stale_minutes = g->stale_minutes;
     in.flow_limit_c = g->flow_limit_c;
+    in.flow_curve = g->flow_curve;
+    memcpy(in.outdoor_topic, g->outdoor_topic, sizeof in.outdoor_topic);
     memcpy(in.timezone, g->timezone, sizeof in.timezone);
     memcpy(in.timezone_name, g->timezone_name, sizeof in.timezone_name);
     for (size_t i = 0; i < INSTALL_MAX_ROOMS; i++) {
@@ -991,6 +993,8 @@ static void session_report(void *ctx, const uint8_t device[8], const char *path,
     if (!d)
         return;
     ha_merge(&d->d.r, r);
+    if ((r->fields & TADO_OUTSIDE) && r->outside != 0)
+        d->d.outside_seen = true;
     if (r->fields & TADO_BATTERY)
         ha_battery_update(&d->d.battery, ha_battery_cells(d->d.kind), r->battery_mv, now(g));
     d->dirty = true;
@@ -1109,6 +1113,11 @@ void gateway_init(struct gateway *g, const struct gateway_identity *id, const st
     g->away = in->away;
     g->stale_minutes = in->stale_minutes;
     g->flow_limit_c = in->flow_limit_c;
+    g->served_flow_c = in->flow_limit_c;
+    g->gateway_discovered = 0xff; /* what Home Assistant holds from before: not known */
+    g->gateway_state_dirty = true;
+    g->flow_curve = in->flow_curve;
+    memcpy(g->outdoor_topic, in->outdoor_topic, sizeof g->outdoor_topic);
     session_set_flow_limit(&g->session, g->flow_limit_c);
     memcpy(g->timezone, in->timezone, sizeof g->timezone);
     memcpy(g->timezone_name, in->timezone_name, sizeof g->timezone_name);
@@ -1468,6 +1477,28 @@ static bool measure_message(struct gateway *g, const char *topic, const char *pa
     size_t tl = strlen(topic), al = sizeof avail - 1;
     bool availability = tl > al && strcmp(topic + tl - al, avail) == 0;
     bool any = false;
+    size_t ol = strlen(g->outdoor_topic);
+    if (ol && (availability ? tl - al == ol && memcmp(topic, g->outdoor_topic, ol) == 0
+                            : strcmp(topic, g->outdoor_topic) == 0)) {
+        any = true;
+        int32_t centi;
+        bool offline = false;
+        for (size_t k = 0; availability && k + 7 <= len; k++)
+            offline |= memcmp(payload + k, "offline", 7) == 0;
+        if (offline && g->has_outdoor) {
+            g->has_outdoor = false;
+            g->gateway_state_dirty = true;
+        } else if (!availability && !retained && ha_sensor_signed_centi(payload, len, &centi) && centi >= -5000 &&
+                   centi <= 6000) {
+            bool first = !g->has_outdoor;
+            g->gateway_state_dirty |= first || g->outdoor != centi;
+            g->has_outdoor = true;
+            g->outdoor = (int16_t)centi;
+            g->outdoor_ms = now(g);
+            if (first)
+                g->flow_due_ms = now(g); /* the curve at the next run, not a minute on */
+        }
+    }
     for (size_t i = 0; i < INSTALL_MAX_ROOMS; i++) {
         struct gateway_room *r = &g->rooms[i];
         if (!r->used || !r->measure_topic[0])
@@ -1720,6 +1751,103 @@ bool gateway_set_stale_minutes(struct gateway *g, uint16_t minutes)
     return true;
 }
 
+/* The curve's cut below the maximum at outdoor (centi-C): 3.2 + 0.33 x
+ * outdoor, rounded to the centi-degree, clamped to 0-8 C. */
+static int32_t flow_cut_centi(int32_t outdoor_centi)
+{
+    int32_t x = 33 * outdoor_centi;
+    int32_t cut = 320 + (x >= 0 ? x + 50 : x - 50) / 100;
+    return cut < 0 ? 0 : cut > 800 ? 800 : cut;
+}
+
+int32_t gateway_flow_curve_centi(uint8_t max_c, int32_t outdoor_centi)
+{
+    int32_t v = max_c * 100 - flow_cut_centi(outdoor_centi);
+    return v < TADO_FLOW_LIMIT_MIN_C * 100 ? TADO_FLOW_LIMIT_MIN_C * 100 : v;
+}
+
+uint8_t gateway_flow_curve(uint8_t max_c, int32_t outdoor_centi)
+{
+    int v = max_c - (flow_cut_centi(outdoor_centi) + 50) / 100; /* the cut rounded, as freedo DefaultFlowAt */
+    return (uint8_t)(v < TADO_FLOW_LIMIT_MIN_C ? TADO_FLOW_LIMIT_MIN_C : v);
+}
+
+/* Serves circuit 1 the weather curve's limit, once a minute: moved only when
+ * the exact value is a whole degree away from what it serves, and at most
+ * every GATEWAY_FLOW_MIN_INTERVAL_MS, as each move has the thermostat read
+ * its config again; back to the maximum at once without a fresh reading. */
+static void run_flow_curve(struct gateway *g, bool at_once)
+{
+    if (g->has_outdoor && now(g) - g->outdoor_ms > GATEWAY_OUTDOOR_MAX_MS) {
+        g->has_outdoor = false;
+        g->gateway_state_dirty = true;
+        notice(g, "outdoor temperature: none for an hour");
+    }
+    uint8_t want = g->flow_limit_c;
+    bool curve = g->flow_curve && g->flow_limit_c && g->has_outdoor;
+    if (curve) {
+        /* Every move counts for the pace, the one back to the maximum too:
+         * a sensor that comes and goes moves it at most every half hour. */
+        int32_t exact = gateway_flow_curve_centi(g->flow_limit_c, g->outdoor);
+        int32_t off = exact - g->served_flow_c * 100;
+        bool far = off >= GATEWAY_FLOW_HYSTERESIS_C * 100 || off <= -GATEWAY_FLOW_HYSTERESIS_C * 100;
+        bool soon = !at_once && g->flow_moved && now(g) - g->flow_moved_ms < GATEWAY_FLOW_MIN_INTERVAL_MS;
+        /* The first reading after one set by hand counts at once; after a
+         * fallback (the sensor gone) it waits its turn. */
+        soon &= g->flow_fell_back || g->served_flow_c != g->flow_limit_c;
+        want = (far || at_once) && !soon ? gateway_flow_curve(g->flow_limit_c, g->outdoor) : g->served_flow_c;
+    }
+    if (want == g->served_flow_c)
+        return;
+    g->served_flow_c = want;
+    g->flow_moved = true;
+    g->flow_moved_ms = now(g);
+    g->flow_fell_back = !curve && g->flow_curve && g->flow_limit_c;
+    g->gateway_state_dirty = true;
+    session_set_flow_limit(&g->session, want);
+    struct gateway_device *source = heat_source(g);
+    if (source)
+        source->config_due = true; /* its d/config ETag moved: read it, then c/1/config */
+    if (curve)
+        notice(g, "flow limit %u C from the weather curve at %s%d.%02d C outside", want, g->outdoor < 0 ? "-" : "",
+               abs(g->outdoor) / 100, abs(g->outdoor) % 100);
+    else if (g->flow_curve && want)
+        notice(g, "flow limit %u C: no outdoor reading for the weather curve", want);
+}
+
+/* The gateway's two sensors in Home Assistant while they mean something: the
+ * outdoor temperature with a topic set, the flow limit with one set; taken
+ * out (an empty config) otherwise. */
+static void discover_gateway_sensors(struct gateway *g)
+{
+    uint8_t want = (g->outdoor_topic[0] ? 1u << HA_GATEWAY_OUTDOOR : 0) |
+                   (g->flow_limit_c ? 1u << HA_GATEWAY_FLOW_LIMIT : 0);
+    for (int k = HA_GATEWAY_OUTDOOR; k <= HA_GATEWAY_FLOW_LIMIT; k++) {
+        uint8_t bit = (uint8_t)(1u << k);
+        if (g->gateway_discovered != 0xff && (g->gateway_discovered & bit) == (want & bit))
+            continue;
+        if (!ha_gateway_sensor_discovery(g->topic, sizeof g->topic, g->payload, sizeof g->payload,
+                                         (enum ha_gateway_sensor)k))
+            continue;
+        if (!(want & bit))
+            g->payload[0] = '\0';
+        publish(g);
+    }
+    g->gateway_discovered = want;
+}
+
+static void publish_gateway_state(struct gateway *g)
+{
+    if (!g->gateway_state_dirty)
+        return;
+    discover_gateway_sensors(g);
+    g->gateway_state_dirty = false;
+    snprintf(g->topic, sizeof g->topic, "%s", HA_GATEWAY_STATE_TOPIC);
+    if (ha_gateway_state(g->payload, sizeof g->payload, g->has_outdoor, g->outdoor,
+                         g->flow_curve || g->flow_limit_c ? g->served_flow_c : 0))
+        g->ops.publish(g->ops.ctx, g->topic, g->payload, true);
+}
+
 bool gateway_set_flow_limit(struct gateway *g, uint8_t flow_limit_c)
 {
     if (!install_flow_limit_ok(flow_limit_c))
@@ -1727,21 +1855,22 @@ bool gateway_set_flow_limit(struct gateway *g, uint8_t flow_limit_c)
     if (g->flow_limit_c == flow_limit_c)
         return true;
     g->flow_limit_c = flow_limit_c;
-    session_set_flow_limit(&g->session, flow_limit_c);
+    g->gateway_state_dirty = true;
     save_soon(g);
-    struct gateway_device *source = heat_source(g);
     char what[40];
     snprintf(what, sizeof what, flow_limit_c ? "%u C" : "off: the boiler's own maximum", flow_limit_c);
-    notice(g, "flow limit %s%s", what, source ? "" : " (no wall thermostat yet)");
-    if (source)
-        source->config_due = true; /* its d/config ETag moved: read it, then c/1/config */
+    notice(g, "flow limit %s%s", what, heat_source(g) ? "" : " (no wall thermostat yet)");
+    run_flow_curve(g, true); /* one move, to what the curve gives now: the thermostat reads it once */
     return true;
 }
 
 const char *gateway_apply_settings(struct gateway *g, const struct gateway_settings *s)
 {
-    if (!s->has_stale_minutes && !s->has_flow_limit && !s->has_timezone)
-        return "stale_minutes, flow_limit or timezone required";
+    if (!s->has_stale_minutes && !s->has_flow_limit && !s->has_timezone && !s->has_flow_curve && !s->has_outdoor_topic)
+        return "stale_minutes, flow_limit, flow_curve, outdoor_topic or timezone required";
+    if (s->has_outdoor_topic &&
+        (!s->outdoor_topic || (s->outdoor_topic[0] && !install_topic_ok(s->outdoor_topic, strlen(s->outdoor_topic)))))
+        return "outdoor_topic: up to " STR(INSTALL_TOPIC_MAX) " bytes, no + or #, quotes or backslashes";
     if (s->has_stale_minutes && (s->stale_minutes < 0 || s->stale_minutes > INSTALL_STALE_MINUTES_MAX))
         return "stale_minutes: 0-" STR(INSTALL_STALE_MINUTES_MAX);
     if (s->has_flow_limit && (s->flow_limit_c < 0 || s->flow_limit_c > 255 || !install_flow_limit_ok((uint8_t)s->flow_limit_c)))
@@ -1757,6 +1886,22 @@ const char *gateway_apply_settings(struct gateway *g, const struct gateway_setti
         gateway_set_flow_limit(g, (uint8_t)s->flow_limit_c);
     if (s->has_timezone)
         gateway_set_timezone(g, s->timezone, s->timezone_name);
+    if (s->has_outdoor_topic && strcmp(g->outdoor_topic, s->outdoor_topic) != 0) {
+        snprintf(g->outdoor_topic, sizeof g->outdoor_topic, "%s", s->outdoor_topic);
+        g->has_outdoor = false; /* the old sensor's reading is no word on the new one's */
+        g->gateway_state_dirty = true;
+        g->measure_topics_gen++;
+        save_soon(g);
+        notice(g, g->outdoor_topic[0] ? "outdoor temperature: from %s" : "outdoor temperature: none%s",
+               g->outdoor_topic[0] ? g->outdoor_topic : "");
+    }
+    if (s->has_flow_curve && g->flow_curve != s->flow_curve) {
+        g->flow_curve = s->flow_curve;
+        g->gateway_state_dirty = true;
+        save_soon(g);
+        notice(g, "weather curve %s", g->flow_curve ? "on" : "off");
+        run_flow_curve(g, true); /* seen at once on the page */
+    }
     return NULL;
 }
 
@@ -2011,6 +2156,11 @@ void gateway_run(struct gateway *g, uint32_t timeout_ms)
     watch_modules(g);
     run_schedules(g, false);
     step_controllers(g);
+    if ((int32_t)(now(g) - g->flow_due_ms) >= 0) {
+        g->flow_due_ms = now(g) + 60000;
+        run_flow_curve(g, false);
+    }
+    publish_gateway_state(g);
     if (g->observers_due && g->ops.save_observers && (int32_t)(now(g) - g->observers_retry_ms) >= 0) {
         struct session_observer_saved list[INSTALL_MAX_ROOMS * SESSION_MAX_OBSERVERS];
         g->observers_due =
@@ -2104,6 +2254,8 @@ void gateway_announce(struct gateway *g)
     g->ops.publish(g->ops.ctx, HA_STATUS_TOPIC, HA_ONLINE, true);
     if (ha_away_discovery(g->topic, sizeof g->topic, g->payload, sizeof g->payload))
         publish(g);
+    g->gateway_discovered = 0xff; /* unknown after a reconnect: each sent, or taken out */
+    g->gateway_state_dirty = true;
     publish_home(g);
     for (size_t i = 0; i < INSTALL_MAX_DEVICES; i++) {
         g->devices[i].discovered = 0;

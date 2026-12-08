@@ -865,6 +865,15 @@ rooms that heat only while the boiler runs (3.8).
   an outdoor temperature. What can use one from Home Assistant (any sensor,
   as a room's temperature topic) is a weather curve for the flow limit, as
   freedo does (`tado/flow_limit.go`): colder outside, a higher flow limit.
+  **Built (2026-12-08):** the thermostat's 0 shows as unknown until it ever
+  reads another value; an outdoor sensor's topic (Advanced, any Zigbee2MQTT
+  sensor, readings below zero too, fresh for an hour) shows on the gateway's
+  device in Home Assistant; the weather curve (the user chose freedo's
+  default, `DefaultFlowAt`) serves the flow limit set minus 3.2 + 0.33 x
+  outdoor C (the cut 0-8 C, never below 30 C), moved by a whole degree and
+  at most every 30 minutes (a return after the sensor dropped out waits its
+  turn), the full limit without a reading; each move has the thermostat
+  read its config again.
 - **The heating response from the past.** The gateway runs each room's
   controller and sees its temperature, target and demand, so it can learn
   how a room behaves (its heating rate, how far it overshoots) and suggest

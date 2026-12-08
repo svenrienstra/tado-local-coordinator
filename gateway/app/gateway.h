@@ -137,7 +137,24 @@ struct gateway {
     uint8_t next_zone;        /* where a new room's number is looked for */
     bool away;                /* the whole home */
     uint16_t stale_minutes;   /* a room unconfirmed this long shows as unavailable; 0: never */
-    uint8_t flow_limit_c;     /* circuit 1's flow limit, 0: none */
+    uint8_t flow_limit_c;     /* circuit 1's flow limit, 0: none; the weather curve's maximum */
+    /* The weather curve (freedo tado/flow_limit.go DefaultFlowAt): served
+     * below flow_limit_c by 3.2 + 0.33 x outdoor C, the cut 0-8 C, in whole
+     * degrees, moved only by GATEWAY_FLOW_HYSTERESIS_C and at most every
+     * GATEWAY_FLOW_MIN_INTERVAL_MS; flow_limit_c itself without a fresh
+     * outdoor reading. */
+    bool flow_curve;
+    uint8_t served_flow_c;    /* what circuit 1 is served now */
+    bool flow_moved;          /* it moved: flow_moved_ms holds when */
+    bool flow_fell_back;      /* that move was back to the maximum, the outdoor reading gone */
+    uint32_t flow_moved_ms;
+    char outdoor_topic[INSTALL_TOPIC_MAX + 1]; /* the outdoor sensor's topic, "" none */
+    bool has_outdoor;         /* a reading GATEWAY_OUTDOOR_MAX_MS fresh */
+    int16_t outdoor;          /* centi-C */
+    uint32_t outdoor_ms;
+    bool gateway_state_dirty; /* the outdoor reading or the served limit moved: published */
+    uint32_t flow_due_ms;
+    uint8_t gateway_discovered;  /* which of the gateway's sensors Home Assistant has (0xff: not known) */
     /* What the platform reports of its resources, shown in /api/state; 0 where
      * it reports none (the Mac build). */
     struct gateway_resources {
@@ -381,13 +398,23 @@ bool gateway_set_flow_limit(struct gateway *g, uint8_t flow_limit_c);
  * so a bad one changes nothing. A number field that did not parse is -1.
  * Returns NULL, or what was wrong. */
 struct gateway_settings {
-    bool has_stale_minutes, has_flow_limit, has_timezone, has_timezone_name;
+    bool has_stale_minutes, has_flow_limit, has_timezone, has_timezone_name, has_flow_curve, has_outdoor_topic;
+    bool flow_curve;
+    const char *outdoor_topic; /* "" none */
     long stale_minutes; /* 0-INSTALL_STALE_MINUTES_MAX */
     long flow_limit_c;  /* 0, or TADO_FLOW_LIMIT_MIN_C to _MAX_C */
     const char *timezone;
     const char *timezone_name; /* only with timezone; NULL: none */
 };
 const char *gateway_apply_settings(struct gateway *g, const struct gateway_settings *s);
+
+/* The weather curve's flow limit at an outdoor temperature (centi-C) below
+ * the maximum, in whole degrees, and before its rounding (centi-C). */
+#define GATEWAY_OUTDOOR_MAX_MS (60u * 60u * 1000u)
+#define GATEWAY_FLOW_HYSTERESIS_C 1
+#define GATEWAY_FLOW_MIN_INTERVAL_MS (30u * 60u * 1000u)
+int32_t gateway_flow_curve_centi(uint8_t max_c, int32_t outdoor_centi);
+uint8_t gateway_flow_curve(uint8_t max_c, int32_t outdoor_centi);
 
 /* Seconds the room's boost has left, 0 when none runs. */
 uint32_t gateway_boost_left(struct gateway *g, uint8_t zone);

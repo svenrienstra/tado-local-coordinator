@@ -77,6 +77,14 @@ static void put_state(struct gateway *g, struct out *o)
     put(o, "{\"cc1312\":%s,\"clock\":%s,\"home\":%lu,\"away\":%s,\"stale_minutes\":%u,\"flow_limit\":%u,\"timezone\":\"%s\",\"timezone_name\":\"%s\",\"boost_setpoint\":%u,\"boost_minutes\":%u,\"setpoint_min\":%u,\"setpoint_max\":%u,\"room_max\":%u,\"day_blocks\":%u,",
         g->configured ? "true" : "false", g->ops.unix_time(g->ops.ctx) ? "true" : "false",
         (unsigned long)g->id.home_id, g->away ? "true" : "false", g->stale_minutes, g->flow_limit_c, g->timezone, g->timezone_name, GATEWAY_BOOST_SETPOINT, GATEWAY_BOOST_MS / 60000u, HA_SETPOINT_MIN, HA_SETPOINT_MAX, SESSION_MAX_MEMBERS, SCHEDULE_DAY_BLOCKS);
+    /* The weather curve: on or off, the outdoor sensor's topic and reading,
+     * and the limit served now. */
+    put(o, "\"flow_curve\":%s,\"flow_served\":%u,\"outdoor_topic\":\"%s\",", g->flow_curve ? "true" : "false",
+        g->served_flow_c, g->outdoor_topic);
+    if (g->has_outdoor)
+        put(o, "\"outdoor\":%s%d.%02d,\"outdoor_age_s\":%lu,", g->outdoor < 0 ? "-" : "",
+            (g->outdoor < 0 ? -g->outdoor : g->outdoor) / 100, (g->outdoor < 0 ? -g->outdoor : g->outdoor) % 100,
+            (unsigned long)((gateway_now_ms(g) - g->outdoor_ms) / 1000u));
     const struct gateway_resources *res = &g->resources;
     put(o, "\"resources\":{\"heap_free\":%lu,\"heap_min_free\":%lu,\"heap_largest\":%lu,\"stack_min_free\":%lu,"
            "\"psram_free\":%lu,\"uptime_s\":%lu,\"reset_reason\":\"%s\",\"firmware\":\"%s\"},",
@@ -543,6 +551,14 @@ int web_handle(struct gateway *g, const char *method, const char *path, const ch
         f = web_form(body, body_len, "timezone_name", tz_name, sizeof tz_name);
         set.has_timezone_name = f != WEB_FIELD_MISSING;
         set.timezone_name = f == WEB_FIELD_OK ? tz_name : NULL;
+        f = form_flag(body, body_len, "flow_curve", &set.flow_curve);
+        if (f == WEB_FIELD_BAD)
+            return answer(&o, 400, "flow_curve: 1 or 0");
+        set.has_flow_curve = f == WEB_FIELD_OK;
+        char outdoor[INSTALL_TOPIC_MAX + 2]; /* one more: a longer one is refused, not cut */
+        f = web_form(body, body_len, "outdoor_topic", outdoor, sizeof outdoor);
+        set.has_outdoor_topic = f != WEB_FIELD_MISSING;
+        set.outdoor_topic = f == WEB_FIELD_OK ? outdoor : NULL;
         const char *error = gateway_apply_settings(g, &set);
         return error ? answer(&o, 400, error) : ok(&o);
     }

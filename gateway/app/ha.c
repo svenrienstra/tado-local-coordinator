@@ -2,6 +2,7 @@
 #include "schedule.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <time.h>
 
@@ -305,7 +306,7 @@ static void put_calibration(struct out *o, const struct tado_report *r)
 }
 
 /* The wall thermostat's boiler values (centi-C as degrees). */
-static void put_boiler(struct out *o, const struct tado_report *r)
+static void put_boiler(struct out *o, const struct tado_report *r, bool outside_seen)
 {
     uint32_t f = r->fields;
     if (f & TADO_FLAME)
@@ -318,7 +319,7 @@ static void put_boiler(struct out *o, const struct tado_report *r)
         put_fixed(o, "flow", r->flow, 2);
     if (f & TADO_RETURN)
         put_fixed(o, "return", r->return_water, 2);
-    if (f & TADO_OUTSIDE)
+    if ((f & TADO_OUTSIDE) && (r->outside != 0 || outside_seen)) /* 0: no sensor on the boiler */
         put_fixed(o, "outside", r->outside, 2);
     if (f & TADO_CONTROL_SETPOINT)
         put_fixed(o, "flow_setpoint", r->control_setpoint, 2);
@@ -387,7 +388,9 @@ int32_t ha_parse_centi(const char *s, size_t len)
     return whole * 100 + (decimals == 1 ? frac * 10 : frac) + round_up;
 }
 
-int32_t ha_sensor_centi(const char *s, size_t len)
+/* Where the value of "temperature" is in s (its sign included), or the
+ * whole of s when it has no such key: a plain number. */
+static void temperature_span(const char *s, size_t len, size_t *from, size_t *to)
 {
     static const char key[] = "\"temperature\"";
     size_t k = sizeof key - 1;
@@ -402,12 +405,36 @@ int32_t ha_sensor_centi(const char *s, size_t len)
         at++;
         while (at < len && s[at] == ' ')
             at++;
-        size_t end = at;
+        size_t end = at < len && s[at] == '-' ? at + 1 : at;
         while (end < len && ((s[end] >= '0' && s[end] <= '9') || s[end] == '.'))
             end++;
-        return ha_parse_centi(s + at, end - at);
+        *from = at, *to = end;
+        return;
     }
-    return ha_parse_centi(s, len); /* no key: a plain number, or nothing */
+    *from = 0, *to = len;
+}
+
+int32_t ha_sensor_centi(const char *s, size_t len)
+{
+    size_t a, b;
+    temperature_span(s, len, &a, &b);
+    return ha_parse_centi(s + a, b - a);
+}
+
+bool ha_sensor_signed_centi(const char *s, size_t len, int32_t *centi)
+{
+    size_t a, b;
+    temperature_span(s, len, &a, &b);
+    while (a < b && (s[a] == ' ' || s[a] == '\n' || s[a] == '\r' || s[a] == '\t'))
+        a++;
+    bool minus = a < b && s[a] == '-';
+    if (minus && (a + 1 >= b || s[a + 1] < '0' || s[a + 1] > '9'))
+        return false; /* "- 5", "-": no number */
+    int32_t v = ha_parse_centi(s + a + minus, b - a - minus);
+    if (v < 0)
+        return false;
+    *centi = minus ? -v : v;
+    return true;
 }
 
 size_t ha_device_state_topic(char *out, size_t cap, const char *serial)
@@ -455,7 +482,7 @@ size_t ha_device_state(char *out, size_t cap, const struct ha_device *d)
     }
     if (d->r.fields & TADO_CALIBRATION)
         put_calibration(&o, &d->r);
-    put_boiler(&o, &d->r);
+    put_boiler(&o, &d->r, d->outside_seen);
     bool thermostat = d->kind == HA_KIND_THERMOSTAT;
     if ((d->r.fields & TADO_BOILER_CODE) || thermostat)
         put_bool(&o, "boiler_problem", ((d->r.fields & TADO_BOILER_CODE) && d->r.boiler_fault) || d->module_missing);
@@ -619,6 +646,35 @@ bool ha_away_discovery(char *topic, size_t tcap, char *payload, size_t pcap)
             "\"device\":{\"identifiers\":[\"tado_gateway\"],\"name\":\"Lokado\","
             "\"manufacturer\":\"Lokado\"}}");
     return done(&t) && done(&p);
+}
+
+bool ha_gateway_sensor_discovery(char *topic, size_t tcap, char *payload, size_t pcap, enum ha_gateway_sensor which)
+{
+    static const char *const KEY[] = {"outdoor", "flow_limit"}, *const NAME[] = {"Outdoor temperature", "Flow limit"};
+    struct out t = {topic, tcap, 0, false}, p = {payload, pcap, 0, false};
+    put(&t, "homeassistant/sensor/tado_gateway/%s/config", KEY[which]);
+    put(&p, "{\"name\":\"%s\",\"unique_id\":\"tado_gateway_%s\",\"state_topic\":\"" HA_GATEWAY_STATE_TOPIC "\","
+            "\"value_template\":\"{{ value_json.%s | default('None') }}\",\"device_class\":\"temperature\","
+            "\"unit_of_measurement\":\"" DEGREES_C "\",\"state_class\":\"measurement\",%s"
+            "\"availability_topic\":\"" HA_STATUS_TOPIC "\","
+            "\"device\":{\"identifiers\":[\"tado_gateway\"],\"name\":\"Lokado\",\"manufacturer\":\"Lokado\"}}",
+        NAME[which], KEY[which], KEY[which], which == HA_GATEWAY_FLOW_LIMIT ? "\"entity_category\":\"diagnostic\"," : "");
+    return done(&t) && done(&p);
+}
+
+size_t ha_gateway_state(char *out, size_t cap, bool has_outdoor, int16_t outdoor_centi, uint8_t flow_limit_c)
+{
+    struct out o = {out, cap, 0, false};
+    put(&o, "{");
+    const char *sep = "";
+    if (has_outdoor) {
+        put(&o, "\"outdoor\":%s%d.%02d", outdoor_centi < 0 ? "-" : "", abs(outdoor_centi) / 100, abs(outdoor_centi) % 100);
+        sep = ",";
+    }
+    if (flow_limit_c)
+        put(&o, "%s\"flow_limit\":%u", sep, flow_limit_c);
+    put(&o, "}");
+    return done(&o);
 }
 
 /* The parts every sensor config shares; device is the "device" object. */

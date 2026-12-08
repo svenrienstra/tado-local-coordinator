@@ -77,6 +77,7 @@ static void the_installation_survives_its_encoding(void)
     struct install full = {.n_rooms = INSTALL_MAX_ROOMS, .n_devices = INSTALL_MAX_DEVICES};
     memset(full.timezone, 'T', INSTALL_TIMEZONE_MAX); /* the longest time zone */
     memset(full.timezone_name, 'N', INSTALL_TIMEZONE_MAX); /* and its longest name */
+    memset(full.outdoor_topic, 'o', INSTALL_TOPIC_MAX); /* the longest outdoor topic */
     for (size_t i = 0; i < INSTALL_MAX_ROOMS; i++) {
         full.rooms[i] = (struct install_room){.zone = (uint8_t)(i + 1), .name = "12345678901234567890123",
                                               .setpoint = 2000, .auto_mode = true,

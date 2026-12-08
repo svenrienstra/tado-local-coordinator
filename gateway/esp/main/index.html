@@ -263,6 +263,21 @@
     <input id="flow-limit" type="number" min="0" max="75" step="1" required>
     <button type="submit">Save</button>
   </form>
+  <form class="device setting" id="outdoor-form">
+    <div class="who">
+      <b>Outdoor sensor</b>
+      <span id="outdoor-why">A sensor's topic for the outdoor temperature: its JSON "temperature", or a plain number. Shown in Home Assistant on the gateway, and used by the weather curve.</span>
+    </div>
+    <input id="outdoor-topic" type="text" maxlength="63" spellcheck="false" placeholder="zigbee2mqtt/Outdoor sensor" list="topic-list">
+    <button type="submit">Save</button>
+  </form>
+  <div class="device setting">
+    <div class="who">
+      <b>Weather curve</b>
+      <span id="curve-why">Lowers the flow limit as it gets warmer outside: up to 8 °C below it from about 15 °C, the full limit below about -10 °C (freedo's curve). It needs a flow limit and an outdoor sensor; without a reading for an hour the full limit applies.</span>
+    </div>
+    <label><input id="flow-curve" type="checkbox"> On</label>
+  </div>
   <div class="device setting">
     <div class="who">
       <b>Controller tuning</b>
@@ -1146,6 +1161,13 @@ function render() {
   const none = state.devices.filter((d) => !state.rooms.some((r) => r.zone === d.zone));
   showSetting($("stale-minutes"), state.stale_minutes);
   showSetting($("flow-limit"), state.flow_limit);
+  showSetting($("outdoor-topic"), state.outdoor_topic);
+  $("flow-curve").checked = state.flow_curve;
+  $("outdoor-why").textContent = "A sensor's topic for the outdoor temperature: its JSON \"temperature\", or a plain number." +
+    (state.outdoor != null ? ` Now ${state.outdoor.toFixed(1)} °C, ${ago(new Date(Date.now() - state.outdoor_age_s * 1000).toISOString())}.`
+      : state.outdoor_topic ? " No reading yet (a retained one is not trusted)." : "");
+  $("curve-why").textContent = "Lowers the flow limit as it gets warmer outside: up to 8 °C below it from about 15 °C, the full limit below about -10 °C (freedo's curve). It needs a flow limit and an outdoor sensor; without a reading for an hour the full limit applies." +
+    (state.flow_curve && state.flow_limit ? ` Serving ${state.flow_served} °C now.` : "");
   $("firmware").textContent = `Running ${state.resources.firmware}, started by ${state.resources.reset_reason}`;
   showTimezone();
   $("unassigned-count").textContent = none.length ? `${none.length}` : "";
@@ -1180,7 +1202,7 @@ async function saveSetting(input, field) {
   const sent = input.value;
   if (await act("api/settings", { [field]: sent }) && input.value === sent) settingSaved(input, field);
 }
-for (const [id, field] of [["stale-minutes", "stale_minutes"], ["flow-limit", "flow_limit"]]) {
+for (const [id, field] of [["stale-minutes", "stale_minutes"], ["flow-limit", "flow_limit"], ["outdoor-topic", "outdoor_topic"]]) {
   $(id).oninput = () => { $(id).classList.add("edited"); $(id).title = "Not saved: Save, or Esc to undo"; };
   $(id).onkeydown = (e) => { if (e.key === "Escape") settingSaved($(id), field); };
 }
@@ -1191,6 +1213,9 @@ $("firmware-form").onsubmit = async (e) => {
   $("firmware-file").value = "";
 };
 $("flow-limit-form").onsubmit = (e) => { e.preventDefault(); saveSetting($("flow-limit"), "flow_limit"); };
+$("outdoor-form").onsubmit = (e) => { e.preventDefault(); saveSetting($("outdoor-topic"), "outdoor_topic"); };
+$("flow-curve").onchange = () => act("api/settings", { flow_curve: $("flow-curve").checked ? "1" : "0" });
+showSensorTopics(); /* the Zigbee2MQTT sensors, offered for the outdoor topic too */
 $("away").onclick = () => act("api/home", { away: "1" });
 $("pair-cancel").onclick = () => act("api/pair/close");
 refresh();

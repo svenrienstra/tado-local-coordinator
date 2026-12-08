@@ -1829,6 +1829,91 @@ static void the_gateway_drives_a_room_it_measures_only_when_asked(void)
     memset(&inst.timezone, 0, sizeof inst.timezone);
 }
 
+/* The weather curve (freedo DefaultFlowAt): the flow limit lowered by
+ * 3.2 + 0.33 x outdoor C, the cut 0-8 C, never below 30 C; served from the
+ * outdoor sensor's topic once on, moved by a whole degree and at most every
+ * 30 minutes, back to the full limit without a reading for an hour. */
+static void the_flow_limit_follows_the_weather_curve(void)
+{
+    /* The curve itself, as freedo's tests have it. */
+    CHECK(gateway_flow_curve(60, -1500) == 60);  /* cut 3.2 - 4.95 < 0: none */
+    CHECK(gateway_flow_curve(60, 0) == 57);      /* 3.2 */
+    CHECK(gateway_flow_curve(60, 1000) == 53);   /* 6.5 rounds to 7 */
+    CHECK(gateway_flow_curve(60, 2500) == 52);   /* the 8 C plateau */
+    CHECK(gateway_flow_curve(35, 2500) == 30);   /* never below 30 */
+    CHECK(gateway_flow_curve_centi(60, 1000) == 5350);
+
+    struct gateway_identity id = identity_with_room(5000);
+    start(&id);
+    run(3);
+    static char out[8192];
+    CHECK(web("POST", "/api/settings", "flow_limit=60&outdoor_topic=zigbee2mqtt%2FOutside", out, sizeof out) == 200);
+    CHECK(web("POST", "/api/settings", "flow_curve=2", out, sizeof out) == 400);
+    CHECK(web("POST", "/api/settings", "flow_curve=1", out, sizeof out) == 200 && gw.flow_curve);
+    /* Retained: its age unknown, not taken. Then a live reading below zero. */
+    gateway_command(&gw, "zigbee2mqtt/Outside", "{\"temperature\":4.2}", 19, true);
+    CHECK(!gw.has_outdoor);
+    gateway_command(&gw, "zigbee2mqtt/Outside", "{\"battery\":90,\"temperature\":-2.5}", 33, false);
+    CHECK(gw.has_outdoor && gw.outdoor == -250);
+    clock_ms += 60000;
+    run(1);
+    CHECK(gw.served_flow_c == 58 && gw.session.flow_limit_c == 58); /* cut 3.2 - 0.83 = 2.4: 2 */
+    CHECK(logged("flow limit 58 C from the weather curve at -2.50 C outside"));
+    CHECK(web("GET", "/api/state", "", out, sizeof out) == 200 && strstr(out, "\"flow_curve\":true,\"flow_served\":58") &&
+          strstr(out, "\"outdoor\":-2.50"));
+    run(1);
+    CHECK(last_on("tado/gateway/state") && strstr(last_on("tado/gateway/state"), "\"outdoor\":-2.50,\"flow_limit\":58"));
+    CHECK(last_on("homeassistant/sensor/tado_gateway/outdoor/config") &&
+          strstr(last_on("homeassistant/sensor/tado_gateway/outdoor/config"), "\"name\":\"Outdoor temperature\""));
+
+    /* Warmer by 10 C within the half hour: held, then moved. */
+    gateway_command(&gw, "zigbee2mqtt/Outside", "{\"temperature\":7.5}", 19, false);
+    clock_ms += 60000;
+    run(1);
+    CHECK(gw.served_flow_c == 58);
+    clock_ms += GATEWAY_FLOW_MIN_INTERVAL_MS;
+    gateway_command(&gw, "zigbee2mqtt/Outside", "{\"temperature\":7.5}", 19, false);
+    run(1);
+    CHECK(gw.served_flow_c == 54); /* cut 3.2 + 2.475 = 5.7: 6 */
+    /* Less than a degree off: kept, however long. */
+    clock_ms += GATEWAY_FLOW_MIN_INTERVAL_MS;
+    gateway_command(&gw, "zigbee2mqtt/Outside", "{\"temperature\":9}", 17, false);
+    run(1);
+    CHECK(gw.served_flow_c == 54); /* exact 54.83 */
+
+    /* No reading for an hour: the full limit, at once. */
+    clock_ms += GATEWAY_OUTDOOR_MAX_MS + 60000;
+    run(1);
+    CHECK(!gw.has_outdoor && gw.served_flow_c == 60 && logged("flow limit 60 C: no outdoor reading for the weather curve"));
+    /* Back within the half hour: it waits its turn (a sensor that comes and
+     * goes must not have the thermostat read its config every minute). */
+    gateway_command(&gw, "zigbee2mqtt/Outside", "{\"temperature\":-2.5}", 20, false);
+    clock_ms += 60000;
+    run(1);
+    CHECK(gw.served_flow_c == 60);
+    clock_ms += GATEWAY_FLOW_MIN_INTERVAL_MS;
+    gateway_command(&gw, "zigbee2mqtt/Outside", "{\"temperature\":-2.5}", 20, false);
+    run(1);
+    CHECK(gw.served_flow_c == 58);
+    /* A new maximum: the curve's value under it at once, one move. */
+    CHECK(web("POST", "/api/settings", "flow_limit=55", out, sizeof out) == 200 && gw.served_flow_c == 53 &&
+          times_logged("flow limit 53 C from the weather curve") == 1);
+
+    /* Kept in flash: the switch and the topic. */
+    run_past_save();
+    restart_from_flash();
+    CHECK(gw.flow_curve && strcmp(gw.outdoor_topic, "zigbee2mqtt/Outside") == 0 && gw.served_flow_c == 55);
+    CHECK(web("POST", "/api/settings", "outdoor_topic=a%2B", out, sizeof out) == 400); /* no wildcards */
+    n_published = 0; /* the record holds 64 */
+    CHECK(web("POST", "/api/settings", "flow_limit=0&flow_curve=0&outdoor_topic=", out, sizeof out) == 200 &&
+          !gw.outdoor_topic[0] && !gw.flow_curve);
+    run(1); /* neither means anything now: out of Home Assistant */
+    CHECK(last_on("homeassistant/sensor/tado_gateway/outdoor/config") &&
+          !last_on("homeassistant/sensor/tado_gateway/outdoor/config")[0] &&
+          !last_on("homeassistant/sensor/tado_gateway/flow_limit/config")[0]);
+    memset(&inst.timezone, 0, sizeof inst.timezone);
+}
+
 /* A room's temperature read from a sensor's own topic, as Zigbee2MQTT
  * publishes it: JSON with "temperature", fresh for two hours, gone when its
  * availability says offline; a retained reading is too old to trust. */
@@ -2627,6 +2712,7 @@ void run_gateway_tests(void)
     the_gateway_runs_a_rooms_controller();
     a_rooms_temperature_from_a_zigbee2mqtt_topic();
     the_gateway_drives_a_room_it_measures_only_when_asked();
+    the_flow_limit_follows_the_weather_curve();
     a_paired_device_waits_for_a_room_then_takes_it();
     rooms_and_devices_on_the_setup_page();
     room_numbers_come_round_after_255();

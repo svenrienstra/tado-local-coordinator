@@ -1012,10 +1012,11 @@ static void watch_gateway_task(void)
     ESP_ERROR_CHECK(esp_task_wdt_add(NULL));
 }
 
-/* The rooms' temperature topics and their "/availability", subscribed while
- * MQTT is up: again after each connect (a clean session keeps none) and when
- * a room's topic moves (measure_topics_gen). Gateway task only. */
-static char subscribed[INSTALL_MAX_ROOMS][INSTALL_TOPIC_MAX + 1];
+/* The rooms' temperature topics, the outdoor one last, and their
+ * "/availability", subscribed while MQTT is up: again after each connect (a
+ * clean session keeps none) and when a topic moves (measure_topics_gen).
+ * Gateway task only. */
+static char subscribed[INSTALL_MAX_ROOMS + 1][INSTALL_TOPIC_MAX + 1];
 static bool topics_current;
 static uint32_t topics_gen;
 
@@ -1025,14 +1026,22 @@ static void subscribe_measure_topics(void)
         return;
     char t[INSTALL_TOPIC_MAX + sizeof "/availability"];
     bool all = true;
-    for (size_t i = 0; i < INSTALL_MAX_ROOMS; i++) {
-        if (topics_current && subscribed[i][0]) { /* the old ones, still subscribed in this session */
+    /* Every old one off first, then the new set: a topic two slots share
+     * (a room's and the outdoor one) must not be unsubscribed after another
+     * slot subscribed it again; MQTT counts no references. */
+    for (size_t i = 0; topics_current && i <= INSTALL_MAX_ROOMS; i++)
+        if (subscribed[i][0]) { /* the old ones, still subscribed in this session */
             esp_mqtt_client_unsubscribe(mqtt, subscribed[i]);
             snprintf(t, sizeof t, "%s/availability", subscribed[i]);
             esp_mqtt_client_unsubscribe(mqtt, t);
         }
-        const struct gateway_room *r = &gw.rooms[i];
-        memcpy(subscribed[i], r->used ? r->measure_topic : "", r->used ? sizeof subscribed[i] : 1);
+    for (size_t i = 0; i <= INSTALL_MAX_ROOMS; i++) {
+        if (i == INSTALL_MAX_ROOMS) {
+            memcpy(subscribed[i], gw.outdoor_topic, sizeof subscribed[i]);
+        } else {
+            const struct gateway_room *r = &gw.rooms[i];
+            memcpy(subscribed[i], r->used ? r->measure_topic : "", r->used ? sizeof subscribed[i] : 1);
+        }
         if (subscribed[i][0]) {
             snprintf(t, sizeof t, "%s/availability", subscribed[i]);
             all &= esp_mqtt_client_subscribe(mqtt, subscribed[i], 0) >= 0 && esp_mqtt_client_subscribe(mqtt, t, 0) >= 0;

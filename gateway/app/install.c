@@ -113,6 +113,10 @@ size_t install_encode(const struct install *in, uint8_t *out, size_t cap)
     size_t name = strlen(in->timezone_name);
     w_byte(&w, (uint8_t)name);
     w_bytes(&w, in->timezone_name, name);
+    w_byte(&w, in->flow_curve ? INSTALL_FLAG_FLOW_CURVE : 0);
+    size_t outdoor = strlen(in->outdoor_topic);
+    w_byte(&w, (uint8_t)outdoor);
+    w_bytes(&w, in->outdoor_topic, outdoor);
     record_end(&w, r);
     for (size_t i = 0; i < in->n_rooms; i++) {
         const struct install_room *room = &in->rooms[i];
@@ -223,6 +227,11 @@ static bool decode(const uint8_t *blob, size_t len, struct install *in, bool nee
             if (!take_string(v, n, &k, in->timezone_name, INSTALL_TIMEZONE_MAX) ||
                 !install_timezone_ok(in->timezone_name, strlen(in->timezone_name)))
                 in->timezone_name[0] = '\0'; /* none saved: the page shows the rule */
+            in->flow_curve = k < n && (v[k] & INSTALL_FLAG_FLOW_CURVE);
+            k++;
+            if (!take_string(v, n, &k, in->outdoor_topic, INSTALL_TOPIC_MAX) ||
+                !install_topic_ok(in->outdoor_topic, strlen(in->outdoor_topic)))
+                in->outdoor_topic[0] = '\0'; /* none saved (an older version), or a bad one */
             settings = true;
             break;
         case INSTALL_TAG_ROOM: {
