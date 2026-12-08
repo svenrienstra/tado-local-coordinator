@@ -173,6 +173,10 @@
   .topic-picks span { color: var(--muted); font-size: 12.5px; }
   .opts [hidden], .presence button[hidden] { display: none; }
   .setting input[type=checkbox] { width: auto; }
+  /* A topic: as wide as the row lets it, its Zigbee2MQTT picks under it. */
+  .setting input.topic { width: auto; flex: 1 1 240px; min-width: 0; }
+  .setting .topic-picks { flex: 1 1 100%; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+  .setting .topic-picks:empty { display: none; }
   @media (max-width: 520px) { .day { grid-template-columns: 1fr; } .timeline, .blocks { grid-column: 1; } .day .name { padding-top: 0; } }
   #ask { width: min(420px, calc(100vw - 24px)); }
   .ask-body { display: grid; gap: 12px; padding: 14px 16px 4px; }
@@ -268,8 +272,9 @@
       <b>Outdoor sensor</b>
       <span id="outdoor-why">A sensor's topic for the outdoor temperature: its JSON "temperature", or a plain number. Shown in Home Assistant on the gateway, and used by the weather curve.</span>
     </div>
-    <input id="outdoor-topic" type="text" maxlength="63" spellcheck="false" placeholder="zigbee2mqtt/Outdoor sensor" list="topic-list">
+    <input class="topic" id="outdoor-topic" type="text" maxlength="63" spellcheck="false" placeholder="zigbee2mqtt/Outdoor sensor" list="topic-list">
     <button type="submit">Save</button>
+    <div class="topic-picks" id="outdoor-picks"></div>
   </form>
   <div class="device setting">
     <div class="who">
@@ -871,12 +876,14 @@ async function showSensorTopics() {
   } catch { /* none to offer */ }
   const topics = Array.isArray(list.topics) ? list.topics : [];
   $("topic-list").replaceChildren(...topics.map((t) => el("option", { value: t })));
-  $("topic-picks").replaceChildren(...(topics.length ? [el("span", { textContent: "In Zigbee2MQTT:" })] : []),
+  const picks = (input) => [...(topics.length ? [el("span", { textContent: "In Zigbee2MQTT:" })] : []),
     ...topics.map((t) => {
       const b = el("button", { type: "button", textContent: t.slice(t.indexOf("/") + 1).trim() });
-      b.onclick = () => { $("opt-topic").value = t; };
+      b.onclick = () => { input.value = t; input.dispatchEvent(new Event("input")); };
       return b;
-    }), ...(list.more ? [el("span", { textContent: "and more: type its topic" })] : []));
+    }), ...(list.more ? [el("span", { textContent: "and more: type its topic" })] : [])];
+  $("topic-picks").replaceChildren(...picks($("opt-topic")));
+  $("outdoor-picks").replaceChildren(...picks($("outdoor-topic")));
 }
 function measureChoice() { return $("opt-measure").querySelector(".on").dataset.by; }
 
