@@ -1314,6 +1314,35 @@ static bool measure_get(struct session *s, const uint8_t src[8], const struct co
     return true;
 }
 
+/* A member's GET of its owned zone's state at the owner's z/s (63a0 names
+ * ours): the zone's block, as its owner would answer. The zone by lid=N, or
+ * the owned zone the requester is a member of. True when it was one. */
+static bool zone_state_get(struct session *s, const uint8_t src[8], const struct coap_msg *m, const struct path *p,
+                           const struct lowpan_datagram *d, uint32_t now)
+{
+    if (p->n != 2 || !seg_is(p->seg[0], "z") || !seg_is(p->seg[1], "s"))
+        return false;
+    int lid = query_lid(m);
+    struct session_zone *z = lid >= 0 ? zone_find(s, (unsigned)lid) : NULL;
+    for (size_t i = 0; lid < 0 && !z && i < SESSION_MAX_ZONES; i++)
+        if (s->zones[i].used && s->zones[i].owned && zone_has_member(&s->zones[i], src))
+            z = &s->zones[i];
+    if (!z || !z->owned || !zone_involves(s, z, src))
+        return false;
+    char e[17], path[64];
+    coap_path(m, path, sizeof path);
+    struct tado_zone_block b = block_of(s, z, now);
+    uint8_t body[64];
+    size_t len = tado_zone_block(body, sizeof body, &b);
+    say(s, "zone %u state: GET %s from %s%s", z->zone, path, eui_str(src, e),
+        coap_find(m, COAP_OPT_OBSERVE) ? ", with an Observe it gets no notifications for" : "");
+    requested(s, src, m, path, true);
+    struct session_answer *a = answer_slot(s, now);
+    size_t n = tado_octets_answer(a->packet, sizeof a->packet, m, d, body, len, s->coordinator, src);
+    answer(s, a, src, m->mid, n, now);
+    return true;
+}
+
 /* Each observer whose last notification carried another measure, or is
  * SESSION_NOTIFY_EVERY_MS old, gets the measure: NON 2.05 under its token. */
 static void notify_observers(struct session *s, struct session_zone *z, uint32_t now)
@@ -1540,7 +1569,7 @@ static void on_coap(struct session *s, const struct link_event *ev, const struct
         return;
     }
     struct path p = path_of(&m);
-    if (m.code == COAP_GET && measure_get(s, src, &m, &p, d, now))
+    if (m.code == COAP_GET && (measure_get(s, src, &m, &p, d, now) || zone_state_get(s, src, &m, &p, d, now)))
         return;
     bool keep = keeps_its_config(s, src, &m, &p);
     bool content = zone_leaf_is(&p, "overlay") || zone_leaf_is(&p, "ow"); /* answered 2.05 */

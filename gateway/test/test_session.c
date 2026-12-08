@@ -2437,6 +2437,31 @@ static void an_observer_is_kept_over_a_restart(void)
     CHECK(session_set_zone_owned(&s, 4, false) && session_observers(&s, kept, 4) == 0);
 }
 
+/* A member reads the owned zone's state at our z/s, as it would at its
+ * owner's: the zone's block, 2.05 with Content-Format octets. */
+static void a_member_reads_an_owned_zones_state_from_the_gateway(void)
+{
+    static struct session s;
+    serving_a_thermostat(&s, 80);
+    const uint8_t *va = V("in.member_valve_eui")->data, *vb = V("in.member_other_valve_eui")->data;
+    CHECK(session_set_zone_owned(&s, 4, true));
+    struct coap_msg m = msg(COAP_CON, COAP_GET, 0x5701, "z/s");
+    m.tkl = 1, m.token[0] = 0x42;
+    from_device(&s, va, false, &m);
+    struct coap_msg c = coap_of(n_sent - 1);
+    struct tado_zone_block b;
+    uint8_t want[64];
+    CHECK(session_zone_block(&s, 4, now, &b));
+    size_t wn = tado_zone_block(want, sizeof want, &b);
+    const struct coap_option *cf = coap_find(&c, COAP_OPT_CONTENT_FORMAT);
+    CHECK(c.type == COAP_ACK && c.code == COAP_CODE(2, 5) && c.mid == 0x5701 && cf && coap_uint(cf) == 42);
+    CHECK_BYTES(c.payload, c.payload_len, want, wn);
+    size_t before = n_sent;
+    m = msg(COAP_CON, COAP_GET, 0x5702, "z/s"); /* zone 5's valve: its zone is not ours */
+    from_device(&s, vb, false, &m);
+    CHECK(n_sent == before || coap_of(n_sent - 1).code != COAP_CODE(2, 5));
+}
+
 /* A member that leaves an owned zone leaves its observation behind; the
  * heat source, in it or not, keeps its. */
 static void a_member_leaving_an_owned_zone_stops_observing_it(void)
@@ -2541,4 +2566,5 @@ void run_session_tests(void)
     an_observer_is_kept_over_a_restart();
     a_measure_read_without_a_query_is_the_requesters_owned_zone();
     a_member_leaving_an_owned_zone_stops_observing_it();
+    a_member_reads_an_owned_zones_state_from_the_gateway();
 }

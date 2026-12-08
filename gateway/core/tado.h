@@ -155,6 +155,13 @@ size_t tado_measure_answer(uint8_t *out, size_t cap, const struct coap_msg *requ
                            const struct lowpan_datagram *from, const uint8_t *body, size_t body_len, bool observe,
                            uint32_t seq, const uint8_t coordinator[8], const uint8_t device[8]);
 
+/* The answer to a member's GET of an owned zone's state (z/s?lid=N): ACK
+ * 2.05 with the zone block and Content-Format octets, as freedo answers it
+ * from its cache (servedZoneGet). */
+size_t tado_octets_answer(uint8_t *out, size_t cap, const struct coap_msg *request,
+                          const struct lowpan_datagram *from, const uint8_t *body, size_t body_len,
+                          const uint8_t coordinator[8], const uint8_t device[8]);
+
 /* A notification of an observed measure: NON 2.05 under the registration's
  * token, Observe seq, to the port the registration came from. */
 size_t tado_measure_notify(uint8_t *out, size_t cap, const uint8_t *token, uint8_t tkl, uint32_t seq, uint16_t mid,

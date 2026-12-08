@@ -707,3 +707,14 @@ size_t tado_measure_push(uint8_t *out, size_t cap, uint8_t zone, const uint8_t *
     coap_add_option(&m, COAP_OPT_URI_QUERY, query, (size_t)qn);
     return datagram(out, cap, &m, LOWPAN_COAP_PORT, LOWPAN_COAP_PORT, coordinator, device);
 }
+
+size_t tado_octets_answer(uint8_t *out, size_t cap, const struct coap_msg *request,
+                          const struct lowpan_datagram *from, const uint8_t *body, size_t body_len,
+                          const uint8_t coordinator[8], const uint8_t device[8])
+{
+    struct coap_msg m = {.type = COAP_ACK, .code = COAP_CODE(2, 5), .mid = request->mid, .tkl = request->tkl,
+                         .payload = body, .payload_len = body_len};
+    memcpy(m.token, request->token, request->tkl);
+    coap_add_option(&m, COAP_OPT_CONTENT_FORMAT, &MEASURE_CF, 1);
+    return datagram(out, cap, &m, from->dst_port, from->src_port, coordinator, device);
+}
